@@ -6,7 +6,7 @@ use harbor_terminal::events::{CommandStatus, ProgramStatusKind, ProgressState};
 
 #[test]
 fn ipc_v18_resume_and_targeted_pane_messages_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 28);
+    assert_eq!(crate::PROTOCOL_VERSION, 29);
     let targeted = [
         ClientMessage::PaneAction(PaneActionDto::ApplyLayoutPreset {
             preset: PaneLayoutPresetDto::MainStack,
@@ -62,6 +62,67 @@ fn ipc_v18_resume_and_targeted_pane_messages_round_trip() {
         assert_eq!(decoded, msg);
     }
 
+    let update_client_msgs = [
+        ClientMessage::CheckForUpdates,
+        ClientMessage::SwitchUpdateChannel {
+            channel: UpdateChannelDto::Nightly,
+        },
+        ClientMessage::SwitchUpdateChannel {
+            channel: UpdateChannelDto::Stable,
+        },
+        ClientMessage::RequestInstallUpdate,
+        ClientMessage::RespondUpdateConfirmation {
+            generation: 12,
+            confirmed: true,
+        },
+    ];
+    for msg in update_client_msgs {
+        let mut buf = Vec::new();
+        write_message(&mut buf, &msg).expect("encode update client");
+        let decoded: ClientMessage =
+            read_message(&mut buf.as_slice()).expect("decode update client");
+        assert_eq!(decoded, msg);
+    }
+
+    let summary = UpdateSummaryDto {
+        current_display_version: "0.2.3-nightly.5+1234567".into(),
+        current_channel: Some(UpdateChannelDto::Nightly),
+        target_display_version: "0.2.2+abcdef0".into(),
+        target_version: "0.2.2".into(),
+        target_channel: UpdateChannelDto::Stable,
+        is_channel_switch: true,
+        is_msi_downgrade: true,
+    };
+    let update_server_msgs = [
+        ServerMessage::HostEffect(HostEffectDto::UpdateNotice {
+            is_error: false,
+            message: "Update available".into(),
+        }),
+        ServerMessage::UpdateStatusChanged {
+            available: Some(summary.clone()),
+            busy: false,
+        },
+        ServerMessage::UpdateConfirmationRequested(UpdateConfirmationDto {
+            generation: 12,
+            summary,
+            package_kind: UpdatePackageKindDto::MsiPerUser,
+            package_name: "harbor-0.2.2-windows-x64.msi".into(),
+            package_size: 123456,
+            expected_sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+                .into(),
+            active_session_count: 2,
+            restore_session_enabled: false,
+            config_pinned_channel: Some(UpdateChannelDto::Nightly),
+        }),
+    ];
+    for msg in update_server_msgs {
+        let mut buf = Vec::new();
+        write_message(&mut buf, &msg).expect("encode update server");
+        let decoded: ServerMessage =
+            read_message(&mut buf.as_slice()).expect("decode update server");
+        assert_eq!(decoded, msg);
+    }
+
     let server_msg = ServerMessage::PendingResumes {
         records: vec![PendingResumeRecordDto {
             id: 42,
@@ -107,7 +168,7 @@ fn ipc_v18_resume_and_targeted_pane_messages_round_trip() {
 
 #[test]
 fn ipc_v17_scratchpad_messages_and_topology_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 28);
+    assert_eq!(crate::PROTOCOL_VERSION, 29);
     for action in [
         ScratchpadActionDto::EnsureOpen,
         ScratchpadActionDto::Close,
@@ -146,7 +207,7 @@ fn ipc_v17_scratchpad_messages_and_topology_round_trip() {
 
 #[test]
 fn ipc_v19_control_messages_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 28);
+    assert_eq!(crate::PROTOCOL_VERSION, 29);
     let hello = ClientHello {
         protocol_version: crate::PROTOCOL_VERSION,
         client_pid: 1234,

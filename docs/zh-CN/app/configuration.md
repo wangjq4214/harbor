@@ -292,6 +292,25 @@ restore_session = true
 - **安全回退：** 缺失或不可访问的已保存 CWD 按 `group.default_directory` → `[shell].directory` → 用户主目录 `~` 顺序回退；已移除的 `profile_id` 保留窗格槽位与分屏结构，回退为默认 `[shell]` 启动并向客户端发出非阻塞提示。快照文件缺失时静默打开默认标签页；不可读或损坏时记录警告并安全回退。
 - **安全不变量与 #292 边界：** `workspace-state.json` 绝不保存已解析的环境变量、凭据或命令历史，且恢复时始终将 `broadcast_input` 重置为 `false`。v1 schema 为每个窗格预留了可选的 `resume` 扩展槽位用于未来的布局耦合恢复集成（#250 + #292）；独立的已认证 OSC 7577 程序恢复功能通过 `[resume]` 与 `resume-records.json` 配置使用，而 `workspace-state.json` 中的 `resume` 载荷目前仍会被忽略。
 
+## 自动更新（`[update]`）
+
+| 选项 | 类型 / 可选值 | 默认值 | 启动无效值恢复 |
+| --- | --- | --- | --- |
+| `update.channel` | `"auto"`、`"stable"` 或 `"nightly"` | `"auto"` | `"auto"` |
+| `update.check` | 布尔值（`true` / `false`） | `true` | `true` |
+| `update.check_interval_hours` | 整数 `1..=720` | `24` | `24` |
+
+```toml
+[update]
+channel = "auto"
+check = true
+check_interval_hours = 24
+```
+
+- 在 `"auto"` 下，打包的 `nightly` 构建跟随 `nightly`，打包的 `stable` 构建跟随 `stable`。
+- 未嵌入发布频道的本地开发构建默认跳过自动后台检查，但仍可通过命令面板或系统托盘手动检查与切换频道。
+- UI 中的手动频道切换仅作为一次性过渡和会话内运行时覆盖，**绝不会改写 `config.toml`**。无效 `[update]` 字段在启动时按字段恢复默认值，在热重载时整份候选原子拒绝。
+
 ## 精简完整示例
 
 以下示例调整终端字号与背景透明度，添加一个子进程字面量环境变量，并将新建标签页快捷键从 `Ctrl+T` 改为 `Ctrl+N`：

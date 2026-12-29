@@ -26,13 +26,46 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Download checked packages
         uses: actions/download-artifact@v4
         with:
           name: windows-x64-release
           path: release-assets
 
-      - name: Create draft, upload both assets, then publish
+      - name: Stage stable assets, checksums, and manifest
+        env:
+          GH_REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+          SERVER_URL: ${{ github.server_url }}
+          RUN_ID: ${{ github.run_id }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          run_url="${SERVER_URL}/${GH_REPO}/actions/runs/${RUN_ID}"
+          python scripts/packaging/prepare_nightly_release.py \
+            --mode stable \
+            --input-dir release-assets \
+            --output-dir stable-dist \
+            --repo "$GH_REPO" \
+            --commit "$COMMIT_SHA" \
+            --run-url "$run_url" \
+            --server-url "$SERVER_URL" \
+            --tag "$RELEASE_TAG" \
+            --expected-version "$version"
+
+      - name: Create draft, upload assets and metadata, then publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -41,15 +74,19 @@ jobs:
         run: |
           set -euo pipefail
           version="${RELEASE_TAG#v}"
-          msi="release-assets/harbor-${version}-windows-x64.msi"
-          zip="release-assets/harbor-${version}-windows-x64-portable.zip"
+          msi="stable-dist/harbor-${version}-windows-x64.msi"
+          zip="stable-dist/harbor-${version}-windows-x64-portable.zip"
+          checksums="stable-dist/SHA256SUMS.txt"
+          manifest="stable-dist/manifest.json"
           test -f "$msi"
           test -f "$zip"
+          test -f "$checksums"
+          test -f "$manifest"
           # Never replace the contents of an existing published release.
           if gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' > draft-state; then
             test "$(cat draft-state)" = true
           else
             gh release create "$RELEASE_TAG" --verify-tag --draft --title "Harbor $RELEASE_TAG" --generate-notes
           fi
-          gh release upload "$RELEASE_TAG" "$msi" "$zip" --clobber
+          gh release upload "$RELEASE_TAG" "$msi" "$zip" "$checksums" "$manifest" --clobber
           gh release edit "$RELEASE_TAG" --draft=false

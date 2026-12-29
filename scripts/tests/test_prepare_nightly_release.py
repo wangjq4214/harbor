@@ -384,6 +384,100 @@ class PrepareNightlyReleaseTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("Error:", result.stderr)
 
+    def test_stable_mode_preserves_versioned_names_and_manifest_parity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            in_dir = root / "in"
+            out_dir = root / "stable-out"
+            msi_bytes = b"harbor-stable-msi-0.2.2"
+            zip_bytes = b"harbor-stable-zip-0.2.2"
+            write_pair(in_dir, "0.2.2", msi_bytes, zip_bytes)
+
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(SCRIPT),
+                    "--mode",
+                    "stable",
+                    "--input-dir",
+                    str(in_dir),
+                    "--output-dir",
+                    str(out_dir),
+                    "--repo",
+                    SAMPLE_REPO,
+                    "--commit",
+                    SAMPLE_COMMIT,
+                    "--run-url",
+                    SAMPLE_RUN_URL,
+                    "--published-at",
+                    SAMPLE_TIME,
+                    "--tag",
+                    "v0.2.2",
+                    "--expected-version",
+                    "0.2.2",
+                ],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                sorted(p.name for p in out_dir.iterdir()),
+                sorted([
+                    "harbor-0.2.2-windows-x64.msi",
+                    "harbor-0.2.2-windows-x64-portable.zip",
+                    mod.MANIFEST_NAME,
+                    mod.CHECKSUMS_NAME,
+                ]),
+            )
+            msi_sha = hashlib.sha256(msi_bytes).hexdigest()
+            zip_sha = hashlib.sha256(zip_bytes).hexdigest()
+            loaded = json.loads((out_dir / mod.MANIFEST_NAME).read_text(encoding="utf-8"))
+            self.assertEqual(
+                loaded,
+                {
+                    "schema_version": 1,
+                    "channel": "stable",
+                    "tag": "v0.2.2",
+                    "version": "0.2.2",
+                    "display_version": f"0.2.2+{SAMPLE_COMMIT.lower()[:7]}",
+                    "build_number": None,
+                    "commit": SAMPLE_COMMIT.lower(),
+                    "published_at": SAMPLE_TIME,
+                    "run_url": SAMPLE_RUN_URL,
+                    "assets": {
+                        "msi": {
+                            "name": "harbor-0.2.2-windows-x64.msi",
+                            "sha256": msi_sha,
+                            "size": len(msi_bytes),
+                            "download_url": f"https://github.com/{SAMPLE_REPO}/releases/download/v0.2.2/harbor-0.2.2-windows-x64.msi",
+                        },
+                        "portable_zip": {
+                            "name": "harbor-0.2.2-windows-x64-portable.zip",
+                            "sha256": zip_sha,
+                            "size": len(zip_bytes),
+                            "download_url": f"https://github.com/{SAMPLE_REPO}/releases/download/v0.2.2/harbor-0.2.2-windows-x64-portable.zip",
+                        },
+                    },
+                },
+            )
+            checksums = (out_dir / mod.CHECKSUMS_NAME).read_text(encoding="utf-8")
+            self.assertEqual(
+                checksums,
+                f"{msi_sha}  harbor-0.2.2-windows-x64.msi\n{zip_sha}  harbor-0.2.2-windows-x64-portable.zip\n",
+            )
+
+            with self.assertRaisesRegex(ValueError, "must match package version tag"):
+                mod.prepare_stable_release(
+                    input_dir=in_dir,
+                    output_dir=root / "bad-tag",
+                    repo=SAMPLE_REPO,
+                    commit=SAMPLE_COMMIT,
+                    run_url=SAMPLE_RUN_URL,
+                    tag="v0.2.1",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

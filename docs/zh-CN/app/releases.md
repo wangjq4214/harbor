@@ -22,6 +22,8 @@ Windows 发布包采用以下命名约定：
 - `manifest.json`（`schema_version: 1` 元数据，包含 `channel`、`tag`、`version`、`display_version`、`build_number`、`commit`、`published_at`、`run_url`，以及各项资产的 `name`、`sha256`、`size` 和 `download_url`）
 - `SHA256SUMS.txt`（`harbor-nightly-windows-x64.msi` 与 `harbor-nightly-windows-x64-portable.zip` 的 SHA-256 校验值）
 
+正式稳定版标签（`v<version>`）同样会在编译期注入 `channel = "stable"` 与提交元数据，并在 `harbor-<version>-windows-x64.msi` 和 `harbor-<version>-windows-x64-portable.zip` 旁发布兼容的 `manifest.json`（`schema_version: 1`）与 `SHA256SUMS.txt`。
+
 Nightly 构建会在编译期注入 `channel`、`build_number` 与 `commit`（不改动 MSI 的 `MAJOR.MINOR.PATCH` `ProductVersion`），本地自动更新脚本可直接将已安装程序与 `manifest.json` 对比：
 
 ```powershell
@@ -33,6 +35,16 @@ if ($local.commit -cne $remote.commit) {
 ```
 
 请前往 GitHub Releases 的 `nightly` 预发布条目查看最新构建的提交 SHA 与校验和。在非 `main` 分支手动触发 `workflow_dispatch` 时，仍会执行 `quick` 和 `package` 并上传 Actions Artifact，但会跳过发布步骤，避免覆盖滚动的 `nightly` 预发布。
+
+### 内置频道感知自动更新
+
+Harbor 在 Windows 上内置频道感知自动更新功能，支持手动在 `nightly` 与 `stable` 频道之间双向切换：
+
+- **自动频道检测：** 默认 `[update].channel = "auto"` 下，打包的 `nightly` 构建检查 `https://github.com/wangjq4214/harbor/releases/download/nightly/manifest.json`（比较 `build_number` 与 `commit`），打包的 `stable` 构建检查 `https://github.com/wangjq4214/harbor/releases/latest/download/manifest.json`（比较 `MAJOR.MINOR.PATCH`）。未嵌入发布频道的本地开发构建默认跳过自动后台检查，但仍支持手动检查。
+- **显式用户确认：** 后台检查仅通过不抢焦点的悬浮通知（或无窗口时的托盘气泡）提示，绝不会静默下载、安装或强制重启。窗口内确认覆盖层会展示当前与目标版本/频道、安装包格式与 MSI 作用域、SHA-256 校验状态以及重启后将关闭的活跃会话数量（默认聚焦 `Cancel`）。无窗口时从系统托盘触发更新或切换频道，会先拉起或聚焦 `harbor.exe` 并呈现统一的确认覆盖层。
+- **不改写 `config.toml` 的手动频道切换：** 通过命令面板（`Update: Check for updates`、`Update: Install available update`、`Update: Switch channel to Stable`、`Update: Switch channel to Nightly`）或系统托盘菜单可在 `nightly` 与 `stable` 之间双向切换（包含同版本号跨频道切换）。UI 切换为一次性过渡加会话内运行时覆盖，绝不会修改 `config.toml`；若 `config.toml` 显式固定了另一频道，Harbor 会提示未来重启后会重新跟随配置，除非修改或改回 `"auto"`。
+- **MSI 升级与引导式降级：** 升级始终保留既有安装作用域（当前用户或所有用户）及 `APPLICATIONFOLDER`，禁止自动跨作用域切换。`Harbor.wxs` 仍会阻止直接手动向更低 `MAJOR.MINOR.PATCH` 版本降级。当通过内置更新器将更高版本的 `nightly` MSI 切换到更低的 `stable` 版本时，Harbor 会给出明确降级警告，经确认后由脱离进程先卸载现有 MSI，再在同作用域和同目录下立即安装已校验的 `stable` MSI，同时保留 `~/.harbor/config.toml`。
+- **便携 ZIP 原子更新：** 在 `harbor.portable` 模式下，Harbor 会在可执行文件旁解压已校验的安装包，并原子替换 `harbor.exe`、`harbor-server.exe`、`conpty/`、`LICENSE` 与 `config.example.toml`（任一步骤失败自动回滚）。`harbor.portable`、同目录 `config.toml` 及本地 JSON 状态文件均严格保留，绝不读取或写入 `~/.harbor/config.toml`。
 
 ### MSI 安装与升级
 

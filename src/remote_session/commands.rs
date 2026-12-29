@@ -11,7 +11,7 @@ use harbor_app::tab_view::TabCommand;
 use harbor_ipc::protocol::{
     ClientMessage, GroupActionDto, GroupIdDto, LogicalSizeDto, ScratchpadActionDto,
     ScrollActionDto, SearchOptionsDto, SearchScopeDto, SearchStepDto, SessionActionDto,
-    SessionIdDto,
+    SessionIdDto, UpdateChannelDto,
 };
 use harbor_terminal::input::{
     PasteDisposition, TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
@@ -385,6 +385,32 @@ impl RemoteSessionCoordinator {
                 CommandEffect {
                     focus: from_palette.then(|| self.workspace_ui.terminal_focus()),
                     invalidate_external: false,
+                    request_frame: true,
+                    ..CommandEffect::default()
+                }
+            }
+            AppCommand::Update(cmd) => {
+                match cmd {
+                    harbor_app::command::UpdateCommand::CheckForUpdates => {
+                        self.ipc.send(&ClientMessage::CheckForUpdates);
+                    }
+                    harbor_app::command::UpdateCommand::InstallAvailableUpdate => {
+                        self.ipc.send(&ClientMessage::RequestInstallUpdate);
+                    }
+                    harbor_app::command::UpdateCommand::SwitchToStable => {
+                        self.ipc.send(&ClientMessage::SwitchUpdateChannel {
+                            channel: UpdateChannelDto::Stable,
+                        });
+                    }
+                    harbor_app::command::UpdateCommand::SwitchToNightly => {
+                        self.ipc.send(&ClientMessage::SwitchUpdateChannel {
+                            channel: UpdateChannelDto::Nightly,
+                        });
+                    }
+                }
+                self.complete_palette(request.command, from_palette, CommandCompletion::Applied);
+                CommandEffect {
+                    focus: from_palette.then(|| self.workspace_ui.terminal_focus()),
                     request_frame: true,
                     ..CommandEffect::default()
                 }
@@ -886,6 +912,17 @@ impl RemoteSessionCoordinator {
             return CommandEffect::default();
         };
         let confirmed = matches!(request.command, AppCommand::ConfirmConfirmation);
+        if let Some((ui_gen, server_gen)) = self.pending_update_confirmation
+            && ui_gen == generation
+        {
+            self.pending_update_confirmation = None;
+            self.workspace_ui.close_confirmation(generation);
+            self.ipc.send(&ClientMessage::RespondUpdateConfirmation {
+                generation: server_gen,
+                confirmed,
+            });
+            return CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus());
+        }
         if let Some((sid, raw_text, from_palette)) =
             self.paste.confirmation.take_if_matching(generation)
         {

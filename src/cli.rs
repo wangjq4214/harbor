@@ -1059,5 +1059,15 @@ mod tests {
             ),
             "{\"version\":\"0.2.0\",\"display_version\":\"0.2.0-nightly.42+43629dd\",\"channel\":\"nightly\",\"build_number\":42,\"commit\":\"43629dd0123456789abcdef0123456789abcdef0\"}\n"
         );
+        assert_eq!(
+            format_version_output(
+                "0.2.2",
+                Some("stable"),
+                Some("43629dd0123456789abcdef0123456789abcdef0"),
+                None,
+                true,
+            ),
+            "{\"version\":\"0.2.2\",\"display_version\":\"0.2.2+43629dd\",\"channel\":\"stable\",\"build_number\":null,\"commit\":\"43629dd0123456789abcdef0123456789abcdef0\"}\n"
+        );
     }
 }

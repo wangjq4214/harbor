@@ -10,6 +10,7 @@ pub mod resume_state;
 pub mod runtime;
 #[cfg(windows)]
 pub mod tray;
+pub mod updater;
 pub mod workspace;
 mod workspace_state;
 

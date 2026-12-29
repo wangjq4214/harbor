@@ -301,6 +301,25 @@ restore_session = true
 - **Safe fallbacks:** Missing or inaccessible saved CWDs fall back in order: `group.default_directory` → `[shell].directory` → user home `~`. Missing `profile_id` entries preserve the pane slot and split tree, launch the default `[shell]`, and emit a non-blocking notice. Missing files fall back silently to a fresh default tab; unreadable or malformed files log a warning and fall back cleanly.
 - **Security invariants and #292 boundary:** Harbor never persists resolved environment variables, secrets, or command history in `workspace-state.json`, and always resets `broadcast_input` to `false` on restore. The v1 schema reserves an optional opaque `resume` slot per pane for future layout-coupled integration (#250 + #292); standalone authenticated OSC 7577 program resumption is configured under `[resume]` using `resume-records.json`, while populated `resume` payloads in `workspace-state.json` remain ignored.
 
+## Auto-update (`[update]`)
+
+| Option | Type / accepted values | Default | Startup invalid-value recovery |
+| --- | --- | --- | --- |
+| `update.channel` | `"auto"`, `"stable"`, or `"nightly"` | `"auto"` | `"auto"` |
+| `update.check` | Boolean (`true` / `false`) | `true` | `true` |
+| `update.check_interval_hours` | Integer `1..=720` | `24` | `24` |
+
+```toml
+[update]
+channel = "auto"
+check = true
+check_interval_hours = 24
+```
+
+- Under `"auto"`, packaged `nightly` builds track `nightly` and packaged `stable` builds track `stable`.
+- Local unbranded development builds (without an embedded release channel) skip automatic background checks by default while still supporting manual checks and switches from the Command Palette or system tray.
+- Manual channel switches in the UI apply as a one-shot transition plus a session-scoped override and **never rewrite `config.toml`**. Invalid `[update]` values recover per field at startup and reject live reload atomically.
+
 ## Small complete example
 
 This changes terminal size/opacity, adds a literal child variable, and moves New tab from Ctrl+T to Ctrl+N. Other omitted settings use defaults. It neither configures a profile nor changes UI fonts.

@@ -22,6 +22,8 @@ Every non-documentation merge to `main` (and manual `workflow_dispatch` runs) up
 - `manifest.json` (`schema_version: 1` metadata with `channel`, `tag`, `version`, `display_version`, `build_number`, `commit`, `published_at`, `run_url`, and per-asset `name`, `sha256`, `size`, and `download_url`)
 - `SHA256SUMS.txt` (SHA-256 digests for `harbor-nightly-windows-x64.msi` and `harbor-nightly-windows-x64-portable.zip`)
 
+Tagged stable releases (`v<version>`) also embed `channel = "stable"` and commit metadata and publish matching `manifest.json` (`schema_version: 1`) and `SHA256SUMS.txt` assets alongside `harbor-<version>-windows-x64.msi` and `harbor-<version>-windows-x64-portable.zip`.
+
 Nightly builds embed `channel`, `build_number`, and `commit` at compile time without changing the MSI `MAJOR.MINOR.PATCH` `ProductVersion`, so local auto-update scripts can compare the installed binary directly against `manifest.json`:
 
 ```powershell
@@ -33,6 +35,16 @@ if ($local.commit -cne $remote.commit) {
 ```
 
 Check the `nightly` pre-release listing on GitHub Releases for the latest commit SHA and checksums. Manual `workflow_dispatch` runs on non-`main` branches still execute `quick` and `package` and upload Actions artifacts, but skip publishing so the rolling `nightly` pre-release is never overwritten by another branch.
+
+### Built-in channel-aware auto-update
+
+Harbor includes a built-in, channel-aware updater on Windows with manual `nightly` <-> `stable` channel switching:
+
+- **Automatic channel detection:** Under default `[update].channel = "auto"`, packaged `nightly` builds check `https://github.com/wangjq4214/harbor/releases/download/nightly/manifest.json` (comparing `build_number` and `commit`), and packaged `stable` builds check `https://github.com/wangjq4214/harbor/releases/latest/download/manifest.json` (comparing `MAJOR.MINOR.PATCH`). Local unbranded development builds skip automatic background checks by default while keeping manual checks available.
+- **Explicit user confirmation:** Background checks surface non-focus-stealing notices (or tray balloons when headless) and never download, install, or restart silently. Confirming an update in the in-window overlay shows current vs. target version/channel, package format and MSI scope, SHA-256 verification status, and active session count (with `Cancel` focused by default). When triggered from the system tray with no open window, Harbor opens or focuses `harbor.exe` to present the same confirmation overlay.
+- **Manual channel switching without rewriting `config.toml`:** Use the Command Palette (`Update: Check for updates`, `Update: Install available update`, `Update: Switch channel to Stable`, `Update: Switch channel to Nightly`) or the system tray menu to switch between `nightly` and `stable` in either direction, including same-version transitions. UI switches apply as a one-shot transition plus a session-scoped runtime override without modifying `config.toml`; if `config.toml` explicitly pins the opposite channel, Harbor warns that future restarts will follow `config.toml` unless changed or reset to `"auto"`.
+- **MSI upgrades and guided downgrades:** Upgrades preserve the existing scope (current-user or all-users) and `APPLICATIONFOLDER`; cross-scope switching remains blocked. `Harbor.wxs` continues to block direct manual downgrades to a strictly lower `MAJOR.MINOR.PATCH` version. When switching a higher-version `nightly` MSI to a lower `stable` release through the updater, Harbor displays an explicit downgrade warning and—after confirmation—cleanly uninstalls the existing MSI and immediately installs the verified `stable` MSI in the same scope and directory while preserving `~/.harbor/config.toml`.
+- **Portable ZIP atomic updates:** In `harbor.portable` mode, Harbor extracts the verified archive beside the executable and atomically swaps `harbor.exe`, `harbor-server.exe`, `conpty/`, `LICENSE`, and `config.example.toml` together with automatic rollback on failure. `harbor.portable`, adjacent `config.toml`, and local JSON state files are preserved, and `~/.harbor/config.toml` is never read or written.
 
 ### MSI installation and upgrades
 

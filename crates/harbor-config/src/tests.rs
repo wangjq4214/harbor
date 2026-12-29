@@ -1687,3 +1687,89 @@ fn gpu_settings_parse_recover_and_reject_invalid_reload_candidates() {
 
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn update_settings_parse_recover_and_reject_invalid_reload_candidates() {
+    let dir = test_directory();
+    let config_path = dir.join("config.toml");
+
+    let defaults = UpdateSettings::default();
+    assert_eq!(defaults.channel, UpdateChannel::Auto);
+    assert!(defaults.check);
+    assert_eq!(defaults.check_interval_hours, 24);
+    assert_eq!(parse("").settings.update, defaults);
+
+    for (channel, expected) in [
+        ("auto", UpdateChannel::Auto),
+        ("stable", UpdateChannel::Stable),
+        ("nightly", UpdateChannel::Nightly),
+    ] {
+        let src = format!(
+            "[update]\nchannel = \"{channel}\"\ncheck = false\ncheck_interval_hours = 12\n"
+        );
+        let loaded = parse(&src);
+        assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+        assert_eq!(loaded.settings.update.channel, expected);
+        assert!(!loaded.settings.update.check);
+        assert_eq!(loaded.settings.update.check_interval_hours, 12);
+        assert!(candidate_from_source(&config_path, &src).is_ok());
+    }
+
+    // Independent field fallback on startup.
+    let partial =
+        parse("[update]\nchannel = \"nightly\"\ncheck = \"nope\"\ncheck_interval_hours = 0\n");
+    assert_eq!(partial.settings.update.channel, UpdateChannel::Nightly);
+    assert!(partial.settings.update.check);
+    assert_eq!(partial.settings.update.check_interval_hours, 24);
+    assert_eq!(
+        partial
+            .diagnostics
+            .iter()
+            .filter(|d| d.level == DiagnosticLevel::Error)
+            .count(),
+        2
+    );
+
+    // Invalid inputs reject strict atomic live reload.
+    for invalid in [
+        "update = \"auto\"",
+        "[update]\nchannel = \"beta\"",
+        "[update]\nchannel = 42",
+        "[update]\ncheck = \"yes\"",
+        "[update]\ncheck_interval_hours = 0",
+        "[update]\ncheck_interval_hours = 721",
+        "[update]\ncheck_interval_hours = \"24\"",
+        "[update]\nextra = true",
+    ] {
+        assert!(
+            candidate_from_source(&config_path, invalid).is_err(),
+            "expected live reload rejection for: {invalid}"
+        );
+    }
+
+    // Portable/instance isolation helper for update staging directory.
+    let exe_dir = dir.join("portable");
+    fs::create_dir_all(&exe_dir).unwrap();
+    let exe_path = exe_dir.join("harbor.exe");
+    fs::write(exe_dir.join(PORTABLE_MARKER), "").unwrap();
+    let temp_root = dir.join("temp");
+    assert_eq!(
+        updates_dir_with(Some(&exe_path), &temp_root, None),
+        exe_dir.join("tmp").join(UPDATES_DIRNAME)
+    );
+    assert_eq!(
+        updates_dir_with(Some(&exe_path), &temp_root, Some("dev-1")),
+        exe_dir
+            .join("tmp")
+            .join("instances")
+            .join("dev-1")
+            .join(UPDATES_DIRNAME)
+    );
+    fs::remove_file(exe_dir.join(PORTABLE_MARKER)).unwrap();
+    assert_eq!(
+        updates_dir_with(Some(&exe_path), &temp_root, None),
+        temp_root.join("harbor").join(UPDATES_DIRNAME)
+    );
+
+    fs::remove_dir_all(dir).unwrap();
+}

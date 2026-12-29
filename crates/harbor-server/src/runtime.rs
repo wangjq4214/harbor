@@ -19,6 +19,7 @@ use harbor_ipc::transport::{
 };
 
 use crate::config_watch::ServerConfigWatch;
+use crate::updater::coordinator::{UpdateCoordinator, UpdateWorkerEvent, from_channel_dto};
 use crate::workspace::ServerWorkspace;
 
 /// Environment variable disabling the system tray icon in headless server runs.
@@ -49,6 +50,7 @@ pub enum ServerControl {
     IncomingClient {
         stream: PipeStream,
         mode: ConnectMode,
+        client_pid: u32,
         reply: mpsc::Sender<HandshakeOutcome>,
     },
     ControlRequest {
@@ -68,12 +70,16 @@ pub enum ServerControl {
     TrayOpenOrFocus,
     TrayNewTab,
     TrayFocusSession(SessionIdDto),
+    TrayCheckForUpdates,
+    TraySwitchChannel(harbor_ipc::protocol::UpdateChannelDto),
+    UpdateEvent(Box<UpdateWorkerEvent>),
     TrayQuit,
     Shutdown,
 }
 
 struct AttachedClient {
     id: u64,
+    client_pid: u32,
     writer: PipeWriter,
     reader_thread: Option<JoinHandle<()>>,
     write_broken: bool,
@@ -175,6 +181,7 @@ fn resolve_endpoint(options: &ServerOptions) -> PipeEndpoint {
 
 struct ServerState {
     workspace: ServerWorkspace,
+    updater: UpdateCoordinator,
     attached: Option<AttachedClient>,
     client_window_focused: bool,
     next_client_id: u64,
@@ -301,9 +308,26 @@ impl ServerState {
         }
     }
 
+    fn send_update_notice(&mut self, is_error: bool, message: String) {
+        self.send(&ServerMessage::HostEffect(HostEffectDto::UpdateNotice {
+            is_error,
+            message,
+        }));
+    }
+
+    fn send_update_status(&mut self) {
+        let available = self.updater.available_summary();
+        let busy = self.updater.is_busy();
+        self.send(&ServerMessage::UpdateStatusChanged { available, busy });
+    }
+
     fn handle_config_reload(&mut self, now: Instant, warn_on_error: bool) {
         match self.workspace.reload_config_from_disk(now) {
-            Ok((cfg, updates)) => self.broadcast_config_reload(cfg, updates),
+            Ok((cfg, updates)) => {
+                self.updater
+                    .on_config_reloaded(self.workspace.update_settings(), now);
+                self.broadcast_config_reload(cfg, updates);
+            }
             Err(err) => {
                 if warn_on_error {
                     tracing::warn!(%err, "ignored invalid config.toml reload");
@@ -317,6 +341,7 @@ impl ServerState {
         &mut self,
         mut stream: PipeStream,
         mode: ConnectMode,
+        client_pid: u32,
         reply: mpsc::Sender<HandshakeOutcome>,
     ) {
         match mode {
@@ -412,6 +437,7 @@ impl ServerState {
 
                 let mut client = AttachedClient {
                     id: client_id,
+                    client_pid,
                     writer,
                     reader_thread,
                     write_broken: false,
@@ -442,6 +468,10 @@ impl ServerState {
                             records: pending,
                             open_overlay: true,
                         });
+                    }
+                    self.send_update_status();
+                    if let Some(confirm) = self.updater.pending_confirmation_dto() {
+                        self.send(&ServerMessage::UpdateConfirmationRequested(confirm));
                     }
                 } else {
                     client.close();
@@ -739,6 +769,58 @@ impl ServerState {
                     open_overlay: false,
                 });
             }
+            ClientMessage::CheckForUpdates => {
+                let settings = self.workspace.update_settings();
+                if let Err(err) = self
+                    .updater
+                    .start_manual_check(settings, true, &self.control_tx)
+                {
+                    self.send_update_notice(true, err);
+                } else {
+                    self.send_update_status();
+                }
+            }
+            ClientMessage::SwitchUpdateChannel { channel } => {
+                let settings = self.workspace.update_settings();
+                if let Err(err) = self.updater.start_channel_switch(
+                    settings,
+                    from_channel_dto(channel),
+                    &self.control_tx,
+                ) {
+                    self.send_update_notice(true, err);
+                } else {
+                    self.send_update_status();
+                }
+            }
+            ClientMessage::RequestInstallUpdate => {
+                match self.updater.request_install_available(
+                    self.workspace.active_session_count(),
+                    self.workspace.restore_session_enabled(),
+                ) {
+                    Ok(dto) => {
+                        self.send(&ServerMessage::UpdateConfirmationRequested(dto));
+                    }
+                    Err(err) => {
+                        self.send_update_notice(true, err);
+                    }
+                }
+            }
+            ClientMessage::RespondUpdateConfirmation {
+                generation,
+                confirmed,
+            } => {
+                let client_pid = self.attached.as_ref().map(|c| c.client_pid);
+                if let Some((is_error, msg)) = self.updater.respond_confirmation(
+                    generation,
+                    confirmed,
+                    client_pid,
+                    &self.endpoint,
+                    &self.control_tx,
+                ) {
+                    self.send_update_notice(is_error, msg);
+                    self.send_update_status();
+                }
+            }
         }
     }
 
@@ -903,6 +985,89 @@ impl ServerState {
         }
     }
 
+    fn handle_tray_check_for_updates(&mut self) {
+        let settings = self.workspace.update_settings();
+        if let Err(err) = self
+            .updater
+            .start_manual_check(settings, true, &self.control_tx)
+        {
+            self.send_update_notice(true, err);
+        } else {
+            self.send_update_status();
+        }
+    }
+
+    fn handle_tray_switch_channel(&mut self, channel: harbor_ipc::protocol::UpdateChannelDto) {
+        let settings = self.workspace.update_settings();
+        if let Err(err) =
+            self.updater
+                .start_channel_switch(settings, from_channel_dto(channel), &self.control_tx)
+        {
+            self.send_update_notice(true, err);
+        } else {
+            self.send_update_status();
+        }
+    }
+
+    fn handle_update_event(&mut self, event: UpdateWorkerEvent) -> bool {
+        match event {
+            UpdateWorkerEvent::CheckCompleted {
+                interactive,
+                open_confirm,
+                requested_channel,
+                config_pinned_channel,
+                result,
+            } => {
+                let outcome = self.updater.handle_check_completed(
+                    interactive,
+                    open_confirm,
+                    requested_channel,
+                    config_pinned_channel,
+                    result,
+                    self.workspace.active_session_count(),
+                    self.workspace.restore_session_enabled(),
+                );
+                self.send_update_status();
+                if let Some((is_error, msg)) = outcome.notice {
+                    if self.has_writable_client() {
+                        self.send_update_notice(is_error, msg);
+                    } else {
+                        #[cfg(windows)]
+                        if let Some(tray) = self.tray_handle.as_ref() {
+                            tray.show_notification(crate::workspace::TrayNotification {
+                                session_id: SessionIdDto(0),
+                                title: "Harbor Update".to_owned(),
+                                body: msg,
+                            });
+                        }
+                    }
+                }
+                if let Some(dto) = outcome.confirmation {
+                    let sent = self.send(&ServerMessage::UpdateConfirmationRequested(dto));
+                    if sent {
+                        let _ = self.send(&ServerMessage::FocusWindow);
+                    } else if outcome.spawn_frontend {
+                        spawn_sibling_frontend(&self.endpoint);
+                    }
+                }
+                false
+            }
+            UpdateWorkerEvent::DownloadFinished { result, .. } => {
+                match self.updater.handle_download_finished(result) {
+                    Ok(()) => {
+                        self.begin_shutdown();
+                        true
+                    }
+                    Err(err) => {
+                        self.send_update_notice(true, format!("Update failed: {err}"));
+                        self.send_update_status();
+                        false
+                    }
+                }
+            }
+        }
+    }
+
     fn begin_shutdown(&mut self) {
         self.quitting.store(true, Ordering::Release);
         // Flush workspace layout and resume state synchronously BEFORE retire_all() clears tabs/sessions.
@@ -1034,6 +1199,7 @@ fn run_server_loop(
                     .send(ServerControl::IncomingClient {
                         stream,
                         mode: hello.mode,
+                        client_pid: hello.client_pid,
                         reply: reply_tx,
                     })
                     .is_err()
@@ -1045,8 +1211,14 @@ fn run_server_loop(
         })
         .context("spawn pipe accept thread")?;
 
+    let updater = UpdateCoordinator::new(
+        workspace.update_settings(),
+        endpoint.instance_key.as_deref(),
+    );
+
     let mut state = ServerState {
         workspace,
+        updater,
         attached: None,
         client_window_focused: false,
         next_client_id: 1,
@@ -1095,6 +1267,11 @@ fn run_server_loop(
             }
         }
         state.workspace.poll_workspace_state_save(now);
+        state.updater.poll_background_check(
+            state.workspace.update_settings(),
+            now,
+            &state.control_tx,
+        );
         if state.workspace.has_pending_search() {
             let search_msgs = state.workspace.advance_search();
             if state.has_writable_client() {
@@ -1115,8 +1292,9 @@ fn run_server_loop(
             ServerControl::IncomingClient {
                 stream,
                 mode,
+                client_pid,
                 reply,
-            } => state.handle_incoming_client(stream, mode, reply),
+            } => state.handle_incoming_client(stream, mode, client_pid, reply),
             ServerControl::ControlRequest { request, reply } => {
                 let response = state.handle_control_request(request, now);
                 let _ = reply.send(response);
@@ -1136,6 +1314,15 @@ fn run_server_loop(
             ServerControl::TrayNewTab => state.handle_tray_new_tab(),
             ServerControl::TrayFocusSession(session_id) => {
                 state.handle_tray_focus_session(session_id);
+            }
+            ServerControl::TrayCheckForUpdates => state.handle_tray_check_for_updates(),
+            ServerControl::TraySwitchChannel(channel) => {
+                state.handle_tray_switch_channel(channel);
+            }
+            ServerControl::UpdateEvent(event) => {
+                if state.handle_update_event(*event) {
+                    break;
+                }
             }
             ServerControl::TrayQuit | ServerControl::Shutdown => {
                 state.begin_shutdown();
@@ -1219,8 +1406,10 @@ mod tests {
                     diagnostics: Vec::new(),
                 },
             ),
+            updater: UpdateCoordinator::new(harbor_config::UpdateSettings::default(), None),
             attached: Some(AttachedClient {
                 id: 1,
+                client_pid: std::process::id(),
                 writer,
                 reader_thread: None,
                 write_broken: false,

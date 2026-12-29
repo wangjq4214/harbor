@@ -225,7 +225,25 @@ jobs:
       - name: Build and validate both release formats
         env:
           RELEASE_TAG: ${{ inputs.release-tag }}
+          HARBOR_BUILD_CHANNEL: ${{ inputs.release-tag != '' && 'stable' || '' }}
+          HARBOR_BUILD_COMMIT: ${{ inputs.release-tag != '' && github.sha || '' }}
         run: ./scripts/packaging/package_windows.ps1 -ReleaseTag $env:RELEASE_TAG -OutputDirectory ./target/dist
+
+      - name: Verify embedded stable build metadata
+        if: inputs.release-tag != ''
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          $raw = ./target/x86_64-pc-windows-msvc/release/harbor.exe --version --json | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "harbor.exe --version --json failed (exit code $LASTEXITCODE)." }
+          $v = $raw | ConvertFrom-Json
+          $expectedCommit = $env:COMMIT_SHA.ToLowerInvariant()
+          $expectedDisplay = "$($v.version)+$($expectedCommit.Substring(0, 7))"
+          if ($v.channel -cne 'stable') { throw "Unexpected channel: $($v.channel)" }
+          if ($v.commit -cne $expectedCommit) { throw "Unexpected commit: $($v.commit); expected $expectedCommit" }
+          if ($null -ne $v.build_number) { throw "Unexpected build_number: $($v.build_number); expected null" }
+          if ($v.display_version -cne $expectedDisplay) { throw "Unexpected display_version: $($v.display_version); expected $expectedDisplay" }
+          Write-Output "PASS: embedded stable version metadata verified ($($v.display_version))"
 
       - name: Exercise packaging rejection boundaries
         run: |

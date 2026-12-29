@@ -35,12 +35,18 @@ const TRAY_ICON_ID: u32 = 1;
 pub const IDM_OPEN_FOCUS: u32 = 1001;
 pub const IDM_NEW_TAB: u32 = 1002;
 pub const IDM_QUIT_HARBOR: u32 = 1003;
+pub const IDM_CHECK_UPDATES: u32 = 1004;
+pub const IDM_SWITCH_STABLE: u32 = 1005;
+pub const IDM_SWITCH_NIGHTLY: u32 = 1006;
 
 /// High-level actions triggered by tray interactions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TrayAction {
     OpenOrFocus,
     NewTab,
+    CheckForUpdates,
+    SwitchToStable,
+    SwitchToNightly,
     Quit,
 }
 
@@ -49,6 +55,9 @@ impl TrayAction {
         match id {
             IDM_OPEN_FOCUS => Some(Self::OpenOrFocus),
             IDM_NEW_TAB => Some(Self::NewTab),
+            IDM_CHECK_UPDATES => Some(Self::CheckForUpdates),
+            IDM_SWITCH_STABLE => Some(Self::SwitchToStable),
+            IDM_SWITCH_NIGHTLY => Some(Self::SwitchToNightly),
             IDM_QUIT_HARBOR => Some(Self::Quit),
             _ => None,
         }
@@ -172,6 +181,13 @@ impl TrayWindowState {
         let msg = match action {
             TrayAction::OpenOrFocus => ServerControl::TrayOpenOrFocus,
             TrayAction::NewTab => ServerControl::TrayNewTab,
+            TrayAction::CheckForUpdates => ServerControl::TrayCheckForUpdates,
+            TrayAction::SwitchToStable => {
+                ServerControl::TraySwitchChannel(harbor_ipc::protocol::UpdateChannelDto::Stable)
+            }
+            TrayAction::SwitchToNightly => {
+                ServerControl::TraySwitchChannel(harbor_ipc::protocol::UpdateChannelDto::Nightly)
+            }
             TrayAction::Quit => ServerControl::TrayQuit,
         };
         let _ = self.control_tx.send(msg);
@@ -185,6 +201,9 @@ impl TrayWindowState {
             };
             let open_label = to_wide_null("Open / Focus Window");
             let new_tab_label = to_wide_null("New Tab");
+            let check_updates_label = to_wide_null("Check for Updates...");
+            let switch_stable_label = to_wide_null("Switch Channel to Stable");
+            let switch_nightly_label = to_wide_null("Switch Channel to Nightly");
             let quit_label = to_wide_null("Quit Harbor");
 
             let _ = AppendMenuW(
@@ -198,6 +217,25 @@ impl TrayWindowState {
                 MF_STRING,
                 IDM_NEW_TAB as usize,
                 PCWSTR(new_tab_label.as_ptr()),
+            );
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                IDM_CHECK_UPDATES as usize,
+                PCWSTR(check_updates_label.as_ptr()),
+            );
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                IDM_SWITCH_STABLE as usize,
+                PCWSTR(switch_stable_label.as_ptr()),
+            );
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                IDM_SWITCH_NIGHTLY as usize,
+                PCWSTR(switch_nightly_label.as_ptr()),
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(

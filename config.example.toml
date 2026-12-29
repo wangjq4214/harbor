@@ -33,6 +33,17 @@ size = 24.0
 # [gpu]
 # preference = "auto"
 
+# Built-in channel-aware auto-update settings (never rewrites config.toml).
+# channel: "auto" (default, follows the running binary's embedded channel),
+#          "stable", or "nightly".
+# check: true (default) checks on startup and periodically for packaged builds.
+#        Local unbranded dev builds skip automatic background checks by default.
+# check_interval_hours: 1..=720, default 24.
+# [update]
+# channel = "auto"
+# check = true
+# check_interval_hours = 24
+
 # Per-session primary scrollback, including primary saved behind alternate.
 # Physical rows: 0..16000, default 4000. UTF-8 source bytes: 0..16777216, default 4 MiB.
 # Zero is a zero allowance, never unlimited. Oldest whole rows are evicted first.

@@ -32,6 +32,15 @@ pub enum AppearanceCommand {
     ResetToConfig,
 }
 
+/// Built-in channel-aware auto-update commands exposed in the Command Palette.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum UpdateCommand {
+    CheckForUpdates,
+    InstallAvailableUpdate,
+    SwitchToStable,
+    SwitchToNightly,
+}
+
 /// An application operation that may be invoked by UI controls or keybindings.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum AppCommand {
@@ -65,6 +74,7 @@ pub enum AppCommand {
     Pane(PaneCommand),
     Group(TabGroupCommand),
     Appearance(AppearanceCommand),
+    Update(UpdateCommand),
     Copy,
     CopyOrInterrupt,
     Paste,
@@ -298,6 +308,7 @@ pub struct CommandContext {
     pub alternate_screen: bool,
     pub search_open: bool,
     pub has_scratchpad: bool,
+    pub update_available: bool,
 }
 
 /// Shared availability facts used by palette presentation and authoritative Host revalidation.
@@ -381,6 +392,10 @@ pub fn command_availability(
             .has_scratchpad
             .then_some(())
             .ok_or("No active scratchpad"),
+        AvailabilityPolicy::UpdateAvailable => context
+            .update_available
+            .then_some(())
+            .ok_or("No update is currently available"),
         AvailabilityPolicy::Internal => Err("Command is not available in the palette"),
     }
 }
@@ -486,7 +501,7 @@ mod tests {
     #[test]
     fn registry_ids_and_defaults_are_unique_and_complete() {
         let registry = command_registry();
-        assert_eq!(registry.len(), 82);
+        assert_eq!(registry.len(), 86);
         let resume_entry = registry
             .iter()
             .find(|entry| entry.id == "app.resume-sessions")
@@ -1614,5 +1629,50 @@ mod tests {
                 }
             )
             && cmd == AppCommand::ToggleScratchpad));
+    }
+
+    #[test]
+    fn update_commands_are_palette_visible_unbound_and_availability_gated() {
+        let registry = command_registry();
+        for (id, cmd) in [
+            (
+                "app.check-for-updates",
+                AppCommand::Update(UpdateCommand::CheckForUpdates),
+            ),
+            (
+                "app.install-update",
+                AppCommand::Update(UpdateCommand::InstallAvailableUpdate),
+            ),
+            (
+                "app.switch-update-channel-stable",
+                AppCommand::Update(UpdateCommand::SwitchToStable),
+            ),
+            (
+                "app.switch-update-channel-nightly",
+                AppCommand::Update(UpdateCommand::SwitchToNightly),
+            ),
+        ] {
+            let entry = registry
+                .iter()
+                .find(|e| e.id == id)
+                .expect("update command registered");
+            assert_eq!(entry.command, cmd);
+            assert!(entry.palette_visible);
+            assert!(entry.default_chords.is_empty());
+        }
+
+        let install = AppCommand::Update(UpdateCommand::InstallAvailableUpdate);
+        assert!(command_availability(install, &[], CommandContext::default()).is_err());
+        assert_eq!(
+            command_availability(
+                install,
+                &[],
+                CommandContext {
+                    update_available: true,
+                    ..CommandContext::default()
+                }
+            ),
+            Ok(())
+        );
     }
 }

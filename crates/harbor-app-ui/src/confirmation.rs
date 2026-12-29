@@ -326,6 +326,11 @@ mod tests {
                 "Tab 1 requests clipboard write (5 bytes)".into(),
                 "hello".into(),
             ),
+            ConfirmationRequest::update(
+                "Downgrade Harbor to 0.2.2 (stable)?".into(),
+                "Current: 0.2.3-nightly\nTarget: 0.2.2\nSHA-256: abcdef".into(),
+                "Downgrade & Restart",
+            ),
         ] {
             let expected_kind = request.kind;
             let (ui, mut runtime) = mounted_workspace(900, 600);

@@ -83,6 +83,17 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<ServerOptions, Strin
 
 fn main() -> Result<()> {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if let [flag, plan_path] = raw_args.as_slice()
+        && flag == "--apply-update"
+    {
+        if let Err(err) =
+            harbor_server::updater::applier::run_apply_update_plan(std::path::Path::new(plan_path))
+        {
+            eprintln!("harbor-server --apply-update failed: {err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if let Some(forwarded_args) = extract_daemonize_args(raw_args.iter().cloned()) {
         if let Err(error) = parse_args(forwarded_args.iter().cloned()) {
             eprintln!("harbor-server: {error}");

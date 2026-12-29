@@ -249,6 +249,48 @@ pub struct PaneGeometryDto {
     pub strikethrough_thickness: f32,
 }
 
+/// Release channel selected by the built-in auto-updater.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum UpdateChannelDto {
+    Stable,
+    Nightly,
+}
+
+/// Installed package format reported in update confirmation overlays.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum UpdatePackageKindDto {
+    MsiPerUser,
+    MsiPerMachine,
+    PortableZip,
+}
+
+/// Compact summary of an available update or channel transition.
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
+pub struct UpdateSummaryDto {
+    pub current_display_version: String,
+    pub current_channel: Option<UpdateChannelDto>,
+    pub target_display_version: String,
+    pub target_version: String,
+    pub target_channel: UpdateChannelDto,
+    pub is_channel_switch: bool,
+    pub is_msi_downgrade: bool,
+}
+
+/// Full confirmation payload shown in Harbor's unified in-window overlay before downloading/applying.
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
+pub struct UpdateConfirmationDto {
+    pub generation: u64,
+    pub summary: UpdateSummaryDto,
+    pub package_kind: UpdatePackageKindDto,
+    pub package_name: String,
+    pub package_size: u64,
+    pub expected_sha256: String,
+    pub active_session_count: usize,
+    pub restore_session_enabled: bool,
+    /// Present when `config.toml` explicitly pins a channel opposite to `summary.target_channel`.
+    pub config_pinned_channel: Option<UpdateChannelDto>,
+}
+
 /// Messages sent from `harbor.exe` to `harbor-server.exe`.
 #[derive(Clone, Debug, PartialEq, Encode, Decode)]
 pub enum ClientMessage {
@@ -330,6 +372,15 @@ pub enum ClientMessage {
         record_id: u64,
     },
     DiscardAllResumeRecords,
+    CheckForUpdates,
+    SwitchUpdateChannel {
+        channel: UpdateChannelDto,
+    },
+    RequestInstallUpdate,
+    RespondUpdateConfirmation {
+        generation: u64,
+        confirmed: bool,
+    },
 }
 
 /// Token-free, display-escaped summary of a persisted OSC 7577 resume record.
@@ -360,6 +411,7 @@ pub enum HostEffectDto {
     OpenHyperlink(String),
     SetWindowTitle(String),
     Notice { is_error: bool, message: String },
+    UpdateNotice { is_error: bool, message: String },
     TerminalNotification { title: Option<String>, body: String },
     OpenInExternalEditor { text: String },
 }
@@ -443,4 +495,9 @@ pub enum ServerMessage {
         records: Vec<PendingResumeRecordDto>,
         open_overlay: bool,
     },
+    UpdateStatusChanged {
+        available: Option<UpdateSummaryDto>,
+        busy: bool,
+    },
+    UpdateConfirmationRequested(UpdateConfirmationDto),
 }

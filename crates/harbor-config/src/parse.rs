@@ -15,7 +15,7 @@ use crate::{
     Osc52WritePolicy, Palette, ProjectEnvironment, RawKeybinding, RawKeybindings, ResumePolicy,
     ResumeSettings, Rgba, Settings, SettingsLoad, ShellDefinition, ShellId, ShellSettings,
     TrustedProgramRule, UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN, UiFontSettings, UnfocusedCursorStyle,
-    WorkspaceSettings,
+    UpdateChannel, UpdateSettings, WorkspaceSettings,
     paths::{config_path, default_config_path, resolve_directory, resolve_directory_with_tilde},
     profiles,
     resume::is_path_like_program,
@@ -259,6 +259,7 @@ pub(crate) fn parse_document(document: Value) -> SettingsLoad {
             "resume",
             "history",
             "workspace",
+            "update",
         ],
         "",
         &mut diagnostics,
@@ -288,6 +289,7 @@ pub(crate) fn parse_document(document: Value) -> SettingsLoad {
         &mut settings.workspace,
         &mut diagnostics,
     );
+    parse_update(root.get("update"), &mut settings.update, &mut diagnostics);
     parse_resume(root.get("resume"), &mut settings.resume, &mut diagnostics);
     parse_appearance(
         root.get("appearance"),
@@ -377,6 +379,58 @@ fn parse_gpu(value: Option<&Value>, settings: &mut GpuSettings, diagnostics: &mu
             _ => diagnostics.push(error(
                 "gpu.preference must be auto, low-power, or high-performance; using auto",
             )),
+        }
+    }
+}
+
+fn parse_update(
+    value: Option<&Value>,
+    settings: &mut UpdateSettings,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let Some(value) = value else { return };
+    let Some(table) = value.as_table() else {
+        diagnostics.push(error("update must be a table; using update defaults"));
+        return;
+    };
+    for field in table.keys() {
+        if !matches!(field.as_str(), "channel" | "check" | "check_interval_hours") {
+            diagnostics.push(error(format!(
+                "update.{field} is not a supported update field; ignoring"
+            )));
+        }
+    }
+    if let Some(value) = table.get("channel") {
+        match value.as_str() {
+            Some("auto") => settings.channel = UpdateChannel::Auto,
+            Some("stable") => settings.channel = UpdateChannel::Stable,
+            Some("nightly") => settings.channel = UpdateChannel::Nightly,
+            _ => diagnostics.push(error(
+                "update.channel must be auto, stable, or nightly; using auto",
+            )),
+        }
+    }
+    if let Some(value) = table.get("check") {
+        match value.as_bool() {
+            Some(check) => settings.check = check,
+            None => diagnostics.push(error("update.check must be a boolean; using true")),
+        }
+    }
+    if let Some(value) = table.get("check_interval_hours") {
+        match value.as_integer().and_then(|v| u32::try_from(v).ok()) {
+            Some(hours)
+                if (UpdateSettings::MIN_CHECK_INTERVAL_HOURS
+                    ..=UpdateSettings::MAX_CHECK_INTERVAL_HOURS)
+                    .contains(&hours) =>
+            {
+                settings.check_interval_hours = hours;
+            }
+            _ => diagnostics.push(error(format!(
+                "update.check_interval_hours must be an integer in {}..={}; using {}",
+                UpdateSettings::MIN_CHECK_INTERVAL_HOURS,
+                UpdateSettings::MAX_CHECK_INTERVAL_HOURS,
+                UpdateSettings::DEFAULT_CHECK_INTERVAL_HOURS
+            ))),
         }
     }
 }

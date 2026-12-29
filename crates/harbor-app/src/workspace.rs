@@ -123,6 +123,7 @@ pub struct WorkspaceUiState {
     pub notices: ConfigurationNotices,
     pub popups: crate::popups::PopupSlot,
     pub disconnect_reason: Option<String>,
+    pub update_available: bool,
 }
 
 impl Default for WorkspaceUiState {
@@ -140,6 +141,7 @@ impl Default for WorkspaceUiState {
             notices: ConfigurationNotices::default(),
             popups: crate::popups::PopupSlot::default(),
             disconnect_reason: None,
+            update_available: false,
         }
     }
 }
@@ -703,6 +705,18 @@ impl WorkspaceUiController {
 
     pub fn publish_terminal_notification(&self, title: Option<String>, message: String) {
         self.update_notices(|notices| notices.publish_terminal(title, message));
+    }
+
+    pub fn set_update_available(&self, available: bool) {
+        self.update_state(|state| {
+            let changed = state.update_available != available;
+            state.update_available = available;
+            changed
+        });
+    }
+
+    pub fn update_available(&self) -> bool {
+        self.store.state().read().update_available
     }
 
     /// Called by the application idle turn, independently of terminal activity.

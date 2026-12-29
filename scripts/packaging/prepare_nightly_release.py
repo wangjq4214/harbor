@@ -177,22 +177,23 @@ def _build_release_notes(manifest: dict) -> str:
     )
 
 
-def prepare_nightly_release(
+def _stage_release(
     *,
     input_dir: Path,
     output_dir: Path,
     repo: str,
     commit: str,
     run_url: str,
-    published_at: str | None = None,
-    server_url: str = "https://github.com",
-    channel: str = "nightly",
-    tag: str = "nightly",
-    build_number: int | None = None,
-    expected_version: str | None = None,
-    notes_out: Path | None = None,
+    published_at: str | None,
+    server_url: str,
+    channel: str,
+    tag: str,
+    build_number: int | None,
+    expected_version: str | None,
+    fixed_names: bool,
+    notes_out: Path | None,
 ) -> dict:
-    """Copy verified release outputs to fixed nightly names and emit metadata files."""
+    """Copy verified release outputs and emit manifest.json and SHA256SUMS.txt."""
     if not _REPO_RE.match(repo):
         raise ValueError(f"Repository must match owner/name: {repo}")
     if not _COMMIT_RE.match(commit):
@@ -218,10 +219,19 @@ def prepare_nightly_release(
             raise ValueError("notes_out must not be placed inside output_dir.")
 
     version, source_msi, source_zip = discover_release_assets(resolved_input, expected_version)
+    if not fixed_names:
+        expected_tag = f"v{version}"
+        if tag != expected_tag:
+            raise ValueError(
+                f"Stable release tag '{tag}' must match package version tag '{expected_tag}'."
+            )
+
+    msi_name = NIGHTLY_MSI_NAME if fixed_names else source_msi.name
+    zip_name = NIGHTLY_ZIP_NAME if fixed_names else source_zip.name
 
     resolved_output.mkdir(parents=True, exist_ok=True)
-    staged_msi = resolved_output / NIGHTLY_MSI_NAME
-    staged_zip = resolved_output / NIGHTLY_ZIP_NAME
+    staged_msi = resolved_output / msi_name
+    staged_zip = resolved_output / zip_name
     shutil.copy2(source_msi, staged_msi)
     shutil.copy2(source_zip, staged_zip)
 
@@ -242,24 +252,21 @@ def prepare_nightly_release(
         "run_url": clean_run_url,
         "assets": {
             "msi": {
-                "name": NIGHTLY_MSI_NAME,
+                "name": msi_name,
                 "sha256": msi_sha,
                 "size": msi_size,
-                "download_url": f"{base_download_url}/{NIGHTLY_MSI_NAME}",
+                "download_url": f"{base_download_url}/{msi_name}",
             },
             "portable_zip": {
-                "name": NIGHTLY_ZIP_NAME,
+                "name": zip_name,
                 "sha256": zip_sha,
                 "size": zip_size,
-                "download_url": f"{base_download_url}/{NIGHTLY_ZIP_NAME}",
+                "download_url": f"{base_download_url}/{zip_name}",
             },
         },
     }
 
-    checksums_text = (
-        f"{msi_sha}  {NIGHTLY_MSI_NAME}\n"
-        f"{zip_sha}  {NIGHTLY_ZIP_NAME}\n"
-    )
+    checksums_text = f"{msi_sha}  {msi_name}\n{zip_sha}  {zip_name}\n"
     (resolved_output / CHECKSUMS_NAME).write_text(checksums_text, encoding="utf-8", newline="\n")
     (resolved_output / MANIFEST_NAME).write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n"
@@ -272,6 +279,69 @@ def prepare_nightly_release(
     return manifest
 
 
+def prepare_nightly_release(
+    *,
+    input_dir: Path,
+    output_dir: Path,
+    repo: str,
+    commit: str,
+    run_url: str,
+    published_at: str | None = None,
+    server_url: str = "https://github.com",
+    channel: str = "nightly",
+    tag: str = "nightly",
+    build_number: int | None = None,
+    expected_version: str | None = None,
+    notes_out: Path | None = None,
+) -> dict:
+    """Copy verified release outputs to fixed nightly names and emit metadata files."""
+    return _stage_release(
+        input_dir=input_dir,
+        output_dir=output_dir,
+        repo=repo,
+        commit=commit,
+        run_url=run_url,
+        published_at=published_at,
+        server_url=server_url,
+        channel=channel,
+        tag=tag,
+        build_number=build_number,
+        expected_version=expected_version,
+        fixed_names=True,
+        notes_out=notes_out,
+    )
+
+
+def prepare_stable_release(
+    *,
+    input_dir: Path,
+    output_dir: Path,
+    repo: str,
+    commit: str,
+    run_url: str,
+    tag: str,
+    published_at: str | None = None,
+    server_url: str = "https://github.com",
+    expected_version: str | None = None,
+) -> dict:
+    """Copy versioned stable release outputs and emit matching manifest.json and SHA256SUMS.txt."""
+    return _stage_release(
+        input_dir=input_dir,
+        output_dir=output_dir,
+        repo=repo,
+        commit=commit,
+        run_url=run_url,
+        published_at=published_at,
+        server_url=server_url,
+        channel="stable",
+        tag=tag,
+        build_number=None,
+        expected_version=expected_version,
+        fixed_names=False,
+        notes_out=None,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -279,6 +349,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Read existing release asset names from stdin and print those outside the nightly contract.",
     )
+    parser.add_argument("--mode", choices=("nightly", "stable"), default="nightly")
     parser.add_argument("--input-dir", type=Path)
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--repo")
@@ -287,7 +358,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--published-at")
     parser.add_argument("--server-url", default="https://github.com")
     parser.add_argument("--channel", default="nightly")
-    parser.add_argument("--tag", default="nightly")
+    parser.add_argument("--tag")
     parser.add_argument("--build-number", type=int)
     parser.add_argument("--expected-version")
     parser.add_argument("--notes-out", type=Path)
@@ -305,31 +376,46 @@ def main(argv: list[str] | None = None) -> int:
         "--commit": args.commit,
         "--run-url": args.run_url,
     }
+    if args.mode == "stable":
+        required["--tag"] = args.tag
     missing = [flag for flag, value in required.items() if not value]
     if missing:
         parser.error(f"Missing required arguments: {', '.join(missing)}")
 
     try:
-        manifest = prepare_nightly_release(
-            input_dir=args.input_dir,
-            output_dir=args.output_dir,
-            repo=args.repo,
-            commit=args.commit,
-            run_url=args.run_url,
-            published_at=args.published_at,
-            server_url=args.server_url,
-            channel=args.channel,
-            tag=args.tag,
-            build_number=args.build_number,
-            expected_version=args.expected_version,
-            notes_out=args.notes_out,
-        )
+        if args.mode == "stable":
+            manifest = prepare_stable_release(
+                input_dir=args.input_dir,
+                output_dir=args.output_dir,
+                repo=args.repo,
+                commit=args.commit,
+                run_url=args.run_url,
+                tag=args.tag,
+                published_at=args.published_at,
+                server_url=args.server_url,
+                expected_version=args.expected_version,
+            )
+        else:
+            manifest = prepare_nightly_release(
+                input_dir=args.input_dir,
+                output_dir=args.output_dir,
+                repo=args.repo,
+                commit=args.commit,
+                run_url=args.run_url,
+                published_at=args.published_at,
+                server_url=args.server_url,
+                channel=args.channel,
+                tag=args.tag or "nightly",
+                build_number=args.build_number,
+                expected_version=args.expected_version,
+                notes_out=args.notes_out,
+            )
     except ValueError as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
 
     print(
-        f"Prepared nightly assets for version {manifest['version']} "
+        f"Prepared {manifest['channel']} assets for version {manifest['version']} "
         f"at commit {manifest['commit'][:7]} in {args.output_dir}."
     )
     return 0
