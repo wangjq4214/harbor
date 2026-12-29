@@ -40,6 +40,73 @@ fn cancelled_read_maps_to_interrupted_io_error() {
 }
 
 #[test]
+fn pipe_accepts_32kib_burst_without_reader_blocking() {
+    let (read, write) = OwnedHandle::pipe().expect("pipe creation must succeed");
+    let (done_tx, done_rx) = mpsc::channel();
+    let payload = vec![b'a'; 32 * 1024];
+
+    let writer = thread::spawn(move || {
+        let mut total = 0;
+        while total < payload.len() {
+            total += write.write(&payload[total..])?;
+        }
+        let _ = done_tx.send(total);
+        anyhow::Ok(())
+    });
+
+    let written = done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("64 KiB pipe must absorb 32 KiB without a reader");
+    assert_eq!(written, 32 * 1024);
+    writer.join().unwrap().unwrap();
+    drop(read);
+}
+
+#[test]
+fn cancel_thread_io_unblocks_writer_blocked_on_full_pipe() {
+    let (_read, write) = OwnedHandle::pipe().expect("pipe creation must succeed");
+    let (blocking_tx, blocking_rx) = mpsc::channel();
+    let (result_tx, result_rx) = mpsc::channel();
+
+    let writer = thread::spawn(move || {
+        let chunk = [b'x'; 8192];
+        let mut notified = false;
+        loop {
+            if !notified {
+                // Signal once we are about to hammer WriteFile until the 64 KiB pipe fills.
+                notified = true;
+                let _ = blocking_tx.send(());
+            }
+            if let Err(err) = write.write(&chunk) {
+                let kind = reader_io_error(err).kind();
+                let _ = result_tx.send(kind);
+                break;
+            }
+        }
+    });
+
+    blocking_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let cancelled_kind = loop {
+        let _ = Pty::cancel_thread_io(writer.as_raw_handle(), "writer");
+        match result_rx.recv_timeout(Duration::from_millis(10)) {
+            Ok(kind) => break kind,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "CancelSynchronousIo did not unblock blocked pipe writer"
+                );
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("writer exited without reporting WriteFile error");
+            }
+        }
+    };
+    assert_eq!(cancelled_kind, io::ErrorKind::Interrupted);
+    writer.join().unwrap();
+}
+
+#[test]
 fn default_shells_are_tried_in_priority_order_and_report_the_started_shell() {
     let programs = [
         "pwsh.exe",

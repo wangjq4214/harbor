@@ -1,4 +1,4 @@
-//! PTY reader thread lifecycle, chunk pumping, and barrier command servicing.
+//! PTY reader/writer thread lifecycle, chunk pumping, and barrier command servicing.
 
 use std::{
     io::{Read, Write},
@@ -13,7 +13,10 @@ use std::{
 
 use harbor_pty::PtyControl;
 
-use super::chunk::{ReaderBuffers, ReaderChunk, ReaderRecycle};
+use super::{
+    chunk::{ReaderBuffers, ReaderChunk, ReaderRecycle},
+    writer::{PtyWriteQueue, pump_writer},
+};
 
 /// The maximum number of parser events buffered between the blocking PTY reader
 /// and the UI thread. Backpressure here bounds memory without blocking UI.
@@ -48,7 +51,8 @@ pub(super) struct TerminalPty {
     pub(super) output: Option<Receiver<ReaderEvent>>,
     pub(super) recycle: ReaderRecycle,
     pub(super) commands: Sender<ReaderCommand>,
-    pub(super) writer: Box<dyn Write + Send>,
+    pub(super) writer_queue: PtyWriteQueue,
+    pub(super) writer_thread: Option<JoinHandle<()>>,
     pub(super) reader: Option<JoinHandle<()>>,
     pub(super) control: Option<PtyControl>,
     pub(super) wake_pending: Arc<AtomicBool>,
@@ -94,6 +98,22 @@ impl TerminalPty {
         R: Read + Send + 'static,
         W: Write + Send + 'static,
     {
+        let writer_queue = PtyWriteQueue::new();
+        let writer_pump_queue = writer_queue.clone();
+        let writer_thread = match std::thread::Builder::new()
+            .name("harbor-terminal-writer".into())
+            .spawn(move || pump_writer(writer, writer_pump_queue))
+        {
+            Ok(thread) => thread,
+            Err(error) => {
+                // SAFETY: neither reader nor writer threads started.
+                if let Some(control) = control {
+                    unsafe { control.shutdown_unstarted() };
+                }
+                return Err(error.into());
+            }
+        };
+
         let (output_tx, output) = mpsc::sync_channel(PTY_QUEUE_CAPACITY);
         let (commands, reader_commands) = mpsc::channel();
         let (reader_buffers, recycle) = ReaderBuffers::pair();
@@ -114,8 +134,12 @@ impl TerminalPty {
         let reader = match reader {
             Ok(reader) => reader,
             Err(error) => {
+                // Writer has not received any queued payloads yet, so closing
+                // its queue unblocks it cleanly before unstarted teardown.
+                writer_queue.close();
+                let _ = writer_thread.join();
                 // SAFETY: a failed spawn drops its closure and captured reader
-                // before returning; no reader thread was started for this PTY.
+                // before returning; the writer thread has already exited above.
                 if let Some(control) = control {
                     unsafe { control.shutdown_unstarted() };
                 }
@@ -126,7 +150,8 @@ impl TerminalPty {
             output: Some(output),
             recycle,
             commands,
-            writer: Box::new(writer),
+            writer_queue,
+            writer_thread: Some(writer_thread),
             reader: Some(reader),
             control,
             wake_pending,
@@ -140,19 +165,58 @@ impl TerminalPty {
 
 impl Drop for TerminalPty {
     fn drop(&mut self) {
-        // Disconnect the receiver before shutdown so a reader blocked in send unblocks.
-        // The writer is dropped automatically.
+        // Close the write queue and disconnect the output receiver before shutdown
+        // so both background threads unblock and release their endpoints.
+        self.writer_queue.close();
         drop(self.output.take());
         let control = self.control.take();
         let reader = self.reader.take();
+        let writer = self.writer_thread.take();
         match (control, reader) {
-            (Some(control), Some(reader)) => control.shutdown(reader),
+            (Some(control), Some(reader)) => control.shutdown(reader, writer),
             (None, Some(reader)) => {
                 // Keep-alive test readers park after their last chunk; unpark so
                 // they observe EOF and exit instead of leaking the thread.
                 reader.thread().unpark();
             }
             _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+impl TerminalPty {
+    pub(super) fn new_test_stub<W: Write + Send + 'static>(
+        output: Option<Receiver<ReaderEvent>>,
+        recycle: ReaderRecycle,
+        commands: Sender<ReaderCommand>,
+        writer: W,
+        reader: Option<JoinHandle<()>>,
+        wake_pending: Arc<AtomicBool>,
+        wake: Wake,
+        next_barrier_epoch: u64,
+        test_interrupt: Option<ReaderInterrupt>,
+        barrier_timeout: Duration,
+    ) -> Self {
+        let writer_queue = PtyWriteQueue::new();
+        let writer_pump_queue = writer_queue.clone();
+        let writer_thread = std::thread::Builder::new()
+            .name("harbor-terminal-writer-test".into())
+            .spawn(move || pump_writer(writer, writer_pump_queue))
+            .expect("spawn test terminal writer");
+        Self {
+            output,
+            recycle,
+            commands,
+            writer_queue,
+            writer_thread: Some(writer_thread),
+            reader,
+            control: None,
+            wake_pending,
+            wake,
+            next_barrier_epoch,
+            test_interrupt,
+            barrier_timeout,
         }
     }
 }

@@ -101,6 +101,7 @@ fn host_admission_keeps_acked_work_deferred_and_stream_ordered_through_all_drain
             (terminal.screen().rows(), terminal.screen().cols()),
             (3, 20)
         );
+        assert!(terminal.flush_pty_writer_for_test());
         assert_eq!(*f.replies.lock().unwrap(), b"\x1b[3;20R");
         assert!(matches!(f.commands.try_recv(), Err(TryRecvError::Empty)));
         assert!(terminal.advance_resize().unwrap().committed());
@@ -112,7 +113,11 @@ fn host_admission_keeps_acked_work_deferred_and_stream_ordered_through_all_drain
     }
     assert_eq!(f.commands.try_recv().unwrap(), ReaderCommand::Resume(epoch));
     f.bytes(b"4;10H\x1b[6n");
-    f.terminal.lock().unwrap().drain_pty();
+    {
+        let mut terminal = f.terminal.lock().unwrap();
+        terminal.drain_pty();
+        assert!(terminal.flush_pty_writer_for_test());
+    }
     assert_eq!(*f.replies.lock().unwrap(), b"\x1b[3;20R\x1b[4;10R");
 }
 
@@ -252,19 +257,19 @@ impl Fixture {
         });
         let replies = Arc::new(Mutex::new(Vec::new()));
         let mut terminal = Terminal::new_headless(3, 20);
-        terminal.io = TerminalIo::with_session(TerminalSession::with_pty(TerminalPty {
-            output: Some(output),
-            recycle: ReaderRecycle::default(),
-            commands,
-            writer: Box::new(RecordingWriter(Arc::clone(&replies))),
-            reader: Some(reader),
-            control: None,
-            wake_pending: Arc::new(AtomicBool::new(false)),
-            wake: Arc::new(Mutex::new(|| true)),
-            next_barrier_epoch: 1,
-            test_interrupt: Some(Arc::new(|_| Ok(()))),
-            barrier_timeout: RESIZE_BARRIER_TIMEOUT,
-        }));
+        terminal.io =
+            TerminalIo::with_session(TerminalSession::with_pty(TerminalPty::new_test_stub(
+                Some(output),
+                ReaderRecycle::default(),
+                commands,
+                RecordingWriter(Arc::clone(&replies)),
+                Some(reader),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(Mutex::new(|| true)),
+                1,
+                Some(Arc::new(|_| Ok(()))),
+                RESIZE_BARRIER_TIMEOUT,
+            )));
         Self {
             terminal: Arc::new(Mutex::new(terminal)),
             events,
@@ -356,6 +361,7 @@ fn gated_ack_keeps_terminal_accessible_merges_targets_and_dispatches_from_normal
         terminal.ingest_and_blink(|io, screen, pointer| io.drain(screen, pointer));
         assert_eq!(terminal.screen().cols(), 20);
         assert!(terminal.io.resize_barrier_ready().unwrap());
+        assert!(terminal.flush_pty_writer_for_test());
         assert_eq!(*f.replies.lock().unwrap(), b"\x1b[2;20R");
         assert!(
             !terminal.drain_pty(),
@@ -370,6 +376,7 @@ fn gated_ack_keeps_terminal_accessible_merges_targets_and_dispatches_from_normal
     f.terminal.lock().unwrap().drain_pty();
     let terminal = f.terminal.lock().unwrap();
     assert_eq!(terminal.row_text(1).chars().nth(2), Some('A'));
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(*f.replies.lock().unwrap(), b"\x1b[2;20R\x1b[2;4R");
 }
 

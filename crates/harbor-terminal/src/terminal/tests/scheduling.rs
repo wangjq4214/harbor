@@ -87,6 +87,7 @@ fn should_request_redraw_without_deadline_after_input_write_when_headless() {
     let demand = terminal.frame_demand(Instant::now());
 
     // Assert
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(written.lock().unwrap().as_slice(), b"a");
     assert!(demand.redraw_now);
     assert!(demand.deadline.is_none());

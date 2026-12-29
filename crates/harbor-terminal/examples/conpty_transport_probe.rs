@@ -431,7 +431,7 @@ fn main() -> anyhow::Result<()> {
 
     let exit_code = control.process_exit_code();
     drop(writer);
-    control.shutdown(reader_handle);
+    control.shutdown(reader_handle, None);
 
     let wire_json: Vec<String> = wire_log
         .iter()

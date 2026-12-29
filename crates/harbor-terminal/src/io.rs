@@ -25,6 +25,7 @@ use crate::types::{TerminalEvent, TerminalKeyboardEvent};
 mod barrier;
 mod chunk;
 mod pty;
+mod writer;
 pub use barrier::ConfigurationBarrier;
 pub(crate) use barrier::ResizeBarrier;
 use barrier::{BarrierStatus, PendingBarrier};
@@ -35,6 +36,7 @@ pub(crate) use pty::PTY_QUEUE_CAPACITY;
 #[cfg(test)]
 use pty::{RESIZE_BARRIER_TIMEOUT, pump_reader, pump_reader_with_after_read};
 use pty::{ReaderCommand, ReaderEvent, TerminalPty};
+pub use writer::PtyWriteError;
 
 // Each reader chunk is at most 4096 bytes. Bound work even if the queue refills.
 const PTY_DRAIN_EVENT_BUDGET: usize = 16;
@@ -245,9 +247,18 @@ impl TerminalSession {
 
     fn write_pty(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
         let Some(pty) = self.pty.as_mut() else {
-            anyhow::bail!("terminal has no active pty");
+            return Err(PtyWriteError::NoActivePty.into());
         };
-        pty.writer.write_all(bytes).map_err(Into::into)
+        pty.writer_queue.enqueue_normal(bytes).map_err(Into::into)
+    }
+
+    fn write_pty_mouse_move(&mut self, bytes: &[u8]) -> anyhow::Result<bool> {
+        let Some(pty) = self.pty.as_mut() else {
+            return Err(PtyWriteError::NoActivePty.into());
+        };
+        pty.writer_queue
+            .enqueue_mouse_move(bytes)
+            .map_err(Into::into)
     }
 
     fn reflow_viewport(&self) -> crate::primary_reflow::ReflowViewport {
@@ -573,9 +584,21 @@ impl TerminalIo {
         self.session.pty = None;
     }
 
-    /// Writes bytes synchronously through the session's input endpoint.
+    /// Queues bytes onto the session's non-blocking PTY writer queue.
     pub(crate) fn write_pty(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
         self.session.write_pty(bytes)
+    }
+
+    pub(crate) fn wait_for_writer_idle(&self, timeout: Duration) -> bool {
+        self.session
+            .pty
+            .as_ref()
+            .is_none_or(|pty| pty.writer_queue.wait_until_idle(timeout))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flush_writer_for_test(&self) -> bool {
+        self.wait_for_writer_idle(Duration::from_secs(2))
     }
 
     pub(crate) fn reflow_viewport(&self) -> crate::primary_reflow::ReflowViewport {
@@ -598,6 +621,9 @@ impl TerminalIo {
         let Some(bytes) = input::encode(&TerminalEvent::Pointer(event), modes) else {
             return Ok(false);
         };
+        if event.phase == crate::types::TerminalPointerPhase::Move {
+            return self.session.write_pty_mouse_move(&bytes);
+        }
         self.write_pty(&bytes)?;
         Ok(true)
     }

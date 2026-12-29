@@ -59,6 +59,7 @@ fn legacy_tracking_reports_wheel_without_local_scroll_until_tracking_is_disabled
         )))
         .unwrap();
     assert_eq!(terminal.screen().view_offset(), 0);
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(written.lock().unwrap().as_slice(), b"\x1b[M\x60\x21\x21");
 
     terminal.process_output(b"\x1b[?1000l");
@@ -71,6 +72,7 @@ fn legacy_tracking_reports_wheel_without_local_scroll_until_tracking_is_disabled
         )))
         .unwrap();
     assert!(terminal.screen().view_offset() > 0);
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(written.lock().unwrap().as_slice(), b"\x1b[M\x60\x21\x21");
 }
 
@@ -121,6 +123,7 @@ fn terminal_mouse_filters_follow_effective_mode_fallback_and_cancel_state() {
             1,
         ))
         .unwrap();
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(
         written.lock().unwrap().as_slice(),
         b"\x1b[<0;1;1M\x1b[<0;1;1m\x1b[<65;1;1M"
@@ -156,6 +159,7 @@ fn terminal_mouse_filters_follow_effective_mode_fallback_and_cancel_state() {
             2,
         ))
         .unwrap();
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(
         written.lock().unwrap().as_slice(),
         b"\x1b[<1;1;1M\x1b[<33;1;1M\x1b[<1;1;1m"
@@ -170,6 +174,7 @@ fn terminal_mouse_filters_follow_effective_mode_fallback_and_cancel_state() {
             3,
         ))
         .unwrap();
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(written.lock().unwrap().as_slice(), b"\x1b[<35;1;1M");
     written.lock().unwrap().clear();
 
@@ -181,6 +186,7 @@ fn terminal_mouse_filters_follow_effective_mode_fallback_and_cancel_state() {
             3,
         ))
         .unwrap();
+    assert!(terminal.flush_pty_writer_for_test());
     assert!(written.lock().unwrap().is_empty());
     terminal.process_output(b"\x1b[?1002l");
     terminal
@@ -190,6 +196,7 @@ fn terminal_mouse_filters_follow_effective_mode_fallback_and_cancel_state() {
             4,
         ))
         .unwrap();
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(written.lock().unwrap().as_slice(), b"\x1b[<2;1;1M");
     written.lock().unwrap().clear();
 
@@ -217,6 +224,7 @@ fn terminal_mouse_filters_follow_effective_mode_fallback_and_cancel_state() {
             9,
         ))
         .unwrap();
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(written.lock().unwrap().as_slice(), b"\x1b[<2;1;1M");
 }
 
@@ -260,6 +268,7 @@ fn preedit_clears_through_all_paths_without_mutating_terminal_cursor_state() {
     assert!(committed.redraw);
     assert!(terminal.preedit().is_none());
     assert_eq!(cursor_state(&terminal), expected_cursor);
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(written.lock().unwrap().as_slice(), "候補".as_bytes());
 
     terminal
@@ -314,6 +323,7 @@ fn focus_reporting_writes_only_enabled_real_transitions() {
     terminal
         .handle_event(TerminalEvent::Focus(TerminalFocusEvent::Gained))
         .unwrap();
+    assert!(terminal.flush_pty_writer_for_test());
     assert!(written.lock().unwrap().is_empty());
 
     for event in [
@@ -323,6 +333,7 @@ fn focus_reporting_writes_only_enabled_real_transitions() {
     ] {
         terminal.handle_event(TerminalEvent::Focus(event)).unwrap();
     }
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(written.lock().unwrap().as_slice(), b"\x1b[O\x1b[I");
 
     terminal.process_output(b"\x1b[?1004l");
@@ -333,6 +344,7 @@ fn focus_reporting_writes_only_enabled_real_transitions() {
     terminal
         .handle_event(TerminalEvent::Focus(TerminalFocusEvent::Lost))
         .unwrap();
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(written.lock().unwrap().as_slice(), b"\x1b[O\x1b[I");
 }
 
@@ -346,12 +358,14 @@ fn ris_disables_focus_reporting_and_clears_the_observed_edge() {
     terminal
         .handle_event(TerminalEvent::Focus(TerminalFocusEvent::Lost))
         .unwrap();
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(written.lock().unwrap().as_slice(), b"\x1b[O");
 
     terminal.process_output(b"\x1bc\x1b[?1004h");
     terminal
         .handle_event(TerminalEvent::Focus(TerminalFocusEvent::Lost))
         .unwrap();
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(
         written.lock().unwrap().as_slice(),
         b"\x1b[O\x1b[O",
@@ -366,6 +380,7 @@ fn ris_disables_focus_reporting_and_clears_the_observed_edge() {
     terminal
         .handle_event(TerminalEvent::Focus(TerminalFocusEvent::Gained))
         .unwrap();
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(
         written.lock().unwrap().as_slice(),
         b"\x1b[O\x1b[O",
@@ -405,6 +420,7 @@ fn focus_reporting_state_survives_parser_driven_alt_screen_families() {
             .unwrap();
     }
 
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(
         written.lock().unwrap().as_slice(),
         b"\x1b[I\x1b[O\x1b[I\x1b[O\x1b[I\x1b[O\x1b[I"
@@ -429,6 +445,7 @@ fn focus_reporting_does_not_snap_scrollback_to_live_viewport() {
         .unwrap();
 
     assert_eq!(terminal.screen().view_offset(), offset);
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(written.lock().unwrap().as_slice(), b"\x1b[I");
 }
 
@@ -453,6 +470,7 @@ fn direct_widget_input_observes_current_application_modes() {
         )))
         .unwrap();
 
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(written.lock().unwrap().as_slice(), b"\x1bOA\x1bOq");
 }
 
@@ -475,6 +493,7 @@ fn should_write_modified_cursor_sequence_when_widget_event_has_shift() {
     terminal.handle_event(event).unwrap();
 
     // Assert
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(written.lock().unwrap().as_slice(), b"\x1b[1;2A");
 }
 
@@ -496,6 +515,7 @@ fn kitty_ime_preedit_suppresses_character_release_and_commits_once() {
             metadata: crate::input::TerminalKeyMetadata::default(),
         }))
         .unwrap();
+    assert!(terminal.flush_pty_writer_for_test());
     assert!(
         written.lock().unwrap().is_empty(),
         "IME-suppressed character release must not emit a Kitty :3 release sequence during preedit"
@@ -507,6 +527,7 @@ fn kitty_ime_preedit_suppresses_character_release_and_commits_once() {
         )))
         .unwrap();
     assert!(terminal.preedit().is_none());
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(written.lock().unwrap().as_slice(), "你".as_bytes());
 }
 
@@ -541,6 +562,7 @@ fn focus_loss_does_not_mutate_kitty_keyboard_stack_and_alt_screen_isolates_it() 
         terminal.screen.drain_replies(),
         b"\x1b[?31u\x1b[?0u\x1b[?31u\x1b[?0u"
     );
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(written.lock().unwrap().as_slice(), b"\x1b[97;5u\x01");
 }
 

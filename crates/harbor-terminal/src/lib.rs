@@ -109,6 +109,7 @@ use input::{
     MouseTrackingMode, Preedit, TerminalEvent, TerminalEventOutcome, TerminalFocusEvent,
     TerminalKey, TerminalKeyboardEvent, TerminalPointerEvent,
 };
+pub use io::PtyWriteError;
 use io::TerminalIo;
 use layout::RenderViewport;
 pub use model::{TerminalSize, TerminalSnapshot, UpdateDamage};
@@ -641,9 +642,19 @@ impl Terminal {
         self.io.drain_output_events()
     }
 
-    /// Writes bytes synchronously to the terminal's PTY input endpoint.
+    /// Enqueues bytes onto the terminal's non-blocking PTY writer queue.
     pub fn write_pty(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
         self.io.write_pty(bytes)
+    }
+
+    #[doc(hidden)]
+    pub fn wait_for_pty_writer_idle(&self, timeout: std::time::Duration) -> bool {
+        self.io.wait_for_writer_idle(timeout)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flush_pty_writer_for_test(&self) -> bool {
+        self.io.flush_writer_for_test()
     }
 
     /// Drains new output, encodes a terminal event using current modes, and writes it to the PTY.

@@ -2620,6 +2620,13 @@ fn broadcast_input_routes_keyboard_ime_paste_isolates_other_events_and_auto_shut
         )
         .unwrap();
     let _ = updates;
+    for sid in [SessionIdDto(1), SessionIdDto(2), SessionIdDto(3)] {
+        assert!(
+            ws.sessions[&sid]
+                .terminal
+                .wait_for_pty_writer_idle(std::time::Duration::from_secs(2))
+        );
+    }
     assert_eq!(w1.take_string(), "x");
     assert_eq!(w2.take_string(), "x");
     assert_eq!(w3.take_string(), "");
@@ -2631,6 +2638,13 @@ fn broadcast_input_routes_keyboard_ime_paste_isolates_other_events_and_auto_shut
         now,
     )
     .unwrap();
+    for sid in [SessionIdDto(1), SessionIdDto(2), SessionIdDto(3)] {
+        assert!(
+            ws.sessions[&sid]
+                .terminal
+                .wait_for_pty_writer_idle(std::time::Duration::from_secs(2))
+        );
+    }
     assert_eq!(w1.take_string(), "你好");
     assert_eq!(w2.take_string(), "你好");
     assert_eq!(w3.take_string(), "");
@@ -2642,6 +2656,13 @@ fn broadcast_input_routes_keyboard_ime_paste_isolates_other_events_and_auto_shut
         .terminal
         .put_bytes(b"\x1b[?2004h");
     ws.handle_paste(SessionIdDto(1), "echo 1").unwrap();
+    for sid in [SessionIdDto(1), SessionIdDto(2), SessionIdDto(3)] {
+        assert!(
+            ws.sessions[&sid]
+                .terminal
+                .wait_for_pty_writer_idle(std::time::Duration::from_secs(2))
+        );
+    }
     assert_eq!(w1.take_string(), "echo 1");
     assert_eq!(w2.take_string(), "\x1b[200~echo 1\x1b[201~");
     assert_eq!(w3.take_string(), "");
@@ -2679,6 +2700,13 @@ fn broadcast_input_routes_keyboard_ime_paste_isolates_other_events_and_auto_shut
         now,
     )
     .unwrap();
+    for sid in [SessionIdDto(1), SessionIdDto(2)] {
+        assert!(
+            ws.sessions[&sid]
+                .terminal
+                .wait_for_pty_writer_idle(std::time::Duration::from_secs(2))
+        );
+    }
     assert_eq!(w1.take_string(), "");
     assert_eq!(w2.take_string(), "");
 
@@ -5052,6 +5080,13 @@ fn drop_paths_focuses_target_and_isolates_broadcast_while_paste_image_broadcasts
             .is_err()
     );
     assert_eq!(ws.topology.tabs[0].focused_pane, PaneIdDto(1));
+    for sid in [SessionIdDto(1), SessionIdDto(2)] {
+        assert!(
+            ws.sessions[&sid]
+                .terminal
+                .wait_for_pty_writer_idle(Duration::from_secs(2))
+        );
+    }
     assert!(w1.take_string().is_empty());
     assert!(w2.take_string().is_empty());
 
@@ -5066,12 +5101,26 @@ fn drop_paths_focuses_target_and_isolates_broadcast_while_paste_image_broadcasts
     assert_eq!(ws.topology.tabs[0].focused_pane, PaneIdDto(2));
     assert!(!ws.sessions.get(&SessionIdDto(2)).unwrap().unread);
     assert!(!ws.sessions.get(&SessionIdDto(2)).unwrap().needs_attention);
+    for sid in [SessionIdDto(1), SessionIdDto(2)] {
+        assert!(
+            ws.sessions[&sid]
+                .terminal
+                .wait_for_pty_writer_idle(Duration::from_secs(2))
+        );
+    }
     assert!(w1.take_string().is_empty());
     assert_eq!(w2.take_string(), r"'C:\tmp\a b.txt' 'C:\tmp\it''s.txt'");
 
     // PasteImagePath respects broadcast_input across local panes.
     ws.handle_paste_image_path(SessionIdDto(2), r"C:\tmp\harbor clip.png")
         .unwrap();
+    for sid in [SessionIdDto(1), SessionIdDto(2)] {
+        assert!(
+            ws.sessions[&sid]
+                .terminal
+                .wait_for_pty_writer_idle(Duration::from_secs(2))
+        );
+    }
     assert_eq!(w1.take_string(), r"'C:\tmp\harbor clip.png'");
     assert_eq!(w2.take_string(), r"'C:\tmp\harbor clip.png'");
 }
@@ -6209,4 +6258,164 @@ fn server_tab_split_and_rearrange_keep_panes_in_tree_preorder() {
         vec![PaneIdDto(1), PaneIdDto(2)]
     );
     assert_eq!(tab.focused_pane, PaneIdDto(2));
+}
+
+#[test]
+fn broadcast_input_isolates_backpressured_pane_and_keeps_session_alive() {
+    use harbor_ipc::protocol::PaneActionDto;
+    use harbor_terminal::input::{
+        TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
+    };
+    use std::sync::{Mutex, mpsc};
+
+    struct LiveReader(mpsc::Receiver<()>);
+    impl std::io::Read for LiveReader {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            let _ = self.0.recv();
+            Ok(0)
+        }
+    }
+
+    struct BlockingWriter {
+        entered: Mutex<Option<mpsc::Sender<()>>>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+    impl std::io::Write for BlockingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if let Some(tx) = self.entered.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            let _ = self.release.lock().unwrap().recv();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let (wake_tx, _wake_rx) = mpsc::channel();
+    let mut ws = ServerWorkspace::new(
+        None,
+        harbor_config::SettingsLoad {
+            settings: harbor_config::Settings::default(),
+            diagnostics: Vec::new(),
+        },
+    );
+
+    let (reader_close_tx, reader_close_rx) = mpsc::channel();
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let blocked_terminal = Terminal::new_headless_with_io(
+        8,
+        20,
+        LiveReader(reader_close_rx),
+        BlockingWriter {
+            entered: Mutex::new(Some(entered_tx)),
+            release: Mutex::new(release_rx),
+        },
+        || true,
+    );
+    ws.sessions.insert(
+        SessionIdDto(1),
+        ServerSession {
+            id: SessionIdDto(1),
+            profile_id: None,
+            is_resumed_session: false,
+            terminal: blocked_terminal,
+            title: "s-1".to_owned(),
+            shell_fallback: "pwsh".to_owned(),
+            working_directory: None,
+            command_status: None,
+            progress: harbor_terminal::events::ProgressState::Hidden,
+            program_status: None,
+            needs_attention: false,
+            unread: false,
+            size: TerminalSize { rows: 8, cols: 20 },
+            next_update_id: 1,
+            pending_updates: BTreeMap::new(),
+            synced_images: HashMap::new(),
+            project_recognition: Default::default(),
+        },
+    );
+    let w2 = SharedWriter::default();
+    insert_io_session(&mut ws, SessionIdDto(2), w2.clone());
+
+    ws.topology.tabs.push(ServerTab {
+        id: TabIdDto(1),
+        group_id: None,
+        focused_pane: PaneIdDto(1),
+        maximized_pane: None,
+        broadcast_input: false,
+        tree: PaneNodeDto::Split {
+            axis: SplitAxisDto::Horizontal,
+            ratio: 0.5,
+            first: Box::new(leaf(1)),
+            second: Box::new(leaf(2)),
+        },
+        panes: vec![
+            ServerPane {
+                id: PaneIdDto(1),
+                session_id: SessionIdDto(1),
+            },
+            ServerPane {
+                id: PaneIdDto(2),
+                session_id: SessionIdDto(2),
+            },
+        ],
+    });
+    ws.topology.rail_order.push(RailItemDto::Tab(TabIdDto(1)));
+    ws.topology.active_tab = Some(TabIdDto(1));
+
+    // Enable broadcast input.
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::ToggleBroadcastInput, &wake_tx)
+            .unwrap(),
+        (true, false)
+    );
+
+    // Block session 1's writer thread and fill its 1 MiB write queue.
+    let s1 = ws.sessions.get_mut(&SessionIdDto(1)).unwrap();
+    s1.terminal.write_pty(b"head").unwrap();
+    entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let one_mib = vec![b'q'; 1024 * 1024];
+    s1.terminal.write_pty(&one_mib).unwrap();
+
+    // Keyboard broadcast must still deliver to healthy pane 2 even though pane 1 hits Backpressure.
+    let now = Instant::now();
+    ws.handle_terminal_input(
+        SessionIdDto(1),
+        TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+            TerminalKey::Character('z'),
+            TerminalModifiers::default(),
+        )),
+        now,
+    )
+    .unwrap();
+    assert!(
+        ws.sessions[&SessionIdDto(2)]
+            .terminal
+            .wait_for_pty_writer_idle(Duration::from_secs(2))
+    );
+    assert_eq!(w2.take_string(), "z");
+
+    // Paste broadcast reports the failure from pane 1 but still delivers to healthy pane 2.
+    let paste_err = ws.handle_paste(SessionIdDto(1), "hello").unwrap_err();
+    assert!(
+        paste_err
+            .downcast_ref::<harbor_terminal::PtyWriteError>()
+            .is_some_and(|e| matches!(e, harbor_terminal::PtyWriteError::Backpressure { .. }))
+    );
+    assert!(
+        ws.sessions[&SessionIdDto(2)]
+            .terminal
+            .wait_for_pty_writer_idle(Duration::from_secs(2))
+    );
+    assert_eq!(w2.take_string(), "hello");
+
+    // Backpressured session remains alive and is not retired/closed.
+    assert!(ws.sessions.contains_key(&SessionIdDto(1)));
+    assert!(!ws.sessions[&SessionIdDto(1)].terminal.is_session_closed());
+
+    drop(release_tx);
+    drop(reader_close_tx);
 }

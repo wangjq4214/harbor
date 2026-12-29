@@ -29,7 +29,8 @@ fn terminal(rows: usize, cols: usize) -> (Terminal, Arc<Mutex<Vec<u8>>>) {
     );
     (terminal, written)
 }
-fn take(written: &Arc<Mutex<Vec<u8>>>) -> Vec<u8> {
+fn take(terminal: &Terminal, written: &Arc<Mutex<Vec<u8>>>) -> Vec<u8> {
+    assert!(terminal.flush_pty_writer_for_test());
     std::mem::take(&mut *written.lock().unwrap())
 }
 fn event(
@@ -81,7 +82,7 @@ fn mouse_all_encodings_press_release_reach_pty() {
             .unwrap();
         assert_eq!(down.capture_pointer, Some(7));
         assert!(!t.pointer.has_selection_state());
-        assert_eq!(take(&written), down_bytes, "mode {mode}");
+        assert_eq!(take(&t, &written), down_bytes, "mode {mode}");
         let up = t
             .handle_event_with_outcome(event(
                 (27.0, 23.0),
@@ -90,7 +91,7 @@ fn mouse_all_encodings_press_release_reach_pty() {
             ))
             .unwrap();
         assert_eq!(up.release_pointer, Some(7));
-        assert_eq!(take(&written), up_bytes, "mode {mode}");
+        assert_eq!(take(&t, &written), up_bytes, "mode {mode}");
     }
 }
 
@@ -260,7 +261,10 @@ fn mouse_pixel_geometry_precision_switching_and_safe_boundaries() {
         ))
         .unwrap();
     }
-    assert_eq!(take(&written), b"\x1b[<0;26;22M\x1b[<0;26;22M\x1b[<0;3;2M");
+    assert_eq!(
+        take(&t, &written),
+        b"\x1b[<0;26;22M\x1b[<0;26;22M\x1b[<0;3;2M"
+    );
     let mut viewport = RenderViewport::with_padding(10.0, 20.0, 4.0);
     viewport.allocation_origin = (100.0, 50.0);
     t.pointer.set_viewport(viewport);
@@ -282,7 +286,7 @@ fn mouse_pixel_geometry_precision_switching_and_safe_boundaries() {
         .unwrap();
     }
     assert_eq!(
-        take(&written),
+        take(&t, &written),
         b"\x1b[<0;1;1M\x1b[<0;25;25M\x1b[<0;26;25M\x1b[<0;26;25M\x1b[<0;1;1M\x1b[<0;897;947M"
     );
     for extreme in [f32::MAX, f32::NAN, f32::INFINITY] {
@@ -296,7 +300,7 @@ fn mouse_pixel_geometry_precision_switching_and_safe_boundaries() {
         assert_eq!(outcome.capture_pointer, Some(7));
         assert!(!t.pointer.has_selection_state());
     }
-    assert!(take(&written).is_empty());
+    assert!(take(&t, &written).is_empty());
     viewport.allocation_origin = (0.0, 0.0);
     t.pointer.set_viewport(viewport);
     t.pointer.set_input_scale(1.0);
@@ -306,7 +310,7 @@ fn mouse_pixel_geometry_precision_switching_and_safe_boundaries() {
         TerminalPointerButton::Left,
     ))
     .unwrap();
-    assert_eq!(take(&written), b"\x1b[<0;1;1M");
+    assert_eq!(take(&t, &written), b"\x1b[<0;1;1M");
     t.put_bytes(b"\x1b[?1016l");
     t.handle_event(event(
         (f32::MAX, -100.0),
@@ -314,7 +318,7 @@ fn mouse_pixel_geometry_precision_switching_and_safe_boundaries() {
         TerminalPointerButton::Left,
     ))
     .unwrap();
-    assert_eq!(take(&written), b"\x1b[<0;20;1M"); // Existing cell viewport clamp.
+    assert_eq!(take(&t, &written), b"\x1b[<0;20;1M"); // Existing cell viewport clamp.
 }
 
 #[test]
@@ -352,7 +356,7 @@ fn mouse_wheels_both_units_signs_order_modifiers_and_multiplicity() {
                     .iter()
                     .map(|code| format!("\x1b[<{};{coordinates}M", code | 28))
                     .collect::<String>();
-                assert_eq!(take(&written), expected.as_bytes());
+                assert_eq!(take(&t, &written), expected.as_bytes());
             }
         }
     }
@@ -375,7 +379,7 @@ fn mouse_tracking_fallback_cancel_and_encoding_overflow_preserve_vt_ownership() 
                 MouseEncoding::Urxvt => format!("\x1b[{};3;2M", code + 32).into_bytes(),
                 _ => format!("\x1b[<{code};3;2{}", if release { 'm' } else { 'M' }).into_bytes(),
             };
-            assert_eq!(take(&written), expected);
+            assert_eq!(take(&t, &written), expected);
         };
         assert_report(
             &mut t,
@@ -391,7 +395,7 @@ fn mouse_tracking_fallback_cancel_and_encoding_overflow_preserve_vt_ownership() 
             TerminalPointerButton::None,
         ))
         .unwrap();
-        assert!(take(&written).is_empty());
+        assert!(take(&t, &written).is_empty());
         assert_report(
             &mut t,
             TerminalPointerPhase::Down,
@@ -421,7 +425,7 @@ fn mouse_tracking_fallback_cancel_and_encoding_overflow_preserve_vt_ownership() 
             TerminalPointerButton::None,
         ))
         .unwrap();
-        assert!(take(&written).is_empty());
+        assert!(take(&t, &written).is_empty());
         t.put_bytes(b"\x1b[?1002h");
         t.handle_event(event(
             (2.0, 1.0),
@@ -429,7 +433,7 @@ fn mouse_tracking_fallback_cancel_and_encoding_overflow_preserve_vt_ownership() 
             TerminalPointerButton::Left,
         ))
         .unwrap();
-        take(&written);
+        take(&t, &written);
         let cancelled = t
             .handle_event_with_outcome(event(
                 (2.0, 1.0),
@@ -444,7 +448,7 @@ fn mouse_tracking_fallback_cancel_and_encoding_overflow_preserve_vt_ownership() 
             TerminalPointerButton::None,
         ))
         .unwrap();
-        assert!(take(&written).is_empty());
+        assert!(take(&t, &written).is_empty());
         assert!(!t.pointer.has_active_pointer());
         assert!(!t.pointer.has_selection_state());
     }
@@ -468,7 +472,7 @@ fn mouse_tracking_fallback_cancel_and_encoding_overflow_preserve_vt_ownership() 
             TerminalPointerButton::None,
         ))
         .unwrap();
-        assert!(take(&written).is_empty());
+        assert!(take(&t, &written).is_empty());
         assert_eq!(t.screen.view_offset(), 0);
         let up = t
             .handle_event_with_outcome(event(
@@ -478,7 +482,7 @@ fn mouse_tracking_fallback_cancel_and_encoding_overflow_preserve_vt_ownership() 
             ))
             .unwrap();
         assert_eq!(up.release_pointer, Some(7));
-        assert!(take(&written).is_empty());
+        assert!(take(&t, &written).is_empty());
     }
 }
 
@@ -509,7 +513,7 @@ fn mouse_encoding_flags_queries_fallback_ris_and_tracking_off() {
             .unwrap();
         assert_eq!(down.capture_pointer, Some(7)); // Local selection, not VT.
         assert!(t.pointer.has_selection_state());
-        assert!(take(&written).is_empty());
+        assert!(take(&t, &written).is_empty());
         t.handle_event(event(
             (27.0, 23.0),
             TerminalPointerPhase::Cancel,
@@ -545,7 +549,7 @@ fn mouse_encoding_flags_queries_fallback_ris_and_tracking_off() {
                 TerminalPointerButton::Left,
             ))
             .unwrap();
-            assert_eq!(take(&written), expected);
+            assert_eq!(take(&t, &written), expected);
         }
         t.put_bytes(b"\x1b[?1002;1003;1005;1006;1015;1016h\x1bc");
         assert_eq!(t.screen.input_modes(), InputModes::default());
@@ -564,7 +568,7 @@ fn mouse_encoding_flags_queries_fallback_ris_and_tracking_off() {
                 format!("\x1b[?{mode};{}$y", if mode == 9 { 0 } else { 2 }).as_bytes()
             );
         }
-        assert!(take(&written).is_empty());
+        assert!(take(&t, &written).is_empty());
     }
 }
 
@@ -608,7 +612,7 @@ fn mouse_fragmented_mode_query_reset_and_cancellation_streams() {
             TerminalPointerButton::Left,
         ))
         .unwrap();
-        assert!(take(&written).is_empty());
+        assert!(take(&t, &written).is_empty());
         assert_eq!(t.screen.input_modes(), InputModes::default());
         t.put_bytes(&command[command.len() - 1..]);
         t.handle_event(event(
@@ -617,7 +621,7 @@ fn mouse_fragmented_mode_query_reset_and_cancellation_streams() {
             TerminalPointerButton::Left,
         ))
         .unwrap();
-        assert!(!take(&written).is_empty());
+        assert!(!take(&t, &written).is_empty());
     }
 }
 #[test]
@@ -655,7 +659,7 @@ fn mouse_large_viewport_limits_are_not_hidden_by_cell_clamping() {
             } else {
                 b"\x1b[M\x20\x22\xdf\xbf".to_vec()
             };
-            assert_eq!(take(&written), expected);
+            assert_eq!(take(&t, &written), expected);
             let overflow = (
                 if cols > 3 { limit } else { 1.0 },
                 if rows > 3 { limit } else { 1.0 },
@@ -666,7 +670,7 @@ fn mouse_large_viewport_limits_are_not_hidden_by_cell_clamping() {
                 TerminalPointerButton::Left,
             ))
             .unwrap();
-            assert!(take(&written).is_empty());
+            assert!(take(&t, &written).is_empty());
             assert!(!t.pointer.has_selection_state());
         }
     }
@@ -758,7 +762,7 @@ fn mouse_queued_output_resolves_tracking_and_coordinate_units_before_projection(
             TerminalPointerButton::Left,
         ))
         .unwrap();
-        assert_eq!(take(&written), expected);
+        assert_eq!(take(&t, &written), expected);
     }
     assert!(t.pointer.has_selection_state());
     drop(tx);
