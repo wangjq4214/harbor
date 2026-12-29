@@ -116,8 +116,8 @@ impl CachedFilterOutput {
 }
 
 enum FilterRegion {
-    Glass(GlassRegion),
-    Progressive(ProgressiveBlurRegion),
+    Glass(Box<GlassRegion>),
+    Progressive(Box<ProgressiveBlurRegion>),
 }
 
 impl FilterRegion {
@@ -848,10 +848,10 @@ impl BackdropRenderer {
             {
                 has_glass = true;
                 needs_lens_content |= r.has_lens_content;
-                FilterRegion::Glass(r)
+                FilterRegion::Glass(Box::new(r))
             } else if let Some(r) = ProgressiveBlurRegion::new(item, viewport) {
                 has_progressive = true;
-                FilterRegion::Progressive(r)
+                FilterRegion::Progressive(Box::new(r))
             } else {
                 continue;
             };

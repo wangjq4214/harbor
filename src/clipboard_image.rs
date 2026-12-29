@@ -11,9 +11,7 @@ use std::time::{Duration, SystemTime};
 use image::codecs::png::PngEncoder;
 use image::{ColorType, ImageEncoder};
 
-use crate::temp_store::{
-    TempStoreError, TempStoreSpec, cleanup_expired_files, is_managed_name, write_managed_file,
-};
+use crate::temp_store::{TempStoreError, TempStoreSpec, cleanup_expired_files, write_managed_file};
 
 /// Maximum accepted raw RGBA8 byte length (`128 MiB`).
 pub(crate) const MAX_RAW_RGBA_BYTES: usize = 128 * 1024 * 1024;
@@ -139,14 +137,14 @@ fn save_rgba_png_with_limits(
     })
 }
 
-fn is_managed_image_name(path: &Path) -> bool {
-    is_managed_name(path, FILE_PREFIX, FILE_SUFFIX)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::temp_store::ensure_owner_only_dir;
+    use crate::temp_store::{ensure_owner_only_dir, is_managed_name};
+
+    fn is_managed_image_name(path: &Path) -> bool {
+        is_managed_name(path, FILE_PREFIX, FILE_SUFFIX)
+    }
     use std::fs::{self, OpenOptions};
     use std::io::Write;
 
