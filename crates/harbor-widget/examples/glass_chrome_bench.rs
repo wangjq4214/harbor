@@ -2,8 +2,8 @@
 //!
 //! Compares opaque/Acrylic-equivalent flat docked chrome (`0` glass passes, `0` VRAM)
 //! against transient floating Liquid Glass overlays and concurrent `floating_overlays_sim`
-//! (flat docked rail + floating rail overlay + two multi-pane `GlassGroup` control islands
-//! + Command Palette with `ProgressiveBlur` + Notification overlay) against ADR 0147's
+//! (flat docked rail + floating rail overlay + two multi-pane `GlassGroup` control islands,
+//! Command Palette with `ProgressiveBlur`, and Notification overlay) against ADR 0147's
 //! soft targets (`<= 2.5 ms` p95 added GPU frame time and `<= 64 MiB` offscreen VRAM at
 //! `2560x1440@2.0x` live).
 //!

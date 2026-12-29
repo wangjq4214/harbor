@@ -35,8 +35,8 @@ fn raster(device: &wgpu::Device, queue: &wgpu::Queue, layer: &Highlights) -> Vec
             timestamp_writes: None,
             multiview_mask: None,
         });
-        let vp_layout = crate::render::gpu::create_viewport_bind_group_layout(&device);
-        let unclipped = crate::render::gpu::ViewportUniformBuffer::unclipped(&device, &vp_layout);
+        let vp_layout = crate::render::gpu::create_viewport_bind_group_layout(device);
+        let unclipped = crate::render::gpu::ViewportUniformBuffer::unclipped(device, &vp_layout);
         pass.set_bind_group(0, unclipped.bind_group(), &[]);
         layer.draw(&mut pass);
     }

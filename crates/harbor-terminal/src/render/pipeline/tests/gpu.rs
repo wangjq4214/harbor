@@ -1256,12 +1256,15 @@ fn gpu_scroll_ring_matches_fresh_pipeline_pixel_for_pixel() {
     let format = wgpu::TextureFormat::Bgra8UnormSrgb;
     let gpu = TerminalGpuAccess::new(&device, &queue, format);
     let surface_size = (360u32, 320u32);
-    let load_fonts = || {
-        let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings::default())
-            .expect("test system font");
-        let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
-        (fonts, metrics)
-    };
+    // Share one font/atlas resource across live and fresh pipelines so both
+    // sample identical DirectWrite glyph bitmaps (avoiding Windows FontCache
+    // cold-start ±1/16 alpha variance on hinted fonts like Courier New) while
+    // keeping all per-pane scroll-ring, instance-buffer, background-span, and
+    // uniform state completely fresh.
+    let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings::default())
+        .expect("test system font");
+    let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
+    let shared = SharedTerminalRenderResources::new(gpu, fonts, metrics).unwrap();
     let render = |pipeline: &TerminalRenderPipeline| -> Vec<u8> {
         let target = crate::test_gpu::readback::target(
             &device,
@@ -1298,9 +1301,9 @@ fn gpu_scroll_ring_matches_fresh_pipeline_pixel_for_pixel() {
     };
     let assert_matches_fresh = |label: &str, terminal: &Terminal, live_pixels: &[u8]| {
         let snap = terminal.read_update(Instant::now());
-        let (fonts, metrics) = load_fonts();
         let mut fresh =
-            TerminalRenderPipeline::new(gpu, surface_size, fonts, metrics, &snap).unwrap();
+            TerminalRenderPipeline::new_with_shared(gpu, surface_size, shared.clone(), &snap)
+                .unwrap();
         assert!(fresh.prepare(gpu, &snap, true));
         let fresh_pixels = render(&fresh);
         assert_eq!(
@@ -1340,9 +1343,8 @@ fn gpu_scroll_ring_matches_fresh_pipeline_pixel_for_pixel() {
         }
     }
     let init = terminal.read_update(Instant::now());
-    let (fonts, metrics) = load_fonts();
     let mut pipeline =
-        TerminalRenderPipeline::new(gpu, surface_size, fonts, metrics, &init).unwrap();
+        TerminalRenderPipeline::new_with_shared(gpu, surface_size, shared.clone(), &init).unwrap();
     assert!(pipeline.prepare(gpu, &init, true));
     assert!(terminal.acknowledge_update(&init));
 
@@ -1400,12 +1402,15 @@ fn gpu_scroll_ring_handles_resize_plus_scroll_without_sync_viewport() {
     let format = wgpu::TextureFormat::Bgra8UnormSrgb;
     let gpu = TerminalGpuAccess::new(&device, &queue, format);
     let surface_size = (360u32, 360u32);
-    let load_fonts = || {
-        let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings::default())
-            .expect("test system font");
-        let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
-        (fonts, metrics)
-    };
+    // Share one font/atlas resource across live and fresh pipelines so both
+    // sample identical DirectWrite glyph bitmaps (avoiding Windows FontCache
+    // cold-start ±1/16 alpha variance on hinted fonts like Courier New) while
+    // keeping all per-pane scroll-ring, instance-buffer, background-span, and
+    // uniform state completely fresh.
+    let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings::default())
+        .expect("test system font");
+    let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
+    let shared = SharedTerminalRenderResources::new(gpu, fonts, metrics).unwrap();
     let render = |pipeline: &TerminalRenderPipeline| -> Vec<u8> {
         let target = crate::test_gpu::readback::target(
             &device,
@@ -1442,9 +1447,9 @@ fn gpu_scroll_ring_handles_resize_plus_scroll_without_sync_viewport() {
     };
     let assert_matches_fresh = |label: &str, terminal: &Terminal, live_pixels: &[u8]| {
         let snap = terminal.read_update(Instant::now());
-        let (fonts, metrics) = load_fonts();
         let mut fresh =
-            TerminalRenderPipeline::new(gpu, surface_size, fonts, metrics, &snap).unwrap();
+            TerminalRenderPipeline::new_with_shared(gpu, surface_size, shared.clone(), &snap)
+                .unwrap();
         assert!(fresh.prepare(gpu, &snap, true));
         assert_eq!(
             live_pixels,
@@ -1461,9 +1466,8 @@ fn gpu_scroll_ring_handles_resize_plus_scroll_without_sync_viewport() {
         }
     }
     let init = terminal.read_update(Instant::now());
-    let (fonts, metrics) = load_fonts();
     let mut pipeline =
-        TerminalRenderPipeline::new(gpu, surface_size, fonts, metrics, &init).unwrap();
+        TerminalRenderPipeline::new_with_shared(gpu, surface_size, shared.clone(), &init).unwrap();
     assert!(pipeline.prepare(gpu, &init, true));
     assert!(terminal.acknowledge_update(&init));
 

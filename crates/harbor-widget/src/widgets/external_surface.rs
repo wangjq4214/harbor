@@ -89,7 +89,7 @@ impl ExternalSurface {
     }
 
     /// Allows the frame encoder to forward a single ancestor rounded clip
-    /// directly via [`ExternalDrawContext::rounded_clip`] instead of routing
+    /// directly via [`crate::scene::primitive::ExternalDrawContext::rounded_clip`] instead of routing
     /// through an offscreen composite scratch texture.
     pub fn self_clipped_rounded_corners(mut self, enabled: bool) -> Self {
         self.self_clipped_rounded = enabled;

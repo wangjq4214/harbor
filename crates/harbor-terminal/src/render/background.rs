@@ -468,13 +468,13 @@ impl Background {
         if k > 0 && k < rows {
             if delta > 0 {
                 self.row_spans.rotate_left(k);
-                for r in rows - k..rows {
-                    self.row_spans[r].clear();
+                for spans in &mut self.row_spans[rows - k..rows] {
+                    spans.clear();
                 }
             } else {
                 self.row_spans.rotate_right(k);
-                for r in 0..k {
-                    self.row_spans[r].clear();
+                for spans in &mut self.row_spans[..k] {
+                    spans.clear();
                 }
             }
             for spans in &mut self.row_spans {

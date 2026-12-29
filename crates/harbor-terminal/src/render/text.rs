@@ -845,7 +845,7 @@ impl Text {
         let mut verts = Vec::with_capacity(instances.len() * 6);
         let surface = viewport.surface_dimensions();
         for (i, inst) in instances.iter().enumerate() {
-            let row = if snap.cols > 0 { i / snap.cols } else { 0 };
+            let row = i.checked_div(snap.cols).unwrap_or(0);
             let origin = (
                 viewport.allocation_origin.0,
                 viewport.allocation_origin.1 + row as f32 * viewport.line_height,
