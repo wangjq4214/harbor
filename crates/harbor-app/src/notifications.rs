@@ -16,6 +16,7 @@ pub enum ConfigurationNoticeSource {
     Command,
     QuickSave,
     Terminal,
+    Update,
 }
 
 #[derive(Clone, Default)]
@@ -102,6 +103,7 @@ impl ConfigurationNotices {
             ConfigurationNoticeSource::Command => "Command",
             ConfigurationNoticeSource::QuickSave => "Save preset",
             ConfigurationNoticeSource::Terminal => "Terminal",
+            ConfigurationNoticeSource::Update => "Update",
         }
     }
 
@@ -217,6 +219,7 @@ mod tests {
             Source::Operation,
             Source::Command,
             Source::QuickSave,
+            Source::Update,
         ] {
             let mut notices = ConfigurationNotices::default();
             notices.publish_at(source, Some("Unrecovered error".into()), start);

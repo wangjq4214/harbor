@@ -233,6 +233,7 @@ fn command_context(
             .get::<SearchUiState>()
             .is_some_and(|search| Some(search.source) == target),
         has_scratchpad,
+        update_available: state.update_available,
     }
 }
 

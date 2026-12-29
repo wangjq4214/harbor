@@ -19,6 +19,8 @@ pub const RESUME_RECORDS_FILENAME: &str = "resume-records.json";
 pub const CLIPBOARD_IMAGES_DIRNAME: &str = "clipboard-images";
 /// Dedicated temporary directory name for plain-text snapshots opened in external editors.
 pub const EDITOR_SNAPSHOTS_DIRNAME: &str = "editor-snapshots";
+/// Dedicated temporary directory name for downloaded and verified update packages.
+pub const UPDATES_DIRNAME: &str = "updates";
 
 /// Resolves Harbor's configuration path without creating directories or files.
 pub fn default_config_path() -> Option<PathBuf> {
@@ -154,6 +156,26 @@ pub fn editor_snapshots_dir_with(
     instance_key: Option<&str>,
 ) -> PathBuf {
     temp_subdir_with(executable, temp_dir, instance_key, EDITOR_SNAPSHOTS_DIRNAME)
+}
+
+/// Resolves Harbor's isolated update-staging temporary directory:
+/// `<portable_dir>/tmp/updates` in Portable Mode, otherwise
+/// `<temp_dir>/harbor/updates`, isolated under `instances/<instance_key>/`
+/// for dev/named instances.
+pub fn default_updates_dir(instance_key: Option<&str>) -> PathBuf {
+    let executable = std::env::current_exe().ok();
+    let temp_dir = std::env::temp_dir();
+    updates_dir_with(executable.as_deref(), &temp_dir, instance_key)
+}
+
+/// Resolves Harbor's update-staging directory from explicit executable, temp dir,
+/// and optional instance key.
+pub fn updates_dir_with(
+    executable: Option<&Path>,
+    temp_dir: &Path,
+    instance_key: Option<&str>,
+) -> PathBuf {
+    temp_subdir_with(executable, temp_dir, instance_key, UPDATES_DIRNAME)
 }
 
 fn temp_subdir_with(

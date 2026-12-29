@@ -25,13 +25,13 @@ pub use parse::{
 };
 pub use paths::{
     CLIPBOARD_IMAGES_DIRNAME, EDITOR_SNAPSHOTS_DIRNAME, RESUME_RECORDS_FILENAME,
-    TAB_GROUPS_FILENAME, WINDOW_STATE_FILENAME, WORKSPACE_STATE_FILENAME,
+    TAB_GROUPS_FILENAME, UPDATES_DIRNAME, WINDOW_STATE_FILENAME, WORKSPACE_STATE_FILENAME,
     clipboard_images_dir_with, default_clipboard_images_dir, default_config_path,
     default_editor_snapshots_dir, default_launch_directory, default_resume_records_path,
-    default_tab_groups_path, default_window_state_path, editor_snapshots_dir_with,
-    expand_tilde_path, expand_tilde_path_with, is_portable_mode, portable_dir_for,
-    resume_records_path_in_dir, resume_records_path_with, tab_groups_path_in_dir,
-    tab_groups_path_with, validate_directory_string, window_state_path_in_dir,
+    default_tab_groups_path, default_updates_dir, default_window_state_path,
+    editor_snapshots_dir_with, expand_tilde_path, expand_tilde_path_with, is_portable_mode,
+    portable_dir_for, resume_records_path_in_dir, resume_records_path_with, tab_groups_path_in_dir,
+    tab_groups_path_with, updates_dir_with, validate_directory_string, window_state_path_in_dir,
     window_state_path_with, workspace_state_path_in_dir,
 };
 pub use profile_save::append_profile;
@@ -72,6 +72,7 @@ pub struct Settings {
     pub clipboard: ClipboardSettings,
     pub editor: Option<EditorSettings>,
     pub workspace: WorkspaceSettings,
+    pub update: UpdateSettings,
     pub resume: ResumeSettings,
 }
 
@@ -130,6 +131,43 @@ pub struct GpuSettings {
 pub struct EditorSettings {
     pub program: String,
     pub args: Vec<String>,
+}
+
+/// Update channel selection policy (`[update].channel`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum UpdateChannel {
+    #[default]
+    Auto,
+    Stable,
+    Nightly,
+}
+
+/// Built-in channel-aware auto-update settings (`[update]`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UpdateSettings {
+    /// Target release channel (`"auto"`, `"stable"`, or `"nightly"`). Defaults to `"auto"`.
+    pub channel: UpdateChannel,
+    /// Enables automatic background checks on packaged builds (`stable`/`nightly`).
+    /// Unbranded local dev builds skip automatic background checks regardless of this default.
+    pub check: bool,
+    /// Background check cadence in hours (`1..=720`, default `24`).
+    pub check_interval_hours: u32,
+}
+
+impl UpdateSettings {
+    pub const MIN_CHECK_INTERVAL_HOURS: u32 = 1;
+    pub const MAX_CHECK_INTERVAL_HOURS: u32 = 720;
+    pub const DEFAULT_CHECK_INTERVAL_HOURS: u32 = 24;
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self {
+            channel: UpdateChannel::Auto,
+            check: true,
+            check_interval_hours: Self::DEFAULT_CHECK_INTERVAL_HOURS,
+        }
+    }
 }
 
 /// Opt-in workspace layout persistence and cold-start restoration settings (`[workspace]`).

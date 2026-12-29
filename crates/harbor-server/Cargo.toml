@@ -5,11 +5,13 @@ edition = "2024"
 
 [dependencies]
 anyhow = { workspace = true }
+flate2 = { workspace = true }
 harbor-config = { workspace = true }
 harbor-diagnostics = { workspace = true }
 harbor-ipc = { workspace = true }
 harbor-pty = { workspace = true }
 harbor-terminal = { workspace = true, default-features = false }
+serde_json = { workspace = true }
 tempfile = { workspace = true }
 tracing = { workspace = true }
 tracing-appender = { workspace = true }

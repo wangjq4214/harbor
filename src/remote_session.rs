@@ -20,7 +20,7 @@ use harbor_ipc::endpoint::PipeEndpoint;
 use harbor_ipc::protocol::{
     ClientMessage, ConfigUpdateDto, HostEffectDto, PaneIdDto, SearchOptionsDto, SearchScopeDto,
     SearchStatusDto, ServerMessage, SessionIdDto, SessionSearchSpansDto, TerminalProjectionDto,
-    WorkspaceTopologyDto,
+    UpdateChannelDto, UpdateConfirmationDto, UpdatePackageKindDto, WorkspaceTopologyDto,
 };
 
 const SEARCH_BUSY_DELAY: Duration = Duration::from_millis(200);
@@ -98,6 +98,85 @@ impl FileDropState {
     }
 }
 
+fn format_update_confirmation(dto: &UpdateConfirmationDto) -> (String, String, &'static str) {
+    let channel_name = |c: UpdateChannelDto| match c {
+        UpdateChannelDto::Stable => "stable",
+        UpdateChannelDto::Nightly => "nightly",
+    };
+    let current_ch = dto
+        .summary
+        .current_channel
+        .map(channel_name)
+        .unwrap_or("dev");
+    let target_ch = channel_name(dto.summary.target_channel);
+    let pkg_label = match dto.package_kind {
+        UpdatePackageKindDto::MsiPerUser => "MSI (current-user scope)",
+        UpdatePackageKindDto::MsiPerMachine => "MSI (all-users scope)",
+        UpdatePackageKindDto::PortableZip => "Portable ZIP (harbor.portable)",
+    };
+    let title = if dto.summary.is_msi_downgrade {
+        format!(
+            "Downgrade Harbor to {} ({})?",
+            dto.summary.target_display_version, target_ch
+        )
+    } else if dto.summary.is_channel_switch {
+        format!(
+            "Switch Harbor to {} ({})?",
+            dto.summary.target_display_version, target_ch
+        )
+    } else {
+        format!(
+            "Update Harbor to {} ({})?",
+            dto.summary.target_display_version, target_ch
+        )
+    };
+    let size_mb = (dto.package_size as f64) / (1024.0 * 1024.0);
+    let mut lines = vec![
+        format!(
+            "Current: {} ({current_ch})",
+            dto.summary.current_display_version
+        ),
+        format!(
+            "Target:  {} ({target_ch})",
+            dto.summary.target_display_version
+        ),
+        format!("Package: {} ({pkg_label})", dto.package_name),
+        format!("Size:    {size_mb:.2} MiB ({} bytes)", dto.package_size),
+        format!("SHA-256: {} (verified before apply)", dto.expected_sha256),
+        if dto.restore_session_enabled {
+            format!(
+                "Active sessions: {} (will close on restart; session restore is enabled)",
+                dto.active_session_count
+            )
+        } else {
+            format!(
+                "Active sessions: {} (will close on restart)",
+                dto.active_session_count
+            )
+        },
+    ];
+    if dto.summary.is_msi_downgrade {
+        lines.push(String::new());
+        lines.push(
+            "Warning: Target stable version is lower than the installed nightly MSI. Harbor will uninstall the current MSI and immediately install the target stable MSI in the same scope and directory while preserving ~/.harbor/config.toml."
+                .to_owned(),
+        );
+    }
+    if let Some(pinned) = dto.config_pinned_channel {
+        lines.push(String::new());
+        lines.push(format!(
+            "Note: config.toml pins [update].channel = \"{}\". Future restarts will follow config.toml unless changed or set back to \"auto\".",
+            channel_name(pinned)
+        ));
+    }
+    let confirm_label = if dto.summary.is_msi_downgrade {
+        "Downgrade & Restart"
+    } else {
+        "Download & Update"
+    };
+    (title, lines.join("\n"), confirm_label)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SearchTarget {
     Main,
@@ -116,6 +195,7 @@ pub(crate) struct RemoteSessionCoordinator {
     search: RemoteSearchState,
     scratchpad_search: RemoteSearchState,
     file_drop: FileDropState,
+    pending_update_confirmation: Option<(u64, u64)>,
 }
 
 fn font_settings_from_dto(config: &ConfigUpdateDto) -> FontSettings {
@@ -474,6 +554,7 @@ impl RemoteSessionCoordinator {
             search: RemoteSearchState::default(),
             scratchpad_search: RemoteSearchState::default(),
             file_drop: FileDropState::default(),
+            pending_update_confirmation: None,
         };
 
         coordinator
@@ -926,6 +1007,16 @@ impl RemoteSessionCoordinator {
                     );
                     effects = HostEffects::frame();
                 }
+                HostEffectDto::UpdateNotice {
+                    is_error: _,
+                    message,
+                } => {
+                    self.workspace_ui.publish_configuration_notice(
+                        harbor_app::notifications::ConfigurationNoticeSource::Update,
+                        Some(message),
+                    );
+                    effects = HostEffects::frame();
+                }
                 HostEffectDto::TerminalNotification { title, body } => {
                     self.workspace_ui.publish_terminal_notification(title, body);
                     effects = HostEffects::frame();
@@ -1067,6 +1158,21 @@ impl RemoteSessionCoordinator {
                         effects = HostEffects::focus_and_frame(self.workspace_ui.terminal_focus());
                     }
                 }
+            }
+            ServerMessage::UpdateStatusChanged { available, .. } => {
+                self.workspace_ui.set_update_available(available.is_some());
+                effects = HostEffects::frame();
+            }
+            ServerMessage::UpdateConfirmationRequested(dto) => {
+                let (title, preview, confirm_label) = format_update_confirmation(&dto);
+                let req = harbor_app::confirmation::ConfirmationRequest::update(
+                    title,
+                    preview,
+                    confirm_label,
+                );
+                let (ui_gen, focus) = self.workspace_ui.open_confirmation(req);
+                self.pending_update_confirmation = Some((ui_gen, dto.generation));
+                effects = HostEffects::focus_and_frame(focus);
             }
         }
         effects.apply(host, &mut wait);

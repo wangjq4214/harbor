@@ -9,6 +9,7 @@ use std::sync::Arc;
 pub enum ConfirmationKind {
     Paste,
     ClipboardWrite,
+    Update,
 }
 
 /// Application-owned presentation data for an in-window confirmation overlay.
@@ -39,6 +40,16 @@ impl ConfirmationRequest {
             preview_text,
             cancel_label: "Deny this request",
             confirm_label: "Allow this request",
+        }
+    }
+
+    pub fn update(title: String, preview_text: String, confirm_label: &'static str) -> Self {
+        Self {
+            kind: ConfirmationKind::Update,
+            title,
+            preview_text,
+            cancel_label: "Cancel",
+            confirm_label,
         }
     }
 }

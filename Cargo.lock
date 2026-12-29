@@ -1067,6 +1067,7 @@ name = "harbor-server"
 version = "0.2.2"
 dependencies = [
  "anyhow",
+ "flate2",
  "harbor-config",
  "harbor-diagnostics",
  "harbor-ipc",
@@ -1074,6 +1075,7 @@ dependencies = [
  "harbor-terminal",
  "ico",
  "image",
+ "serde_json",
  "tempfile",
  "tracing",
  "tracing-appender",

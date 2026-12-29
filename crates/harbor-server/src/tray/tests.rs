@@ -12,6 +12,18 @@ fn tray_menu_ids_map_to_expected_actions() {
         Some(TrayAction::NewTab)
     );
     assert_eq!(
+        TrayAction::from_menu_id(IDM_CHECK_UPDATES),
+        Some(TrayAction::CheckForUpdates)
+    );
+    assert_eq!(
+        TrayAction::from_menu_id(IDM_SWITCH_STABLE),
+        Some(TrayAction::SwitchToStable)
+    );
+    assert_eq!(
+        TrayAction::from_menu_id(IDM_SWITCH_NIGHTLY),
+        Some(TrayAction::SwitchToNightly)
+    );
+    assert_eq!(
         TrayAction::from_menu_id(IDM_QUIT_HARBOR),
         Some(TrayAction::Quit)
     );

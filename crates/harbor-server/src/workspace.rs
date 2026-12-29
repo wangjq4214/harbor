@@ -379,6 +379,18 @@ impl ServerWorkspace {
         self.topology.scratchpad_session_id()
     }
 
+    pub fn update_settings(&self) -> harbor_config::UpdateSettings {
+        self.settings.update
+    }
+
+    pub fn active_session_count(&self) -> usize {
+        self.sessions.len()
+    }
+
+    pub fn restore_session_enabled(&self) -> bool {
+        self.settings.workspace.restore_session
+    }
+
     pub fn config_dto(&self) -> ConfigUpdateDto {
         ConfigUpdateDto {
             font_family: self.settings.font.family.clone(),

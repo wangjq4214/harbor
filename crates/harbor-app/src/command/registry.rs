@@ -9,7 +9,7 @@ use harbor_widget::{
 
 use super::{
     AppCommand, AppearanceCommand, CommandDescriptor, PaneCommand, PaneLayoutPreset,
-    TabGroupCommand, chord,
+    TabGroupCommand, UpdateCommand, chord,
 };
 use crate::tab_manager::{TabId, TabIndex};
 use crate::tab_view::TabCommand;
@@ -28,6 +28,7 @@ pub(super) enum AvailabilityPolicy {
     TabMultiple,
     ActiveTabGroup,
     ScratchpadAlive,
+    UpdateAvailable,
     Internal,
 }
 
@@ -820,6 +821,38 @@ fn build_registry_entries() -> Vec<RegistryEntry> {
             "app.appearance-reset",
             "Appearance: Reset to config",
             AppCommand::Appearance(AppearanceCommand::ResetToConfig),
+            None,
+            true,
+            AvailabilityPolicy::Always,
+        ),
+        spec(
+            "app.check-for-updates",
+            "Update: Check for updates",
+            AppCommand::Update(UpdateCommand::CheckForUpdates),
+            None,
+            true,
+            AvailabilityPolicy::Always,
+        ),
+        spec(
+            "app.install-update",
+            "Update: Install available update",
+            AppCommand::Update(UpdateCommand::InstallAvailableUpdate),
+            None,
+            true,
+            AvailabilityPolicy::UpdateAvailable,
+        ),
+        spec(
+            "app.switch-update-channel-stable",
+            "Update: Switch channel to Stable",
+            AppCommand::Update(UpdateCommand::SwitchToStable),
+            None,
+            true,
+            AvailabilityPolicy::Always,
+        ),
+        spec(
+            "app.switch-update-channel-nightly",
+            "Update: Switch channel to Nightly",
+            AppCommand::Update(UpdateCommand::SwitchToNightly),
             None,
             true,
             AvailabilityPolicy::Always,
