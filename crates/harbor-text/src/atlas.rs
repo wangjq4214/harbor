@@ -431,7 +431,7 @@ impl GlyphAtlas {
         }
     }
 
-    /// Terminal cells use native grayscale coverage for upright CJK glyphs.
+    /// Terminal cells use font-recommended DirectWrite grayscale coverage for upright CJK glyphs.
     /// UI atlases retain the default scalar path.
     pub fn for_terminal() -> Self {
         Self {
@@ -464,30 +464,24 @@ impl GlyphAtlas {
     }
 
     fn rasterize_keys(&self, fonts: &FontBook, keys: &[GlyphKey]) -> Vec<RasterizedGlyph> {
-        let mut glyphs = Vec::with_capacity(keys.len());
-        let mut cjk = Vec::new();
-        for &key in keys {
-            if self
-                .terminal_cjk
-                .as_ref()
-                .is_some_and(|set| set.contains(&key))
-            {
-                cjk.push(key);
-            } else {
-                glyphs.push(RasterizedGlyph::rasterize(fonts, key));
-            }
-        }
-        if !cjk.is_empty() {
-            let bitmaps = fonts.rasterize_cjk(&cjk);
-            glyphs.extend(cjk.into_iter().zip(bitmaps).map(|(key, (bounds, bitmap))| {
-                RasterizedGlyph {
-                    key,
-                    bounds,
-                    bitmap,
+        keys.iter()
+            .map(|&key| {
+                if self
+                    .terminal_cjk
+                    .as_ref()
+                    .is_some_and(|set| set.contains(&key))
+                {
+                    let (bounds, bitmap) = fonts.rasterize_cjk(key);
+                    RasterizedGlyph {
+                        key,
+                        bounds,
+                        bitmap,
+                    }
+                } else {
+                    RasterizedGlyph::rasterize(fonts, key)
                 }
-            }));
-        }
-        glyphs
+            })
+            .collect()
     }
 
     fn set_font_size(&mut self, size: FontSize) {

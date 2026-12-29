@@ -27,12 +27,15 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE, DWRITE_FONT_STYLE_ITALIC,
     DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STYLE_OBLIQUE, DWRITE_FONT_WEIGHT,
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_GLYPH_METRICS, DWRITE_GLYPH_OFFSET, DWRITE_GLYPH_RUN,
-    DWRITE_GRID_FIT_MODE_ENABLED, DWRITE_MEASURING_MODE_NATURAL,
-    DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+    DWRITE_GRID_FIT_MODE, DWRITE_GRID_FIT_MODE_DEFAULT, DWRITE_GRID_FIT_MODE_ENABLED,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_OUTLINE_THRESHOLD_ANTIALIASED,
+    DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_RENDERING_MODE, DWRITE_RENDERING_MODE_DEFAULT,
+    DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_RENDERING_MODE_OUTLINE,
     DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, DWRITE_TEXTURE_ALIASED_1x1, DWriteCreateFactory,
     IDWriteFactory, IDWriteFactory2, IDWriteFontCollection, IDWriteFontFace, IDWriteFontFace1,
-    IDWriteFontFallback, IDWriteFontFile, IDWriteLocalizedStrings, IDWriteNumberSubstitution,
-    IDWriteTextAnalysisSource, IDWriteTextAnalysisSource_Impl,
+    IDWriteFontFace2, IDWriteFontFallback, IDWriteFontFile, IDWriteLocalizedStrings,
+    IDWriteNumberSubstitution, IDWriteRenderingParams2, IDWriteTextAnalysisSource,
+    IDWriteTextAnalysisSource_Impl,
 };
 #[cfg(test)]
 use windows::Win32::Graphics::DirectWrite::{
@@ -236,6 +239,8 @@ struct GlyphResolver {
 struct GlyphRasterizer {
     factory: IDWriteFactory2,
     faces: Rc<RefCell<NativeFaceRegistry>>,
+    /// Neutral linear rendering params matching Direct2D's CJK grayscale path.
+    cjk_rendering_params: Option<IDWriteRenderingParams2>,
 }
 
 /// Small composition root for one DirectWrite font session.
@@ -302,9 +307,11 @@ impl DwriteState {
             #[cfg(test)]
             map_calls: Cell::new(0),
         };
+        let cjk_rendering_params = create_neutral_rendering_params(&session.factory).ok();
         let rasterizer = GlyphRasterizer {
             factory: session.factory.clone(),
             faces,
+            cjk_rendering_params,
         };
         Self {
             session,
@@ -492,19 +499,8 @@ impl DwriteState {
         self.resolver.resolve(ch, size, style.into())
     }
 
-    pub(crate) fn rasterize_cjk(&self, keys: &[GlyphKey]) -> Vec<(GlyphBitmapBounds, Vec<u8>)> {
-        match self.sequence.borrow_mut().raster_cjk(&self.session, keys) {
-            // A blank or clipped slot must not switch its neighbors to a different rasterizer.
-            Ok(bitmaps) => bitmaps
-                .into_iter()
-                .zip(keys)
-                .map(|(bitmap, &key)| bitmap.unwrap_or_else(|| self.rasterize(key)))
-                .collect(),
-            Err(error) => {
-                tracing::debug!(%error, glyphs = keys.len(), "falling back to DirectWrite CJK coverage");
-                keys.iter().map(|&key| self.rasterize(key)).collect()
-            }
-        }
+    pub(crate) fn rasterize_cjk(&self, key: GlyphKey) -> (GlyphBitmapBounds, Vec<u8>) {
+        self.rasterizer.rasterize_cjk(key)
     }
 
     pub fn rasterize(&self, key: GlyphKey) -> (GlyphBitmapBounds, Vec<u8>) {
@@ -758,7 +754,19 @@ impl GlyphResolver {
 
 impl GlyphRasterizer {
     pub fn rasterize(&self, key: GlyphKey) -> (GlyphBitmapBounds, Vec<u8>) {
-        match self.rasterize_inner(key) {
+        self.rasterize_with_mode(key, false)
+    }
+
+    pub fn rasterize_cjk(&self, key: GlyphKey) -> (GlyphBitmapBounds, Vec<u8>) {
+        self.rasterize_with_mode(key, true)
+    }
+
+    fn rasterize_with_mode(
+        &self,
+        key: GlyphKey,
+        use_recommended_mode: bool,
+    ) -> (GlyphBitmapBounds, Vec<u8>) {
+        match self.rasterize_inner(key, use_recommended_mode) {
             Ok(result) => result,
             Err(err) => {
                 tracing::error!(
@@ -781,7 +789,11 @@ impl GlyphRasterizer {
         }
     }
 
-    fn rasterize_inner(&self, key: GlyphKey) -> Result<(GlyphBitmapBounds, Vec<u8>)> {
+    fn rasterize_inner(
+        &self,
+        key: GlyphKey,
+        use_recommended_mode: bool,
+    ) -> Result<(GlyphBitmapBounds, Vec<u8>)> {
         let px = key.size.get();
         let faces = self.faces.borrow();
         let face = faces
@@ -799,6 +811,15 @@ impl GlyphRasterizer {
             }
             let scale = px / f32::from(metrics.designUnitsPerEm);
             design_advance(face, glyph)? * scale
+        };
+
+        let (rendering_mode, grid_fit_mode) = if use_recommended_mode {
+            recommended_cjk_mode(face, px, self.cjk_rendering_params.as_ref())
+        } else {
+            (
+                DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+                DWRITE_GRID_FIT_MODE_ENABLED,
+            )
         };
 
         let glyph_indices = [glyph];
@@ -822,9 +843,9 @@ impl GlyphRasterizer {
             self.factory.CreateGlyphRunAnalysis(
                 &glyph_run,
                 None,
-                DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+                rendering_mode,
                 DWRITE_MEASURING_MODE_NATURAL,
-                DWRITE_GRID_FIT_MODE_ENABLED,
+                grid_fit_mode,
                 DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
                 0.0,
                 0.0,
@@ -857,20 +878,134 @@ impl GlyphRasterizer {
                 .context("CreateAlphaTexture")?;
         }
 
-        let bearing_x = bounds.left;
-        let bearing_y = -bounds.bottom;
+        let bitmap_bounds = GlyphBitmapBounds {
+            width,
+            height,
+            bearing_x: bounds.left,
+            bearing_y: -bounds.bottom,
+            advance_width: advance,
+        };
 
-        Ok((
-            GlyphBitmapBounds {
-                width,
-                height,
-                bearing_x,
-                bearing_y,
-                advance_width: advance,
-            },
-            pixels,
-        ))
+        if use_recommended_mode {
+            Ok(tight_crop_alpha(bitmap_bounds, pixels))
+        } else {
+            Ok((bitmap_bounds, pixels))
+        }
     }
+}
+
+fn create_neutral_rendering_params(factory: &IDWriteFactory2) -> Result<IDWriteRenderingParams2> {
+    unsafe {
+        let defaults = factory
+            .CreateRenderingParams()
+            .context("CreateRenderingParams")?;
+        factory
+            .CreateCustomRenderingParams(
+                1.0,
+                0.0,
+                0.0,
+                defaults.GetClearTypeLevel(),
+                defaults.GetPixelGeometry(),
+                defaults.GetRenderingMode(),
+                DWRITE_GRID_FIT_MODE_DEFAULT,
+            )
+            .context("CreateCustomRenderingParams")
+    }
+}
+
+fn recommended_cjk_mode(
+    face: &IDWriteFontFace,
+    px: f32,
+    params: Option<&IDWriteRenderingParams2>,
+) -> (DWRITE_RENDERING_MODE, DWRITE_GRID_FIT_MODE) {
+    const FALLBACK: (DWRITE_RENDERING_MODE, DWRITE_GRID_FIT_MODE) = (
+        DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+        DWRITE_GRID_FIT_MODE_ENABLED,
+    );
+    let Some(params) = params else {
+        return FALLBACK;
+    };
+    let Ok(face2) = face.cast::<IDWriteFontFace2>() else {
+        return FALLBACK;
+    };
+    let mut rendering_mode = DWRITE_RENDERING_MODE_DEFAULT;
+    let mut grid_fit_mode = DWRITE_GRID_FIT_MODE_DEFAULT;
+    let ok = unsafe {
+        face2
+            .GetRecommendedRenderingMode(
+                px,
+                96.0,
+                96.0,
+                None,
+                false,
+                DWRITE_OUTLINE_THRESHOLD_ANTIALIASED,
+                DWRITE_MEASURING_MODE_NATURAL,
+                params,
+                &mut rendering_mode,
+                &mut grid_fit_mode,
+            )
+            .is_ok()
+    };
+    if !ok {
+        return FALLBACK;
+    }
+    if rendering_mode == DWRITE_RENDERING_MODE_DEFAULT
+        || rendering_mode == DWRITE_RENDERING_MODE_OUTLINE
+    {
+        rendering_mode = DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC;
+    }
+    if grid_fit_mode == DWRITE_GRID_FIT_MODE_DEFAULT {
+        grid_fit_mode = DWRITE_GRID_FIT_MODE_ENABLED;
+    }
+    (rendering_mode, grid_fit_mode)
+}
+
+fn tight_crop_alpha(bounds: GlyphBitmapBounds, pixels: Vec<u8>) -> (GlyphBitmapBounds, Vec<u8>) {
+    let w = bounds.width;
+    let h = bounds.height;
+    let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
+    for y in 0..h {
+        let row = &pixels[y * w..(y + 1) * w];
+        for (x, &alpha) in row.iter().enumerate() {
+            if alpha != 0 {
+                left = left.min(x);
+                top = top.min(y);
+                right = right.max(x + 1);
+                bottom = y + 1;
+            }
+        }
+    }
+    if left == w {
+        return (
+            GlyphBitmapBounds {
+                width: 0,
+                height: 0,
+                bearing_x: 0,
+                bearing_y: 0,
+                advance_width: bounds.advance_width,
+            },
+            Vec::new(),
+        );
+    }
+    if left == 0 && top == 0 && right == w && bottom == h {
+        return (bounds, pixels);
+    }
+    let width = right - left;
+    let height = bottom - top;
+    let mut cropped = Vec::with_capacity(width * height);
+    for y in top..bottom {
+        cropped.extend_from_slice(&pixels[y * w + left..y * w + right]);
+    }
+    (
+        GlyphBitmapBounds {
+            width,
+            height,
+            bearing_x: bounds.bearing_x + left as i32,
+            bearing_y: bounds.bearing_y + (h - bottom) as i32,
+            advance_width: bounds.advance_width,
+        },
+        cropped,
+    )
 }
 
 fn open_factory_fallback_locale() -> Result<(IDWriteFactory2, IDWriteFontFallback, Vec<u16>)> {

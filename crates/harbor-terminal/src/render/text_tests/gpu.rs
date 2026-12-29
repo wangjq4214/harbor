@@ -377,8 +377,8 @@ fn mixed_suffix_overlays_match_filtered_marks_and_skip_hidden_cells() {
 fn ordinary_only_keeps_r8_and_never_shapes_or_allocates_color_resources() {
     let (device, queue) = test_gpu();
     let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
-    // Only upright CJK needs the shared Direct2D scratch target. Neither
-    // case should shape sequences or allocate a GPU color atlas.
+    // Upright CJK uses pure DirectWrite grayscale coverage, so neither case
+    // should shape sequences, open a Direct2D target, or allocate a GPU color atlas.
     for input in ["ASCII e\u{301}", "ASCII 中 e\u{301}"] {
         let mut engine = Terminal::new_headless(4, 16);
         engine.put_str(input);
@@ -400,8 +400,7 @@ fn ordinary_only_keeps_r8_and_never_shapes_or_allocates_color_resources() {
         let stats = layer.presentation_stats();
         assert_eq!(stats.native.shape_calls, 0);
         assert_eq!(stats.native.raster_calls, 0);
-        let has_cjk = layer.with_scalar_atlas(|a| a.glyph_by_char('中').is_some());
-        assert_eq!(stats.native.offscreen_creations, u64::from(has_cjk));
+        assert_eq!(stats.native.offscreen_creations, 0);
         assert_eq!(stats.color_atlas_bytes, 0);
         assert_eq!(stats.cached_requests, 0);
         assert!(!layer.sequences.has_emojis());

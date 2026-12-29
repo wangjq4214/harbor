@@ -90,7 +90,7 @@ fn should_reject_unknown_face_before_out_of_range_glyph_when_rasterizing() {
         size: FontSize::from_bits(harbor_config::FONT_SIZE.to_bits()),
         style: FontStyle::new(0),
     };
-    let error = state.rasterizer.rasterize_inner(key).unwrap_err();
+    let error = state.rasterizer.rasterize_inner(key, false).unwrap_err();
     assert_eq!(error.to_string(), format!("unknown face_id {}", u64::MAX));
     let (bounds, bitmap) = state.rasterize(key);
     assert_eq!(bounds.width, 0);
@@ -642,4 +642,69 @@ fn should_resolve_italic_face_lazily_and_rasterize_distinct_bitmap() {
             || reg_bitmap != ita_bitmap,
         "italic rasterization should differ from regular bitmap"
     );
+}
+
+#[test]
+fn tight_crop_alpha_trims_zero_borders_and_shifts_bearings() {
+    let bounds = GlyphBitmapBounds {
+        width: 4,
+        height: 4,
+        bearing_x: 1,
+        bearing_y: -2,
+        advance_width: 12.5,
+    };
+    let pixels = vec![
+        0, 0, 0, 0, // top pad
+        0, 10, 20, 0, // row 1
+        0, 30, 0, 0, // row 2
+        0, 0, 0, 0, // bottom pad
+    ];
+    let (cropped_bounds, cropped_pixels) = tight_crop_alpha(bounds, pixels);
+    assert_eq!(
+        (
+            cropped_bounds.width,
+            cropped_bounds.height,
+            cropped_bounds.bearing_x,
+            cropped_bounds.bearing_y,
+            cropped_bounds.advance_width,
+        ),
+        (2, 2, 2, -1, 12.5)
+    );
+    assert_eq!(cropped_pixels, vec![10, 20, 30, 0]);
+}
+
+#[test]
+fn tight_crop_alpha_keeps_tight_bitmap_and_collapses_blank() {
+    let tight = GlyphBitmapBounds {
+        width: 2,
+        height: 2,
+        bearing_x: -1,
+        bearing_y: 3,
+        advance_width: 8.0,
+    };
+    let (same_bounds, same_pixels) = tight_crop_alpha(tight, vec![1, 0, 0, 255]);
+    assert_eq!(
+        (
+            same_bounds.width,
+            same_bounds.height,
+            same_bounds.bearing_x,
+            same_bounds.bearing_y,
+            same_bounds.advance_width,
+        ),
+        (2, 2, -1, 3, 8.0)
+    );
+    assert_eq!(same_pixels, vec![1, 0, 0, 255]);
+
+    let (empty_bounds, empty_pixels) = tight_crop_alpha(tight, vec![0; 4]);
+    assert_eq!(
+        (
+            empty_bounds.width,
+            empty_bounds.height,
+            empty_bounds.bearing_x,
+            empty_bounds.bearing_y,
+            empty_bounds.advance_width,
+        ),
+        (0, 0, 0, 0, 8.0)
+    );
+    assert!(empty_pixels.is_empty());
 }
