@@ -25,7 +25,8 @@ use crate::input::event::{
 use crate::layout::Point;
 use crate::runtime::Runtime;
 use crate::winit::event::{
-    ime_suppresses_keyboard, keyboard_to_uievent_with_metadata, modifiers_to_widget, mouse_button,
+    ime_suppresses_keyboard_with_metadata, keyboard_to_uievent_with_metadata, modifiers_to_widget,
+    mouse_button,
 };
 #[cfg(test)]
 use crate::winit::surface::SurfaceState;
@@ -460,8 +461,14 @@ impl WinitAdapter {
             return WinitEventOutcome::handled(RuntimeEffects::default());
         }
         let is_composing = self.ime_composing;
-        let suppressed =
-            ime_suppresses_keyboard(logical_key, state, location, self.modifiers, is_composing);
+        let suppressed = ime_suppresses_keyboard_with_metadata(
+            logical_key,
+            state,
+            location,
+            self.modifiers,
+            is_composing,
+            &metadata,
+        );
         let Some(ui_event) = keyboard_to_uievent_with_metadata(
             logical_key,
             state,
@@ -470,11 +477,21 @@ impl WinitAdapter {
             is_composing,
             &metadata,
         ) else {
-            return if suppressed {
-                WinitEventOutcome::handled(RuntimeEffects::default())
-            } else {
-                WinitEventOutcome::unhandled()
-            };
+            if suppressed {
+                return WinitEventOutcome::handled(RuntimeEffects::default());
+            }
+            tracing::debug!(
+                ?logical_key,
+                ?state,
+                ?location,
+                modifiers = ?self.modifiers,
+                ime_composing = is_composing,
+                physical_key = ?metadata.physical_key,
+                key_without_modifiers = ?metadata.key_without_modifiers,
+                has_text = metadata.text.as_deref().is_some_and(|t| !t.is_empty()),
+                "dropping unhandled winit keyboard event"
+            );
+            return WinitEventOutcome::unhandled();
         };
         if !metadata.repeat
             && let UiEvent::Keyboard(KeyboardEvent::KeyDown { key, .. }) = &ui_event
