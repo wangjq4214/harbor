@@ -24,9 +24,9 @@ use std::{
     thread::JoinHandle,
 };
 #[cfg(unix)]
-use unix::{Pty as RawPty, PtyReader, PtyWriter as RawPtyWriter, reader_io_error};
+use unix::{Pty as RawPty, PtyReader, PtyWriter as RawPtyWriter, ReaderWake, reader_io_error};
 #[cfg(windows)]
-use windows::{Pty as RawPty, PtyReader, PtyWriter as RawPtyWriter, reader_io_error};
+use windows::{Pty as RawPty, PtyReader, PtyWriter as RawPtyWriter, ReaderWake, reader_io_error};
 
 use anyhow::ensure;
 
@@ -540,6 +540,17 @@ impl PtyControl {
             .interrupt_reader(reader)
     }
 
+    /// Returns a lock-free wake handle that interrupts the reader's blocked read
+    /// without borrowing `PtyControl` or calling `CancelSynchronousIo`.
+    pub fn reader_wake(&self) -> PtyReaderWake {
+        PtyReaderWake(
+            self.pty
+                .as_ref()
+                .expect("pty control is unavailable during shutdown")
+                .reader_wake(),
+        )
+    }
+
     /// Resizes the live pseudo terminal.
     pub fn resize(&mut self, size: TerminalSize) -> anyhow::Result<()> {
         self.pty
@@ -591,6 +602,17 @@ impl Drop for PtyControl {
             tracing::error!("pty control dropped without its terminal reader; leaking session");
             std::mem::forget(pty);
         }
+    }
+}
+
+/// Cloneable wake handle for interrupting a live PTY reader's blocked read.
+#[derive(Clone)]
+pub struct PtyReaderWake(Arc<ReaderWake>);
+
+impl PtyReaderWake {
+    /// Signals the reader wake handle so any blocked `read` returns `ErrorKind::Interrupted`.
+    pub fn interrupt(&self) -> anyhow::Result<()> {
+        self.0.signal()
     }
 }
 

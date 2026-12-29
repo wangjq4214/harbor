@@ -1,8 +1,16 @@
-use std::{io, thread::JoinHandle};
+use std::{io, sync::Arc, thread::JoinHandle};
 
 use anyhow::bail;
 
 use crate::{EndpointShutdown, PtySize, ShellCommand};
+
+pub(crate) struct ReaderWake;
+
+impl ReaderWake {
+    pub(crate) fn signal(&self) -> anyhow::Result<()> {
+        bail!("PTY reader interruption is not implemented on unix")
+    }
+}
 
 pub struct Pty;
 
@@ -60,6 +68,10 @@ impl Pty {
 
     pub(crate) fn interrupt_reader(&self, _reader: &JoinHandle<()>) -> anyhow::Result<()> {
         anyhow::bail!("PTY reader interruption is not implemented on unix")
+    }
+
+    pub(crate) fn reader_wake(&self) -> Arc<ReaderWake> {
+        Arc::new(ReaderWake)
     }
 
     pub(crate) fn shutdown(

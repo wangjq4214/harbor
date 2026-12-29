@@ -33,6 +33,7 @@ pub(crate) struct ResizeBarrier {
     pub(super) commands: Sender<ReaderCommand>,
     pub(super) epoch: u64,
     pub(super) status: Arc<Mutex<BarrierStatus>>,
+    pub(super) wake_reader: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl ResizeBarrier {
@@ -69,6 +70,9 @@ impl ResizeBarrier {
     pub(super) fn set_failed(&self, error: String) {
         *self.status.lock().unwrap_or_else(|e| e.into_inner()) = BarrierStatus::Failed(error);
         let _ = self.commands.send(ReaderCommand::Resume(self.epoch));
+        if let Some(wake_reader) = &self.wake_reader {
+            wake_reader();
+        }
     }
 
     pub(super) fn lease(&self) -> Self {
@@ -76,6 +80,7 @@ impl ResizeBarrier {
             commands: self.commands.clone(),
             epoch: self.epoch,
             status: Arc::clone(&self.status),
+            wake_reader: self.wake_reader.clone(),
         }
     }
 }
@@ -87,6 +92,9 @@ impl Drop for ResizeBarrier {
             *status = BarrierStatus::Released;
         }
         let _ = self.commands.send(ReaderCommand::Resume(self.epoch));
+        if let Some(wake_reader) = &self.wake_reader {
+            wake_reader();
+        }
     }
 }
 

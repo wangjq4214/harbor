@@ -43,6 +43,8 @@ fn test_workspace_with_headless_session() -> (ServerWorkspace, SessionIdDto) {
             pending_updates: BTreeMap::new(),
             synced_images: HashMap::new(),
             project_recognition: Default::default(),
+            pending_resize_retry: None,
+            resize_retry_attempts: 0,
         },
     );
     ws.topology.tabs.push(ServerTab {
@@ -867,6 +869,8 @@ fn add_headless_tab(
             pending_updates: BTreeMap::new(),
             synced_images: HashMap::new(),
             project_recognition: Default::default(),
+            pending_resize_retry: None,
+            resize_retry_attempts: 0,
         },
     );
     ws.topology.tabs.push(ServerTab {
@@ -1933,6 +1937,8 @@ fn workspace_with_tree(tree: PaneNodeDto, focused: PaneIdDto) -> ServerWorkspace
                 pending_updates: BTreeMap::new(),
                 synced_images: HashMap::new(),
                 project_recognition: Default::default(),
+                pending_resize_retry: None,
+                resize_retry_attempts: 0,
             },
         );
         panes.push(ServerPane {
@@ -2512,6 +2518,8 @@ fn insert_io_session(ws: &mut ServerWorkspace, sid: SessionIdDto, writer: Shared
             pending_updates: BTreeMap::new(),
             synced_images: HashMap::new(),
             project_recognition: Default::default(),
+            pending_resize_retry: None,
+            resize_retry_attempts: 0,
         },
     );
 }
@@ -2773,6 +2781,8 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
                 pending_updates: BTreeMap::new(),
                 synced_images: HashMap::new(),
                 project_recognition: Default::default(),
+                pending_resize_retry: None,
+                resize_retry_attempts: 0,
             },
         );
     }
@@ -3219,6 +3229,8 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
             pending_updates: BTreeMap::new(),
             synced_images: HashMap::new(),
             project_recognition: Default::default(),
+            pending_resize_retry: None,
+            resize_retry_attempts: 0,
         },
     );
     let target_tab = ws
@@ -3254,6 +3266,8 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
             pending_updates: BTreeMap::new(),
             synced_images: HashMap::new(),
             project_recognition: Default::default(),
+            pending_resize_retry: None,
+            resize_retry_attempts: 0,
         },
     );
     let drag_tab = ws
@@ -3441,6 +3455,8 @@ fn multi_pane_severity_rollup_and_next_attention_pane_expands_collapsed_groups()
             pending_updates: BTreeMap::new(),
             synced_images: HashMap::new(),
             project_recognition: Default::default(),
+            pending_resize_retry: None,
+            resize_retry_attempts: 0,
         },
     );
     ws.topology
@@ -3542,6 +3558,8 @@ fn cooperative_multi_pane_search_orders_wraps_scrolls_and_expands_collapsed_grou
             pending_updates: BTreeMap::new(),
             synced_images: HashMap::new(),
             project_recognition: Default::default(),
+            pending_resize_retry: None,
+            resize_retry_attempts: 0,
         },
     );
     ws.topology
@@ -5154,6 +5172,8 @@ fn control_ls_excludes_scratchpad_and_reports_preorder_panes_and_focus_expands_g
             pending_updates: BTreeMap::new(),
             synced_images: HashMap::new(),
             project_recognition: Default::default(),
+            pending_resize_retry: None,
+            resize_retry_attempts: 0,
         },
     );
     ws.topology.tabs[0].split_pane(pane1, pane2, sid2, SplitAxisDto::Horizontal);
@@ -5194,6 +5214,8 @@ fn control_ls_excludes_scratchpad_and_reports_preorder_panes_and_focus_expands_g
             pending_updates: BTreeMap::new(),
             synced_images: HashMap::new(),
             project_recognition: Default::default(),
+            pending_resize_retry: None,
+            resize_retry_attempts: 0,
         },
     );
     ws.topology.scratchpad_session = Some(sp_sid);
@@ -5307,6 +5329,8 @@ fn project_metadata_tracks_osc777_extensions_per_session_and_respects_reset_sema
             pending_updates: BTreeMap::new(),
             synced_images: HashMap::new(),
             project_recognition: Default::default(),
+            pending_resize_retry: None,
+            resize_retry_attempts: 0,
         },
     );
 
@@ -5412,6 +5436,8 @@ fn insert_host_driven_headless_session(
             pending_updates: BTreeMap::new(),
             synced_images: HashMap::new(),
             project_recognition: Default::default(),
+            pending_resize_retry: None,
+            resize_retry_attempts: 0,
         },
     );
 }
@@ -5939,6 +5965,8 @@ fn apply_layout_preset_topology_invariants_and_gating() {
                 pending_updates: BTreeMap::new(),
                 synced_images: HashMap::new(),
                 project_recognition: Default::default(),
+                pending_resize_retry: None,
+                resize_retry_attempts: 0,
             },
         );
         let tab = ws
@@ -6099,6 +6127,8 @@ fn apply_settings_propagates_cursor_baseline_while_preserving_decscusr_override(
             pending_updates: BTreeMap::new(),
             synced_images: HashMap::new(),
             project_recognition: Default::default(),
+            pending_resize_retry: None,
+            resize_retry_attempts: 0,
         },
     );
 
@@ -6335,6 +6365,8 @@ fn broadcast_input_isolates_backpressured_pane_and_keeps_session_alive() {
             pending_updates: BTreeMap::new(),
             synced_images: HashMap::new(),
             project_recognition: Default::default(),
+            pending_resize_retry: None,
+            resize_retry_attempts: 0,
         },
     );
     let w2 = SharedWriter::default();
@@ -6418,4 +6450,139 @@ fn broadcast_input_isolates_backpressured_pane_and_keeps_session_alive() {
 
     drop(release_tx);
     drop(reader_close_tx);
+}
+
+#[test]
+fn failed_resize_emits_committed_full_sync_and_bounded_backoff_retries() {
+    use harbor_ipc::protocol::ProjectionCellsDto;
+
+    let mut ws = ServerWorkspace::new(
+        None,
+        harbor_config::SettingsLoad {
+            settings: harbor_config::Settings::default(),
+            diagnostics: Vec::new(),
+        },
+    );
+    let sid = SessionIdDto(77);
+    insert_host_driven_headless_session(&mut ws, sid, 24, 80);
+    ws.topology.tabs = vec![ServerTab::single(TabIdDto(1), None, PaneIdDto(1), sid)];
+    ws.topology.active_tab = Some(TabIdDto(1));
+
+    let t0 = Instant::now();
+    // Oversized target triggers PreparationError inside advance_resize().
+    ws.resize_panes(vec![PaneResizeDto {
+        session_id: sid,
+        rows: usize::MAX,
+        cols: usize::MAX,
+    }]);
+
+    let msgs = ws.poll_pending_resizes(true, t0);
+    assert_eq!(msgs.len(), 1);
+    let ServerMessage::TerminalUpdate {
+        session_id,
+        projection,
+        ..
+    } = &msgs[0]
+    else {
+        panic!("expected TerminalUpdate resync on resize failure");
+    };
+    assert_eq!(*session_id, sid);
+    assert_eq!(projection.rows, 24);
+    assert_eq!(projection.cols, 80);
+    assert!(matches!(projection.cells, ProjectionCellsDto::Full(_)));
+    assert_eq!(ws.sessions[&sid].committed_size().cols, 80);
+    assert_eq!(ws.sessions[&sid].resize_retry_attempts, 1);
+
+    // Not due before the 100ms backoff expires.
+    assert!(
+        ws.poll_pending_resizes(true, t0 + Duration::from_millis(50))
+            .is_empty()
+    );
+
+    // Subsequent bounded retries follow [100ms, 250ms, 500ms, 1000ms] and then stop.
+    let mut current = t0;
+    for (idx, backoff) in RESIZE_RETRY_BACKOFFS.iter().enumerate() {
+        let deadline = ws
+            .earliest_deadline()
+            .expect("expected scheduled resize retry deadline");
+        assert!(deadline >= current + *backoff);
+        current += *backoff;
+        let retry_msgs = ws.poll_pending_resizes(true, current);
+        assert_eq!(retry_msgs.len(), 1);
+        assert!(matches!(
+            &retry_msgs[0],
+            ServerMessage::TerminalUpdate { projection, .. }
+                if projection.rows == 24
+                    && projection.cols == 80
+                    && matches!(projection.cells, ProjectionCellsDto::Full(_))
+        ));
+        let expected_attempts = (idx + 2).min(RESIZE_RETRY_MAX_ATTEMPTS as usize) as u8;
+        assert_eq!(ws.sessions[&sid].resize_retry_attempts, expected_attempts);
+    }
+
+    assert!(ws.earliest_deadline().is_none());
+    assert!(ws.sessions[&sid].pending_resize_retry.is_none());
+    assert!(
+        ws.poll_pending_resizes(true, current + Duration::from_secs(5))
+            .is_empty()
+    );
+
+    // A new valid ResizePanes request resets retry state and commits cleanly.
+    ws.resize_panes(vec![PaneResizeDto {
+        session_id: sid,
+        rows: 30,
+        cols: 110,
+    }]);
+    assert_eq!(ws.sessions[&sid].resize_retry_attempts, 0);
+    let ok_msgs = ws.poll_pending_resizes(true, current + Duration::from_secs(5));
+    assert_eq!(ok_msgs.len(), 1);
+    assert_eq!(
+        ws.sessions[&sid].committed_size(),
+        TerminalSize {
+            rows: 30,
+            cols: 110
+        }
+    );
+}
+
+#[test]
+fn newer_resize_panes_supersedes_pending_retry_and_resets_backoff() {
+    let mut ws = ServerWorkspace::new(
+        None,
+        harbor_config::SettingsLoad {
+            settings: harbor_config::Settings::default(),
+            diagnostics: Vec::new(),
+        },
+    );
+    let sid = SessionIdDto(78);
+    insert_host_driven_headless_session(&mut ws, sid, 24, 80);
+    ws.topology.tabs = vec![ServerTab::single(TabIdDto(1), None, PaneIdDto(1), sid)];
+    ws.topology.active_tab = Some(TabIdDto(1));
+
+    let t0 = Instant::now();
+    ws.resize_panes(vec![PaneResizeDto {
+        session_id: sid,
+        rows: usize::MAX,
+        cols: usize::MAX,
+    }]);
+    let msgs = ws.poll_pending_resizes(true, t0);
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(ws.sessions[&sid].resize_retry_attempts, 1);
+    assert!(ws.sessions[&sid].pending_resize_retry.is_some());
+
+    // Newer valid target clears the pending retry and commits immediately.
+    ws.resize_panes(vec![PaneResizeDto {
+        session_id: sid,
+        rows: 28,
+        cols: 96,
+    }]);
+    assert_eq!(ws.sessions[&sid].resize_retry_attempts, 0);
+    assert!(ws.sessions[&sid].pending_resize_retry.is_none());
+    let committed = ws.poll_pending_resizes(true, t0 + Duration::from_millis(10));
+    assert_eq!(committed.len(), 1);
+    assert_eq!(
+        ws.sessions[&sid].committed_size(),
+        TerminalSize { rows: 28, cols: 96 }
+    );
+    assert!(ws.earliest_deadline().is_none());
 }

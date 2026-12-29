@@ -3,13 +3,14 @@
 
 #[cfg(test)]
 use std::sync::{
-    atomic::AtomicBool,
+    atomic::{AtomicBool, AtomicU64},
     mpsc::{self, Receiver, Sender},
 };
+#[cfg(test)]
+use std::thread::JoinHandle;
 use std::{
     io::{Read, Write},
     sync::{Arc, Mutex, atomic::Ordering, mpsc::TryRecvError},
-    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -34,7 +35,9 @@ use chunk::ReaderChunk;
 use chunk::{ReaderBuffers, ReaderRecycle};
 pub(crate) use pty::PTY_QUEUE_CAPACITY;
 #[cfg(test)]
-use pty::{RESIZE_BARRIER_TIMEOUT, pump_reader, pump_reader_with_after_read};
+use pty::{
+    RESIZE_BARRIER_TIMEOUT, pump_reader, pump_reader_with_after_read, pump_reader_with_state,
+};
 use pty::{ReaderCommand, ReaderEvent, TerminalPty};
 pub use writer::PtyWriteError;
 
@@ -56,6 +59,7 @@ mod clipboard_attachment_tests;
 struct TerminalSession {
     // Drop the barrier (Resume) before platform shutdown joins the reader.
     barrier: Option<PendingBarrier>,
+    resume_retry: Option<Instant>,
     pty: Option<TerminalPty>,
     closed_observed: bool,
 }
@@ -64,6 +68,7 @@ impl TerminalSession {
     fn headless() -> Self {
         Self {
             barrier: None,
+            resume_retry: None,
             pty: None,
             closed_observed: false,
         }
@@ -72,6 +77,7 @@ impl TerminalSession {
     fn with_pty(pty: TerminalPty) -> Self {
         Self {
             barrier: None,
+            resume_retry: None,
             pty: Some(pty),
             closed_observed: false,
         }
@@ -146,15 +152,37 @@ impl TerminalSession {
         pty.next_barrier_epoch = epoch
             .checked_add(1)
             .ok_or_else(|| anyhow::anyhow!("PTY resize barrier epoch exhausted"))?;
+        let reader = Arc::clone(&pty.reader);
+        let test_interrupt = pty.test_interrupt.clone();
+        let reader_wake = pty.control.as_ref().map(PtyControl::reader_wake);
+        let wake_reader: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            if let Some(wake) = &reader_wake {
+                if let Err(error) = wake.interrupt() {
+                    tracing::warn!(error = %error, "failed to interrupt terminal reader for barrier resume");
+                }
+                return;
+            }
+            let guard = reader.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(handle) = guard.as_ref() else {
+                return;
+            };
+            if let Some(interrupt) = &test_interrupt
+                && let Err(error) = interrupt(handle)
+            {
+                tracing::warn!(error = %error, "failed to interrupt terminal reader for barrier resume");
+            }
+        });
         let barrier = ResizeBarrier {
             commands: pty.commands.clone(),
             epoch,
             status: Arc::new(Mutex::new(BarrierStatus::Waiting)),
+            wake_reader: Some(wake_reader),
         };
         barrier
             .commands
             .send(ReaderCommand::Barrier(epoch))
             .map_err(|_| anyhow::anyhow!("terminal reader stopped before resize barrier"))?;
+        self.resume_retry = None;
         self.barrier = Some(PendingBarrier {
             barrier,
             deadline: now + pty.barrier_timeout,
@@ -174,24 +202,57 @@ impl TerminalSession {
         }
     }
 
+    fn has_pending_resume_wakeup(&self) -> bool {
+        self.pty
+            .as_ref()
+            .is_some_and(|pty| pty.reader_paused_epoch.load(Ordering::Acquire) != 0)
+    }
+
     fn advance_resize_barrier(&mut self, now: Instant) {
-        let Some(pending) = self.barrier.as_ref() else {
-            return;
-        };
-        if !pending.barrier.is_waiting() {
-            return;
-        }
-        if now >= pending.deadline {
-            self.fail_resize_barrier(format!(
-                "timed out waiting for PTY resize barrier {}",
-                pending.barrier.epoch
-            ));
-        } else if now >= pending.retry {
-            if let Err(error) = self.interrupt_reader_for_barrier() {
-                self.fail_resize_barrier(error.to_string());
-            } else if let Some(pending) = self.barrier.as_mut() {
-                pending.retry = now + BARRIER_INTERRUPT_RETRY;
+        if let Some(pending) = self.barrier.as_ref() {
+            if pending.barrier.is_waiting() {
+                self.resume_retry = None;
+                if now >= pending.deadline {
+                    self.fail_resize_barrier(format!(
+                        "timed out waiting for PTY resize barrier {}",
+                        pending.barrier.epoch
+                    ));
+                    if self.has_pending_resume_wakeup() {
+                        self.resume_retry = Some(now + BARRIER_INTERRUPT_RETRY);
+                    }
+                } else if now >= pending.retry {
+                    if let Err(error) = self.interrupt_reader_for_barrier() {
+                        self.fail_resize_barrier(error.to_string());
+                        if self.has_pending_resume_wakeup() {
+                            self.resume_retry = Some(now + BARRIER_INTERRUPT_RETRY);
+                        }
+                    } else if let Some(pending) = self.barrier.as_mut() {
+                        pending.retry = now + BARRIER_INTERRUPT_RETRY;
+                    }
+                }
+                return;
             }
+            if !pending.barrier.is_inactive() {
+                // Ready: barrier is held until take_resize_barrier() commits and drops it.
+                self.resume_retry = None;
+                return;
+            }
+            // Inactive (Failed / Released): keep `self.barrier` intact so `resize_status()`
+            // and `finish_pending_resize()` still observe the error, while falling through
+            // to drive any pending resume wakeup.
+        }
+
+        if self.has_pending_resume_wakeup() {
+            if self.resume_retry.is_none_or(|retry| now >= retry) {
+                let _ = self.interrupt_reader_for_barrier();
+                if self.has_pending_resume_wakeup() {
+                    self.resume_retry = Some(now + BARRIER_INTERRUPT_RETRY);
+                } else {
+                    self.resume_retry = None;
+                }
+            }
+        } else {
+            self.resume_retry = None;
         }
     }
 
@@ -210,12 +271,18 @@ impl TerminalSession {
     }
 
     fn resize_deadline(&self) -> Option<Instant> {
-        self.barrier.as_ref().and_then(|pending| {
-            pending
-                .barrier
-                .is_waiting()
-                .then_some(pending.retry.min(pending.deadline))
-        })
+        if let Some(pending) = self.barrier.as_ref()
+            && pending.barrier.is_waiting()
+        {
+            return Some(pending.retry.min(pending.deadline));
+        }
+        if self.has_pending_resume_wakeup() {
+            return Some(
+                self.resume_retry
+                    .unwrap_or_else(|| Instant::now() + BARRIER_INTERRUPT_RETRY),
+            );
+        }
+        None
     }
 
     fn take_resize_barrier(&mut self) -> anyhow::Result<Option<ResizeBarrier>> {
@@ -231,8 +298,8 @@ impl TerminalSession {
             .pty
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("terminal has no active PTY"))?;
-        let reader = pty
-            .reader
+        let reader_guard = pty.reader.lock().unwrap_or_else(|e| e.into_inner());
+        let reader = reader_guard
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("terminal PTY reader is unavailable"))?;
         if let Some(interrupt) = &pty.test_interrupt {
@@ -452,7 +519,7 @@ impl TerminalIo {
                 .session
                 .pty
                 .as_ref()
-                .is_some_and(|pty| pty.reader.as_ref().is_some_and(JoinHandle::is_finished))
+                .is_some_and(TerminalPty::is_reader_finished)
     }
 
     pub(crate) fn clipboard_delivery(&self) -> crate::events::ClipboardDelivery {
@@ -581,6 +648,7 @@ impl TerminalIo {
     pub(crate) fn retire_session(&mut self, screen: &mut Screen) {
         self.observe_reader_disconnect(screen);
         self.session.barrier = None;
+        self.session.resume_retry = None;
         self.session.pty = None;
     }
 

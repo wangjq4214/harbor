@@ -40,6 +40,13 @@ pub use search::SearchQueryOutcome;
 const DEFAULT_ROWS: usize = 24;
 const DEFAULT_COLS: usize = 80;
 const MAX_PENDING_UPDATES: usize = 8;
+const RESIZE_RETRY_MAX_ATTEMPTS: u8 = 4;
+pub(super) const RESIZE_RETRY_BACKOFFS: [std::time::Duration; RESIZE_RETRY_MAX_ATTEMPTS as usize] = [
+    std::time::Duration::from_millis(100),
+    std::time::Duration::from_millis(250),
+    std::time::Duration::from_millis(500),
+    std::time::Duration::from_millis(1000),
+];
 #[cfg(test)]
 use persistence::WORKSPACE_SAVE_DEBOUNCE;
 #[cfg(test)]
@@ -228,6 +235,8 @@ struct ServerSession {
     pending_updates: BTreeMap<u64, TerminalUpdate>,
     synced_images: HashMap<u32, u64>,
     project_recognition: harbor_config::project::ProjectRecognition,
+    pending_resize_retry: Option<(TerminalSize, Instant)>,
+    resize_retry_attempts: u8,
 }
 
 impl ServerSession {
