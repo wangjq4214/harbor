@@ -40,7 +40,7 @@ Non-obvious Harbor terminal protocol policies and boundaries. Standard VT/CSI/ES
 
 ### Modern SGR Decoration Policy
 - **Definition:** Independent underline style (`4:0`-`4:5`, `21` double underline keeping bold) and color (`58`/`59`), overline (`53`/`55`), and foreground-only conceal (`8`/`28`) ([ADR 0051](./adr/0051-modern-sgr-decoration-and-blank-retention-policy.md), [ADR 0052](./adr/0052-conpty-live-primary-producer-geometry-and-styled-tail-clipping.md)).
-- **Constraints:** Painted on space cells as well as glyphs; OSC 8 fallback remains non-space single underline; conceal is presentation-only, never redaction or disposable capacity; verified `Su` is advertised via `XTGETTCAP` without changing `TERM`.
+- **Constraints:** Painted on space cells as well as glyphs; OSC 8 fallback applies single underline to all non-concealed cells carrying a HyperlinkId (including spaces); conceal is presentation-only, never redaction or disposable capacity; verified `Su` is advertised via `XTGETTCAP` without changing `TERM`.
 
 ### Kitty Keyboard Protocol
 - **Definition:** Transport-gated progressive keyboard enhancement (`CSI > / < / = / ? u`) targeting all 5 Kitty flags (`1 | 2 | 4 | 8 | 16`) behind [Application Keybindings](./CONTEXT.md#application-keybindings) and [Confirmation Input Gate](./CONTEXT.md#confirmation-input-gate) ([ADR 0117](./adr/0117-transport-gated-kitty-keyboard-protocol.md)).

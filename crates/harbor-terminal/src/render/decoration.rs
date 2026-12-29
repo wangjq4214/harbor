@@ -99,22 +99,11 @@ impl<'a> DecorationCell<'a> {
 }
 
 #[cfg(test)]
-fn effective_underline(
-    cell: &crate::snapshot::Cell,
-    snap: &TerminalSnapshot,
-    row: usize,
-    col: usize,
-) -> UnderlineStyle {
-    effective_underline_with_hover(cell, snap, row, col, false)
+fn effective_underline(cell: &crate::snapshot::Cell) -> UnderlineStyle {
+    effective_underline_with_hover(cell, false)
 }
 
-fn effective_underline_with_hover(
-    cell: &crate::snapshot::Cell,
-    snap: &TerminalSnapshot,
-    row: usize,
-    col: usize,
-    hovered: bool,
-) -> UnderlineStyle {
+fn effective_underline_with_hover(cell: &crate::snapshot::Cell, hovered: bool) -> UnderlineStyle {
     if cell.attrs.contains(CellAttrs::CONCEAL) {
         return UnderlineStyle::Off;
     }
@@ -122,13 +111,7 @@ fn effective_underline_with_hover(
     if explicit != UnderlineStyle::Off {
         return explicit;
     }
-    if hovered {
-        return UnderlineStyle::Single;
-    }
-    // A continuation has a space scalar but belongs to its non-space wide lead.
-    let non_space =
-        cell.ch != ' ' || (cell.wide_continuation && col > 0 && snap.cell(row, col - 1).ch != ' ');
-    if cell.hyperlink().is_some() && non_space {
+    if hovered || cell.hyperlink().is_some() {
         UnderlineStyle::Single
     } else {
         UnderlineStyle::Off
@@ -181,7 +164,7 @@ fn underline_cell_vertices_with_selection_and_hover(
 ) -> [ColoredVertex; UNDERLINE_VERTICES_PER_CELL] {
     let mut out = [ColoredVertex::default(); UNDERLINE_VERTICES_PER_CELL];
     let cell = snap.cell(row, col);
-    let style = effective_underline_with_hover(cell, snap, row, col, hovered);
+    let style = effective_underline_with_hover(cell, hovered);
     if style == UnderlineStyle::Off {
         return out;
     }
@@ -580,7 +563,7 @@ impl Decoration {
                     let hovered = hover_underline
                         .iter()
                         .any(|r| r.row == row && col >= r.start_col && col < r.end_col);
-                    if effective_underline_with_hover(snap.cell(row, col), snap, row, col, hovered)
+                    if effective_underline_with_hover(snap.cell(row, col), hovered)
                         != UnderlineStyle::Off
                     {
                         let selected =
@@ -748,10 +731,10 @@ mod tests {
             [0.0, 0.0],
             "linked character should have an underline"
         );
-        assert_eq!(
+        assert_ne!(
             vertices[UNDERLINE_VERTICES_PER_CELL].position,
             [0.0, 0.0],
-            "linked spaces should remain undecorated"
+            "linked spaces should be continuously underlined"
         );
         assert_ne!(
             vertices[2 * UNDERLINE_VERTICES_PER_CELL].position,
@@ -813,11 +796,11 @@ mod tests {
 
         // Plain cell: Off without hover, Single with hover.
         assert_eq!(
-            effective_underline_with_hover(snap.cell(0, 0), &snap, 0, 0, false),
+            effective_underline_with_hover(snap.cell(0, 0), false),
             UnderlineStyle::Off
         );
         assert_eq!(
-            effective_underline_with_hover(snap.cell(0, 0), &snap, 0, 0, true),
+            effective_underline_with_hover(snap.cell(0, 0), true),
             UnderlineStyle::Single
         );
         let hovered_verts = underline_cell_vertices_with_selection_and_hover(
@@ -834,13 +817,153 @@ mod tests {
 
         // Concealed cell remains suppressed even on hover.
         assert_eq!(
-            effective_underline_with_hover(snap.cell(0, 1), &snap, 0, 1, true),
+            effective_underline_with_hover(snap.cell(0, 1), true),
             UnderlineStyle::Off
         );
         // Explicit SGR underline style is preserved.
         assert_eq!(
-            effective_underline_with_hover(snap.cell(0, 2), &snap, 0, 2, true),
+            effective_underline_with_hover(snap.cell(0, 2), true),
             UnderlineStyle::Curly
         );
+    }
+
+    #[test]
+    fn osc8_multi_word_hyperlink_with_spaces_and_wide_chars_is_continuously_underlined() {
+        let mut terminal = Terminal::new_headless(1, 7);
+        terminal.put_str("\x1b]8;;https://example.test\x1b\\a 界 b\x1b]8;;\x1b\\x");
+        let snap = terminal.screen().terminal_snapshot();
+        let vertices = build_underline_vertices(
+            &test_metrics(),
+            &snap,
+            &test_viewport(),
+            &Palette::default(),
+        );
+
+        // Columns 0..6 ("a 界 b", including space at 1, wide lead at 2, continuation at 3, space at 4)
+        // are all inside the OSC 8 span and must emit underline vertices.
+        for col in 0..6 {
+            assert_ne!(
+                vertices[col * UNDERLINE_VERTICES_PER_CELL].position,
+                [0.0, 0.0],
+                "linked cell at col {col} should have an underline"
+            );
+        }
+        // Column 6 ('x') is outside the OSC 8 span.
+        assert_eq!(
+            vertices[6 * UNDERLINE_VERTICES_PER_CELL].position,
+            [0.0, 0.0],
+            "character after OSC 8 close should remain undecorated"
+        );
+    }
+
+    #[test]
+    fn osc8_soft_wrapped_hyperlink_with_spaces_underlines_both_rows_and_matches_incremental() {
+        let mut terminal = Terminal::new_headless(2, 5);
+        terminal.put_str("\x1b]8;;https://example.test\x1b\\ab cd ef\x1b]8;;\x1b\\");
+        let snap = terminal.screen().terminal_snapshot();
+        let metrics = test_metrics();
+        let viewport = test_viewport();
+        let palette = Palette::default();
+
+        let full = build_underline_vertices(&metrics, &snap, &viewport, &palette);
+        assert_eq!(full.len(), 2 * 5 * UNDERLINE_VERTICES_PER_CELL);
+
+        // Row 0: "ab cd" (cols 0..5), Row 1: " ef" (cols 0..3, with leading space at wrap boundary).
+        for (row, cols) in [(0, 0..5), (1, 0..3)] {
+            for col in cols {
+                let slot = (row * snap.cols + col) * UNDERLINE_VERTICES_PER_CELL;
+                assert_ne!(
+                    full[slot].position,
+                    [0.0, 0.0],
+                    "wrapped linked cell ({row}, {col}) should be underlined"
+                );
+                let incremental =
+                    underline_cell_vertices(&metrics, &snap, &viewport, &palette, row, col);
+                assert_eq!(
+                    bytemuck::cast_slice::<_, u8>(&full[slot..slot + UNDERLINE_VERTICES_PER_CELL]),
+                    bytemuck::cast_slice::<_, u8>(&incremental),
+                    "full and incremental underline geometry must agree at ({row}, {col})"
+                );
+            }
+        }
+
+        // Trailing untouched cells on row 1 carry no HyperlinkId and remain undecorated.
+        for col in 3..5 {
+            let slot = (snap.cols + col) * UNDERLINE_VERTICES_PER_CELL;
+            assert_eq!(
+                full[slot].position,
+                [0.0, 0.0],
+                "unlinked trailing cell (1, {col}) should remain undecorated"
+            );
+        }
+    }
+
+    #[test]
+    fn osc8_hyperlink_respects_explicit_sgr_underline_and_conceal_on_spaces() {
+        let mut terminal = Terminal::new_headless(1, 7);
+        // Cols: 0='a'(Single), 1=' '(Curly), 2='b'(Curly), 3=' '(Single after SGR 24),
+        // 4='c'(Off, concealed), 5=' '(Off, concealed), 6='d'(Single after SGR 28).
+        terminal.put_str(
+            "\x1b]8;;https://example.test\x1b\\a\x1b[4:3m b\x1b[24m \x1b[8mc \x1b[28md\x1b]8;;\x1b\\",
+        );
+        let snap = terminal.screen().terminal_snapshot();
+
+        assert_eq!(effective_underline(snap.cell(0, 0)), UnderlineStyle::Single);
+        assert_eq!(effective_underline(snap.cell(0, 1)), UnderlineStyle::Curly);
+        assert_eq!(effective_underline(snap.cell(0, 2)), UnderlineStyle::Curly);
+        assert_eq!(effective_underline(snap.cell(0, 3)), UnderlineStyle::Single);
+        assert_eq!(effective_underline(snap.cell(0, 4)), UnderlineStyle::Off);
+        assert_eq!(effective_underline(snap.cell(0, 5)), UnderlineStyle::Off);
+        assert_eq!(effective_underline(snap.cell(0, 6)), UnderlineStyle::Single);
+
+        let vertices = build_underline_vertices(
+            &test_metrics(),
+            &snap,
+            &test_viewport(),
+            &Palette::default(),
+        );
+        for col in [0, 1, 2, 3, 6] {
+            assert_ne!(
+                vertices[col * UNDERLINE_VERTICES_PER_CELL].position,
+                [0.0, 0.0],
+                "non-concealed linked col {col} should emit underline vertices"
+            );
+        }
+        for col in [4, 5] {
+            assert_eq!(
+                vertices[col * UNDERLINE_VERTICES_PER_CELL].position,
+                [0.0, 0.0],
+                "concealed linked col {col} should remain undecorated"
+            );
+        }
+    }
+
+    #[test]
+    fn adjacent_distinct_osc8_hyperlinks_and_unlinked_spaces() {
+        let mut terminal = Terminal::new_headless(1, 8);
+        terminal.put_str(
+            "\x1b]8;id=1;https://one.test\x1b\\a b\x1b]8;id=2;https://two.test\x1b\\c d\x1b]8;;\x1b\\ ",
+        );
+        let snap = terminal.screen().terminal_snapshot();
+
+        let first_id = snap.cell(0, 0).hyperlink();
+        let second_id = snap.cell(0, 3).hyperlink();
+        assert!(first_id.is_some());
+        assert!(second_id.is_some());
+        assert_ne!(first_id, second_id);
+        assert_eq!(snap.cell(0, 1).hyperlink(), first_id);
+        assert_eq!(snap.cell(0, 4).hyperlink(), second_id);
+        assert_eq!(snap.cell(0, 6).hyperlink(), None);
+        assert_eq!(snap.cell(0, 7).hyperlink(), None);
+
+        for col in 0..6 {
+            assert_eq!(
+                effective_underline(snap.cell(0, col)),
+                UnderlineStyle::Single,
+                "cell {col} in adjacent distinct links should be underlined"
+            );
+        }
+        assert_eq!(effective_underline(snap.cell(0, 6)), UnderlineStyle::Off);
+        assert_eq!(effective_underline(snap.cell(0, 7)), UnderlineStyle::Off);
     }
 }
