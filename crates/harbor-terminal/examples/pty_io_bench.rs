@@ -325,23 +325,50 @@ fn bench_mouse_move_coalescing() -> anyhow::Result<()> {
 #[cfg(windows)]
 mod win_pipe_bench {
     use super::*;
+    use std::ffi::c_void;
     use std::mem::ManuallyDrop;
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
-    use windows::Win32::System::Pipes::CreatePipe;
+    use std::ptr;
 
-    struct OwnedPipeHandle(HANDLE);
+    type RawHandle = *mut c_void;
+    const INVALID_HANDLE_VALUE: RawHandle = -1isize as RawHandle;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreatePipe(
+            h_read_pipe: *mut RawHandle,
+            h_write_pipe: *mut RawHandle,
+            lp_pipe_attributes: *const c_void,
+            n_size: u32,
+        ) -> i32;
+        fn ReadFile(
+            h_file: RawHandle,
+            lp_buffer: *mut c_void,
+            n_number_of_bytes_to_read: u32,
+            lp_number_of_bytes_read: *mut u32,
+            lp_overlapped: *mut c_void,
+        ) -> i32;
+        fn WriteFile(
+            h_file: RawHandle,
+            lp_buffer: *const c_void,
+            n_number_of_bytes_to_write: u32,
+            lp_number_of_bytes_written: *mut u32,
+            lp_overlapped: *mut c_void,
+        ) -> i32;
+        fn CloseHandle(h_object: RawHandle) -> i32;
+    }
+
+    struct OwnedPipeHandle(RawHandle);
 
     // SAFETY: Win32 anonymous pipe HANDLEs can be closed or transferred across threads
     // when uniquely owned.
     unsafe impl Send for OwnedPipeHandle {}
 
     impl OwnedPipeHandle {
-        fn raw(&self) -> HANDLE {
+        fn raw(&self) -> RawHandle {
             self.0
         }
 
-        fn into_raw(self) -> HANDLE {
+        fn into_raw(self) -> RawHandle {
             let h = self.0;
             let _ = ManuallyDrop::new(self);
             h
@@ -350,7 +377,7 @@ mod win_pipe_bench {
 
     impl Drop for OwnedPipeHandle {
         fn drop(&mut self) {
-            if !self.0.is_invalid() {
+            if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
                 unsafe {
                     let _ = CloseHandle(self.0);
                 }
@@ -359,17 +386,31 @@ mod win_pipe_bench {
     }
 
     fn create_pipe(size: u32) -> anyhow::Result<(OwnedPipeHandle, OwnedPipeHandle)> {
-        let mut read = HANDLE::default();
-        let mut write = HANDLE::default();
-        unsafe { CreatePipe(&mut read, &mut write, None, size) }?;
+        let mut read: RawHandle = ptr::null_mut();
+        let mut write: RawHandle = ptr::null_mut();
+        let ok = unsafe { CreatePipe(&mut read, &mut write, ptr::null(), size) };
+        if ok == 0 {
+            return Err(io::Error::last_os_error().into());
+        }
         Ok((OwnedPipeHandle(read), OwnedPipeHandle(write)))
     }
 
-    fn write_all_pipe(handle: HANDLE, mut data: &[u8]) -> io::Result<()> {
+    fn write_all_pipe(handle: RawHandle, mut data: &[u8]) -> io::Result<()> {
         while !data.is_empty() {
+            let chunk_len = data.len().min(u32::MAX as usize) as u32;
             let mut written: u32 = 0;
-            unsafe { WriteFile(handle, Some(data), Some(&mut written as *mut u32), None) }
-                .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+            let ok = unsafe {
+                WriteFile(
+                    handle,
+                    data.as_ptr().cast::<c_void>(),
+                    chunk_len,
+                    &mut written,
+                    ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
             if written == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::WriteZero,
@@ -385,10 +426,10 @@ mod win_pipe_bench {
         let (read, write) = create_pipe(pipe_size)?;
         let written_bytes = Arc::new(AtomicUsize::new(0));
         let progress = Arc::clone(&written_bytes);
-        let write_raw = write.into_raw().0 as usize;
+        let write_raw = write.into_raw() as usize;
 
         let writer = std::thread::spawn(move || {
-            let write_handle = OwnedPipeHandle(HANDLE(write_raw as *mut _));
+            let write_handle = OwnedPipeHandle(write_raw as RawHandle);
             let chunk = [b'x'; 1024];
             for _ in 0..256 {
                 if write_all_pipe(write_handle.raw(), &chunk).is_err() {
@@ -421,9 +462,9 @@ mod win_pipe_bench {
         reader_delay: Duration,
     ) -> anyhow::Result<Duration> {
         let (read, write) = create_pipe(pipe_size)?;
-        let read_raw = read.into_raw().0 as usize;
+        let read_raw = read.into_raw() as usize;
         let reader = std::thread::spawn(move || {
-            let read_handle = OwnedPipeHandle(HANDLE(read_raw as *mut _));
+            let read_handle = OwnedPipeHandle(read_raw as RawHandle);
             std::thread::sleep(reader_delay);
             let mut buf = [0_u8; 8192];
             let mut total = 0_usize;
@@ -432,12 +473,13 @@ mod win_pipe_bench {
                 let ok = unsafe {
                     ReadFile(
                         read_handle.raw(),
-                        Some(&mut buf),
-                        Some(&mut n as *mut u32),
-                        None,
+                        buf.as_mut_ptr().cast::<c_void>(),
+                        buf.len() as u32,
+                        &mut n,
+                        ptr::null_mut(),
                     )
                 };
-                if ok.is_err() || n == 0 {
+                if ok == 0 || n == 0 {
                     break;
                 }
                 total += n as usize;
