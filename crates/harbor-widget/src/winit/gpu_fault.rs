@@ -117,6 +117,7 @@ impl GpuMonitor {
         let worker = std::thread::Builder::new()
             .name("harbor-gpu-notifications".into())
             .spawn(move || {
+                let mut idle_polls = 0u32;
                 while !worker_stop.load(Ordering::Acquire) {
                     // DX12's wgpu-hal fence query returns UINT64_MAX on removal without
                     // classifying it as loss. Read the native removal status as well.
@@ -124,18 +125,36 @@ impl GpuMonitor {
                         && let Some(state) = worker_state.upgrade()
                     {
                         state.record(fault);
+                        idle_polls = 0;
                     }
                     // Maintain fence progress and fire deferred wgpu callbacks without
                     // waiting for completion, acquiring a surface or submitting work.
-                    if let Err(error) = device.poll(wgpu::PollType::Poll)
-                        && let Some(state) = worker_state.upgrade()
-                    {
-                        state.record(GpuFault {
-                            kind: GpuFaultKind::Internal,
-                            message: format!("GPU notification poll failed: {error}"),
-                        });
+                    match device.poll(wgpu::PollType::Poll) {
+                        Ok(status) => {
+                            if status.is_queue_empty() {
+                                idle_polls = idle_polls.saturating_add(1);
+                            } else {
+                                idle_polls = 0;
+                            }
+                        }
+                        Err(error) => {
+                            if let Some(state) = worker_state.upgrade() {
+                                state.record(GpuFault {
+                                    kind: GpuFaultKind::Internal,
+                                    message: format!("GPU notification poll failed: {error}"),
+                                });
+                            }
+                            idle_polls = 0;
+                        }
                     }
-                    std::thread::park_timeout(Duration::from_millis(50));
+                    // Keep 50ms responsiveness while work is active, then back off to
+                    // 250ms when idle to cut background timer wakeups by 5x.
+                    let delay = if idle_polls < 10 {
+                        Duration::from_millis(50)
+                    } else {
+                        Duration::from_millis(250)
+                    };
+                    std::thread::park_timeout(delay);
                 }
             })?;
         Ok(Self {

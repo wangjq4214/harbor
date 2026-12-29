@@ -342,7 +342,10 @@ fn mixed_suffix_overlays_match_filtered_marks_and_skip_hidden_cells() {
             pass.set_vertex_buffer(0, layer.instance_buffer.slice(..));
             pass.draw(0..4, 0..(snap.rows * snap.cols) as u32);
         }
-        layer.sequences.draw(pass);
+        layer
+            .sequences
+            .draw(pass, layer.viewport_uniform.bind_group());
+        pass.set_bind_group(1, layer.viewport_uniform.bind_group(), &[]);
         layer.draw_text_pipeline_with_buffer(pass, &reference_buffer, expected.len() as u32);
     });
     assert_eq!(mixed_pixels, reference);
@@ -663,6 +666,9 @@ fn t0002_native_changed_metrics_replacement_and_failed_preparation_are_coherent(
     let source = update.snapshot.cells.clone();
     let before_text = read_draw(&device, &queue, |pass| pipeline.text_for_test().draw(pass));
     let before_decoration = read_draw(&device, &queue, |pass| {
+        let vp_layout = crate::render::gpu::create_viewport_bind_group_layout(&device);
+        let unclipped = crate::render::gpu::ViewportUniformBuffer::unclipped(&device, &vp_layout);
+        pass.set_bind_group(0, unclipped.bind_group(), &[]);
         pipeline.decoration_for_test().draw(pass)
     });
     let before_all = read_draw(&device, &queue, |pass| pipeline.draw(pass));
@@ -773,9 +779,13 @@ fn t0002_native_changed_metrics_replacement_and_failed_preparation_are_coherent(
         before_text
     );
     assert_ne!(
-        read_draw(&device, &queue, |pass| pipeline
-            .decoration_for_test()
-            .draw(pass)),
+        read_draw(&device, &queue, |pass| {
+            let vp_layout = crate::render::gpu::create_viewport_bind_group_layout(&device);
+            let unclipped =
+                crate::render::gpu::ViewportUniformBuffer::unclipped(&device, &vp_layout);
+            pass.set_bind_group(0, unclipped.bind_group(), &[]);
+            pipeline.decoration_for_test().draw(pass);
+        }),
         before_decoration
     );
     assert_ne!(
@@ -791,7 +801,13 @@ fn t0002_native_changed_metrics_replacement_and_failed_preparation_are_coherent(
     for layer in 0..3 {
         let draw = |p: &TerminalRenderPipeline, pass: &mut wgpu::RenderPass| match layer {
             0 => p.text_for_test().draw(pass),
-            1 => p.decoration_for_test().draw(pass),
+            1 => {
+                let vp_layout = crate::render::gpu::create_viewport_bind_group_layout(&device);
+                let unclipped =
+                    crate::render::gpu::ViewportUniformBuffer::unclipped(&device, &vp_layout);
+                pass.set_bind_group(0, unclipped.bind_group(), &[]);
+                p.decoration_for_test().draw(pass);
+            }
             _ => p.draw(pass),
         };
         assert_eq!(

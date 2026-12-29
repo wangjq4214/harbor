@@ -40,12 +40,107 @@ fn gradient_offset(paint: GradientPaint, index: u32) -> f32 {
     return paint.offsets[index / 4u][index % 4u];
 }
 
-fn paint_color(local: vec2<f32>, size: vec2<f32>, solid: vec4<f32>, index: u32) -> vec4<f32> {
+struct PaintSample {
+    color: vec4<f32>,
+    interpolated: bool,
+}
+
+fn linear_to_srgb(v: vec3<f32>) -> vec3<f32> {
+    let c = clamp(v, vec3<f32>(0.0), vec3<f32>(1.0));
+    return select(
+        c * 12.92,
+        1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055,
+        c > vec3<f32>(0.0031308),
+    );
+}
+
+fn srgb_to_linear(v: vec3<f32>) -> vec3<f32> {
+    let c = clamp(v, vec3<f32>(0.0), vec3<f32>(1.0));
+    return select(
+        c / 12.92,
+        pow((c + 0.055) / 1.055, vec3<f32>(2.4)),
+        c > vec3<f32>(0.04045),
+    );
+}
+
+fn ign_dither(pos: vec2<f32>) -> f32 {
+    return (fract(52.9829189 * fract(dot(floor(pos), vec2<f32>(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+}
+
+fn erf_approx(x: f32) -> f32 {
+    let s = sign(x);
+    let a = abs(x);
+    let t = 1.0 + a * (0.278393 + a * (0.230389 + a * (0.000972 + 0.078108 * a)));
+    let t2 = t * t;
+    return s - s / (t2 * t2);
+}
+
+fn rounded_box_shadow_x(
+    x: f32,
+    y: f32,
+    sigma: f32,
+    radii: vec4<f32>,
+    half_size: vec2<f32>,
+) -> f32 {
+    let max_r = min(half_size.x, half_size.y);
+    let left_r = min(select(radii.x, radii.w, y >= 0.0), max_r);
+    let right_r = min(select(radii.y, radii.z, y >= 0.0), max_r);
+    let delta_l = min(half_size.y - left_r - abs(y), 0.0);
+    let delta_r = min(half_size.y - right_r - abs(y), 0.0);
+    let x_min = -half_size.x + left_r - sqrt(max(0.0, left_r * left_r - delta_l * delta_l));
+    let x_max = half_size.x - right_r + sqrt(max(0.0, right_r * right_r - delta_r * delta_r));
+    let inv_s = 1.0 / (1.41421356 * sigma);
+    return 0.5 * (erf_approx((x - x_min) * inv_s) - erf_approx((x - x_max) * inv_s));
+}
+
+fn rounded_box_shadow(
+    lower: vec2<f32>,
+    upper: vec2<f32>,
+    point: vec2<f32>,
+    sigma: f32,
+    radii: vec4<f32>,
+) -> f32 {
+    let center = (lower + upper) * 0.5;
+    let half_size = (upper - lower) * 0.5;
+    let max_r = min(max(max(radii.x, radii.y), max(radii.z, radii.w)), min(half_size.x, half_size.y));
+    let p = point - center;
+    let low = max(-half_size.y, p.y - 3.0 * sigma);
+    let high = min(half_size.y, p.y + 3.0 * sigma);
+    if high <= low {
+        return 0.0;
+    }
+    if max_r <= 0.0 || (low >= -half_size.y + max_r && high <= half_size.y - max_r) {
+        let inv_s = 1.0 / (1.41421356 * sigma);
+        let x_cov = 0.5 * (erf_approx((point.x - lower.x) * inv_s) - erf_approx((point.x - upper.x) * inv_s));
+        let y_cov = 0.5 * (erf_approx((point.y - lower.y) * inv_s) - erf_approx((point.y - upper.y) * inv_s));
+        return clamp(x_cov * y_cov, 0.0, 1.0);
+    }
+    let mid = 0.5 * (low + high);
+    let span = 0.5 * (high - low);
+    let gl_x = array<f32, 6>(
+        -0.93246951, -0.66120939, -0.23861919, 0.23861919, 0.66120939, 0.93246951,
+    );
+    let gl_w = array<f32, 6>(
+        0.17132449, 0.36076157, 0.46791393, 0.46791393, 0.36076157, 0.17132449,
+    );
+    let gauss_norm = 0.39894228 / sigma;
+    var acc = 0.0;
+    for (var i = 0u; i < 6u; i += 1u) {
+        let y = mid + span * gl_x[i];
+        let dy = p.y - y;
+        let g = exp(-0.5 * (dy * dy) / (sigma * sigma)) * gauss_norm;
+        acc += gl_w[i] * g * rounded_box_shadow_x(p.x, y, sigma, radii, half_size);
+    }
+    return clamp(acc * span, 0.0, 1.0);
+}
+
+fn paint_color(local: vec2<f32>, size: vec2<f32>, solid: vec4<f32>, index: u32) -> PaintSample {
     let paint = paints[index];
-    if paint.stop_info.x == 0u { return solid; }
+    if paint.stop_info.x == 0u { return PaintSample(solid, false); }
     let direction = paint.endpoints.zw - paint.endpoints.xy;
     let t = dot(local / size - paint.endpoints.xy, direction) / dot(direction, direction);
     var color = paint.colors[paint.stop_info.x - 1u];
+    var interpolated = false;
     if t <= gradient_offset(paint, 0u) {
         color = paint.colors[0u];
     } else {
@@ -53,15 +148,19 @@ fn paint_color(local: vec2<f32>, size: vec2<f32>, solid: vec4<f32>, index: u32) 
             let offset = gradient_offset(paint, i);
             if t <= offset {
                 let before = gradient_offset(paint, i - 1u);
-                color = mix(paint.colors[i - 1u], paint.colors[i], clamp((t - before) / (offset - before), 0.0, 1.0));
+                let c_lo = paint.colors[i - 1u];
+                let c_hi = paint.colors[i];
+                let f = clamp((t - before) / (offset - before), 0.0, 1.0);
+                color = mix(c_lo, c_hi, f);
+                interpolated = dot(abs(c_hi - c_lo), vec4<f32>(1.0)) > 1e-4;
                 break;
             }
         }
     }
     // The existing pipeline uses straight-alpha blending. Unpremultiply only
     // after interpolation; transparent stop RGB must not bleed into the ramp.
-    if color.a <= 0.0 { return vec4<f32>(0.0); }
-    return vec4<f32>(color.rgb / color.a, color.a);
+    if color.a <= 0.0 { return PaintSample(vec4<f32>(0.0), false); }
+    return PaintSample(vec4<f32>(color.rgb / color.a, color.a), interpolated);
 }
 
 struct VertexInput {
@@ -71,20 +170,8 @@ struct VertexInput {
 
 struct VertexOutput {
     @builtin(position) pos: vec4<f32>,
-    @location(0) color: vec4<f32>,
-    @location(1) local: vec2<f32>,
-    @location(2) size: vec2<f32>,
-    @location(3) radii: vec4<f32>,
-    @location(4) border_width: f32,
-    @location(5) shape_origin: vec2<f32>,
-    @location(6) shape_size: vec2<f32>,
-    @location(7) blur_radius: f32,
-    @interpolate(flat) @location(8) mode: u32,
-    @interpolate(flat) @location(9) logical_origin: vec2<f32>,
-    @interpolate(flat) @location(10) clip_index: u32,
-    @interpolate(flat) @location(11) paint_slot: u32,
-    @location(12) occluder_rect: vec4<f32>,
-    @location(13) occluder_radii: vec4<f32>,
+    @location(0) local: vec2<f32>,
+    @interpolate(flat) @location(1) slot: u32,
 }
 
 @vertex
@@ -95,20 +182,8 @@ fn vs_main(vert: VertexInput) -> VertexOutput {
     let y = inst.rect.y + unit.y * inst.rect.w;
     return VertexOutput(
         vec4<f32>(x, y, 0.0, 1.0),
-        inst.color,
         unit * inst.logical_geom.zw,
-        inst.logical_geom.zw,
-        inst.radii,
-        inst.params.x,
-        inst.shape_rect.xy,
-        inst.shape_rect.zw,
-        inst.params.y,
-        inst.mode,
-        inst.logical_geom.xy,
-        inst.clip_index,
-        inst.paint_slot,
-        inst.occluder_rect,
-        inst.occluder_radii,
+        vert.slot,
     );
 }
 
@@ -325,57 +400,66 @@ fn lucide_distance(p: vec2<f32>, mode: u32) -> f32 {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    if in.size.x <= 0.0 || in.size.y <= 0.0 {
+    let inst = instances[in.slot];
+    let size = inst.logical_geom.zw;
+    if size.x <= 0.0 || size.y <= 0.0 {
         discard;
     }
+    let logical_origin = inst.logical_geom.xy;
     var clip_alpha = 1.0;
-    if in.clip_index != 0u {
-        let clip = clips[in.clip_index];
+    if inst.clip_index != 0u {
+        let clip = clips[inst.clip_index];
         if clip.clip_meta.x > 0u {
-            let local_rect0 = vec4<f32>(clip.rect0.xy - in.logical_origin, clip.rect0.zw);
+            let local_rect0 = vec4<f32>(clip.rect0.xy - logical_origin, clip.rect0.zw);
             clip_alpha *= rounded_clip_coverage(in.local, local_rect0, clip.radii0, clip.clip_meta.y);
         }
         if clip.clip_meta.x > 1u {
-            let local_rect1 = vec4<f32>(clip.rect1.xy - in.logical_origin, clip.rect1.zw);
+            let local_rect1 = vec4<f32>(clip.rect1.xy - logical_origin, clip.rect1.zw);
             clip_alpha *= rounded_clip_coverage(in.local, local_rect1, clip.radii1, clip.clip_meta.z);
         }
     }
-    if in.mode == 2u {
+    if inst.mode == 2u {
         return vec4<f32>(clip_alpha);
     }
     if clip_alpha <= 0.0 {
         discard;
     }
-    if in.mode >= 3u && in.mode < 65536u {
+    if inst.mode >= 3u && inst.mode < 65536u {
         // Fit a square viewBox, preserving aspect ratio for direct primitives too.
-        let side = min(in.size.x, in.size.y);
-        let p = (in.local - (in.size - vec2<f32>(side)) * 0.5) * (24.0 / side);
-        let distance = lucide_distance(p, in.mode);
+        let side = min(size.x, size.y);
+        let p = (in.local - (size - vec2<f32>(side)) * 0.5) * (24.0 / side);
+        let distance = lucide_distance(p, inst.mode);
         // One physical pixel of coverage, not smoothstep's two-pixel halo.
         // Coordinate derivatives stay stable where min/abs distance gradients
         // cancel across thin strokes, joins, or the quad's triangle boundary.
         let pixel_width = max(max(fwidth(p.x), fwidth(p.y)), 0.001);
         let coverage = clamp(0.5 - distance / pixel_width, 0.0, 1.0);
-        return vec4<f32>(in.color.rgb, in.color.a * coverage * clip_alpha);
+        return vec4<f32>(inst.color.rgb, inst.color.a * coverage * clip_alpha);
     }
-    if in.mode == 1u {
-        let distance = rounded_box_distance(
-            in.local - in.shape_origin,
-            in.shape_size,
-            in.radii,
-        );
+    if inst.mode == 1u {
         var coverage = 1.0;
-        if in.blur_radius <= 0.0 {
+        let blur_radius = inst.params.y;
+        if blur_radius <= 0.0 {
+            let distance = rounded_box_distance(
+                in.local - inst.shape_rect.xy,
+                inst.shape_rect.zw,
+                inst.radii,
+            );
             let aa = stable_distance_aa(distance, in.local);
             coverage = 1.0 - smoothstep(-aa, aa, distance);
         } else {
-            let blur_extent = max(in.blur_radius * 3.0, 0.001);
-            coverage = 1.0 - smoothstep(0.0, blur_extent, distance);
+            let sigma = max(blur_radius * 0.5, 0.5);
+            let lower = inst.shape_rect.xy;
+            let upper = inst.shape_rect.xy + inst.shape_rect.zw;
+            coverage = rounded_box_shadow(lower, upper, in.local, sigma, inst.radii);
+            if coverage > (1.0 / 255.0) && coverage < (254.0 / 255.0) {
+                coverage = clamp(coverage + ign_dither(in.pos.xy), 0.0, 1.0);
+            }
         }
         let occluder_distance = rounded_box_distance(
-            in.local - in.occluder_rect.xy,
-            in.occluder_rect.zw,
-            in.occluder_radii,
+            in.local - inst.occluder_rect.xy,
+            inst.occluder_rect.zw,
+            inst.occluder_radii,
         );
         let occluder_aa = stable_distance_aa(occluder_distance, in.local);
         let exterior = smoothstep(-occluder_aa, occluder_aa, occluder_distance);
@@ -383,35 +467,60 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         if coverage <= 0.0 {
             discard;
         }
-        return vec4<f32>(in.color.rgb, in.color.a * coverage * clip_alpha);
+        return vec4<f32>(inst.color.rgb, inst.color.a * coverage * clip_alpha);
     }
 
-    var color = in.color;
-    if in.mode == 65536u {
-        color = paint_color(in.local, in.size, in.color, in.paint_slot);
+    var color = inst.color;
+    if inst.mode == 65536u {
+        let sample = paint_color(in.local, size, inst.color, inst.paint_slot);
+        color = sample.color;
+        if sample.interpolated {
+            let d = ign_dither(in.pos.xy);
+            let lo = 1.0 / 255.0;
+            let hi = 254.0 / 255.0;
+            var rgb = color.rgb;
+            if TARGET_IS_SRGB {
+                var s = linear_to_srgb(rgb);
+                s = vec3<f32>(
+                    select(s.r, clamp(s.r + d, 0.0, 1.0), s.r > lo && s.r < hi),
+                    select(s.g, clamp(s.g + d, 0.0, 1.0), s.g > lo && s.g < hi),
+                    select(s.b, clamp(s.b + d, 0.0, 1.0), s.b > lo && s.b < hi),
+                );
+                rgb = srgb_to_linear(s);
+            } else {
+                rgb = vec3<f32>(
+                    select(rgb.r, clamp(rgb.r + d, 0.0, 1.0), rgb.r > lo && rgb.r < hi),
+                    select(rgb.g, clamp(rgb.g + d, 0.0, 1.0), rgb.g > lo && rgb.g < hi),
+                    select(rgb.b, clamp(rgb.b + d, 0.0, 1.0), rgb.b > lo && rgb.b < hi),
+                );
+            }
+            let a = select(color.a, clamp(color.a + d, 0.0, 1.0), color.a > lo && color.a < hi);
+            color = vec4<f32>(rgb, a);
+        }
     }
-    let outer_distance = rounded_box_distance(in.local, in.size, in.radii);
+    let outer_distance = rounded_box_distance(in.local, size, inst.radii);
     // Derivatives express the signed-distance transition in framebuffer
     // pixels, so the antialiasing width follows both DPI and perspective.
     let outer_aa = stable_distance_aa(outer_distance, in.local);
     let outer_alpha = 1.0 - smoothstep(-outer_aa, outer_aa, outer_distance);
-    if in.border_width <= 0.0 {
+    let border_width = inst.params.x;
+    if border_width <= 0.0 {
         return vec4<f32>(color.rgb, color.a * outer_alpha * clip_alpha);
     }
 
-    let inset_size = max(in.size - vec2<f32>(2.0 * in.border_width), vec2<f32>(0.0));
+    let inset_size = max(size - vec2<f32>(2.0 * border_width), vec2<f32>(0.0));
     if inset_size.x <= 0.0 || inset_size.y <= 0.0 {
         return vec4<f32>(color.rgb, color.a * outer_alpha * clip_alpha);
     }
-    let inner_radii = max(in.radii - vec4<f32>(in.border_width), vec4<f32>(0.0));
-        let inner_distance = rounded_box_distance(
-        in.local - vec2<f32>(in.border_width),
+    let inner_radii = max(inst.radii - vec4<f32>(border_width), vec4<f32>(0.0));
+    let inner_distance = rounded_box_distance(
+        in.local - vec2<f32>(border_width),
         inset_size,
         inner_radii,
     );
     let inner_aa = stable_distance_aa(inner_distance, in.local);
     let inner_alpha = 1.0 - smoothstep(-inner_aa, inner_aa, inner_distance);
-    return vec4<f32>(color.rgb, color.a * outer_alpha * (1.0 - inner_alpha) * clip_alpha);
+    return vec4<f32>(color.rgb, color.a * clamp(outer_alpha - inner_alpha, 0.0, 1.0) * clip_alpha);
 }
 "#;
 
@@ -574,9 +683,13 @@ pub struct QuadRenderer {
     paint_order_buffer: wgpu::Buffer,
     paint_order_capacity: u32,
     paint_order_staging: Vec<u32>,
+    paint_order_prev: Vec<u32>,
+    paint_order_staging_ids: Vec<u64>,
+    paint_order_prev_ids: Vec<u64>,
     paint_order_index: hashbrown::HashMap<u64, u32>,
     device: wgpu::Device,
     instance_buffer: wgpu::Buffer,
+    cpu_instances: Vec<QuadInstance>,
     clip_mask: Option<ClipMaskResources>,
     instance_count: u32,
     instance_capacity: u32,
@@ -750,9 +863,14 @@ impl QuadRenderer {
         }
     }
 
-    fn create_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
+    fn create_shader(device: &wgpu::Device, is_srgb: bool) -> wgpu::ShaderModule {
+        let srgb_const = if is_srgb {
+            "const TARGET_IS_SRGB: bool = true;"
+        } else {
+            "const TARGET_IS_SRGB: bool = false;"
+        };
         let shader_source = format!(
-            "{}\n{GPU_CLIP_WGSL}\n{QUAD_SHADER}",
+            "{srgb_const}\n{}\n{GPU_CLIP_WGSL}\n{QUAD_SHADER}",
             super::ROUNDED_CLIP_WGSL
         );
         device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -785,7 +903,7 @@ impl QuadRenderer {
         let identity_order_buffer = Self::create_identity_order_buffer(device, instance_capacity);
         let paint_order_buffer =
             Self::create_order_buffer(device, "widget-quad-paint-order", instance_capacity);
-        let shader = Self::create_shader(device);
+        let shader = Self::create_shader(device, format.is_srgb());
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("widget-quad-bind-layout"),
             entries: &[
@@ -803,7 +921,7 @@ impl QuadRenderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::VERTEX,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
@@ -863,9 +981,13 @@ impl QuadRenderer {
             paint_order_buffer,
             paint_order_capacity: instance_capacity,
             paint_order_staging: Vec::new(),
+            paint_order_prev: Vec::new(),
+            paint_order_staging_ids: Vec::new(),
+            paint_order_prev_ids: Vec::new(),
             paint_order_index: hashbrown::HashMap::new(),
             device: device.clone(),
             instance_buffer,
+            cpu_instances: Vec::new(),
             clip_mask: None,
             instance_count: 0,
             instance_capacity,
@@ -976,7 +1098,13 @@ impl QuadRenderer {
 
     /// Re-uploads retained instances when viewport conversion changes without
     /// changing renderer-neutral scene primitives.
-    pub fn refresh_viewport(&self, queue: &wgpu::Queue, items: &[SceneItem], viewport: &Viewport) {
+    pub fn refresh_viewport(
+        &mut self,
+        queue: &wgpu::Queue,
+        items: &[SceneItem],
+        viewport: &Viewport,
+    ) {
+        let mut max_written = 0usize;
         for item in items {
             if let Some(slot) = self.id_to_slot.get(&item.id).copied()
                 && let Some((mut instance, _)) = self.item_to_instance(item, viewport)
@@ -985,8 +1113,20 @@ impl QuadRenderer {
                     self.slot_meta.get(slot as usize).copied().unwrap_or((0, 0));
                 instance.clip_index = clip_index;
                 instance.paint_slot = paint_slot;
-                self.write_instance(queue, slot, instance);
+                let idx = slot as usize;
+                if idx >= self.cpu_instances.len() {
+                    self.cpu_instances.resize(idx + 1, QuadInstance::zeroed());
+                }
+                self.cpu_instances[idx] = instance;
+                max_written = max_written.max(idx + 1);
             }
+        }
+        if max_written > 0 {
+            queue.write_buffer(
+                &self.instance_buffer,
+                0,
+                bytemuck::cast_slice(&self.cpu_instances[..max_written]),
+            );
         }
     }
 
@@ -995,27 +1135,47 @@ impl QuadRenderer {
     /// `free_slots` fragmentation.
     pub(crate) fn sync_paint_order(&mut self, queue: &wgpu::Queue, items: &[SceneItem]) {
         self.paint_order_staging.clear();
-        self.paint_order_index.clear();
+        self.paint_order_staging_ids.clear();
         for item in items {
             if let Some(&slot) = self.id_to_slot.get(&item.id) {
-                let order_idx = self.paint_order_staging.len() as u32;
                 self.paint_order_staging.push(slot);
-                self.paint_order_index.insert(item.id, order_idx);
+                self.paint_order_staging_ids.push(item.id);
             }
         }
         let needed = self.paint_order_staging.len() as u32;
+        let mut grew = false;
         if needed > self.paint_order_capacity {
             let new_cap = self.paint_order_capacity.saturating_mul(2).max(needed);
             self.paint_order_buffer =
                 Self::create_order_buffer(&self.device, "widget-quad-paint-order", new_cap);
             self.paint_order_capacity = new_cap;
+            grew = true;
         }
-        if !self.paint_order_staging.is_empty() {
-            queue.write_buffer(
-                &self.paint_order_buffer,
-                0,
-                bytemuck::cast_slice(&self.paint_order_staging),
-            );
+        let slots_changed = grew || self.paint_order_staging != self.paint_order_prev;
+        let ids_changed = self.paint_order_staging_ids != self.paint_order_prev_ids;
+        if !slots_changed && !ids_changed {
+            return;
+        }
+        if ids_changed || slots_changed {
+            self.paint_order_index.clear();
+            for (order_idx, &id) in self.paint_order_staging_ids.iter().enumerate() {
+                self.paint_order_index.insert(id, order_idx as u32);
+            }
+            self.paint_order_prev_ids.clear();
+            self.paint_order_prev_ids
+                .extend_from_slice(&self.paint_order_staging_ids);
+        }
+        if slots_changed {
+            self.paint_order_prev.clear();
+            self.paint_order_prev
+                .extend_from_slice(&self.paint_order_staging);
+            if !self.paint_order_staging.is_empty() {
+                queue.write_buffer(
+                    &self.paint_order_buffer,
+                    0,
+                    bytemuck::cast_slice(&self.paint_order_staging),
+                );
+            }
         }
     }
 
@@ -1192,7 +1352,7 @@ impl QuadRenderer {
         let layout = &self.bind_group_layout;
         let paint_buffer = &self.paint_buffer;
         let clip_mask = self.clip_mask.get_or_insert_with(|| {
-            let shader = Self::create_shader(device);
+            let shader = Self::create_shader(device, false);
             let pipeline_layout = Self::create_pipeline_layout(device, layout);
             let pipeline = Self::create_quad_pipeline(
                 device,
@@ -1395,7 +1555,12 @@ impl QuadRenderer {
         );
     }
 
-    fn write_instance(&self, queue: &wgpu::Queue, slot: u32, instance: QuadInstance) {
+    fn write_instance(&mut self, queue: &wgpu::Queue, slot: u32, instance: QuadInstance) {
+        let idx = slot as usize;
+        if idx >= self.cpu_instances.len() {
+            self.cpu_instances.resize(idx + 1, QuadInstance::zeroed());
+        }
+        self.cpu_instances[idx] = instance;
         queue.write_buffer(
             &self.instance_buffer,
             slot as u64 * std::mem::size_of::<QuadInstance>() as u64,
@@ -1415,6 +1580,9 @@ impl QuadRenderer {
                 self.slot_meta[slot as usize] = (0, 0);
             }
             self.free_slots.push(slot);
+            if let Some(entry) = self.cpu_instances.get_mut(slot as usize) {
+                *entry = QuadInstance::zeroed();
+            }
             queue.write_buffer(
                 &self.instance_buffer,
                 slot as u64 * std::mem::size_of::<QuadInstance>() as u64,

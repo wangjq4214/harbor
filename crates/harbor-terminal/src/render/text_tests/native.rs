@@ -173,7 +173,9 @@ fn preedit_paints_above_complete_tiles_at_an_overlapping_cursor() {
     let actual = read_draw(&device, &queue, |p| layer.draw(p));
     // Preedit paints its opaque backdrop, underline, and glyphs above the underlying sequence tile.
     let expected = read_draw(&device, &queue, |pass| {
-        layer.sequences.draw(pass);
+        layer
+            .sequences
+            .draw(pass, layer.viewport_uniform.bind_group());
         layer.draw_ime(pass);
     });
     assert_eq!(actual, expected);

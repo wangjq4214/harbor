@@ -257,21 +257,60 @@ pub fn pack_unorm16x4(uv: [f32; 4]) -> [u16; 4] {
     uv.map(|v| (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16)
 }
 
-/// 16-byte GPU uniform shared by terminal instance layers so window/split
-/// origin or surface-size changes never rebuild per-cell vertex buffers.
+/// 80-byte GPU uniform shared by terminal instance layers so window/split
+/// origin, surface-size, scroll-ring, and rounded-clip changes never rebuild
+/// per-cell vertex buffers or allocate offscreen mask targets.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct ViewportUniform {
     pub surface_size: [f32; 2],
     pub origin: [f32; 2],
+    pub line_height: f32,
+    pub rows: u32,
+    pub cols: u32,
+    pub ring_head: u32,
+    pub clip_rect: [f32; 4],
+    pub clip_radii: [f32; 4],
+    /// `[has_rounded_clip, is_srgb_premul_bg, hard_edge, is_srgb_target]`
+    pub flags: [u32; 4],
 }
 
 impl ViewportUniform {
+    #[cfg(test)]
     pub(crate) fn from_viewport(viewport: &super::RenderViewport) -> Self {
+        Self::from_viewport_ext(viewport, 0, 0, 0, false, false)
+    }
+
+    pub(crate) fn from_viewport_ext(
+        viewport: &super::RenderViewport,
+        rows: u32,
+        cols: u32,
+        ring_head: u32,
+        is_srgb_premul_bg: bool,
+        is_srgb_target: bool,
+    ) -> Self {
         let (sw, sh) = viewport.surface_dimensions();
+        let (has_clip, clip_rect, clip_radii) = match viewport.rounded_clip {
+            Some((rect, radii)) => (1u32, rect, radii),
+            None => (0u32, [0.0; 4], [0.0; 4]),
+        };
+        let hard_edge =
+            u32::from(viewport.rounded_clip.is_some() && viewport.rounded_clip_hard_edge);
         Self {
             surface_size: [sw.max(1.0), sh.max(1.0)],
             origin: [viewport.allocation_origin.0, viewport.allocation_origin.1],
+            line_height: viewport.line_height,
+            rows,
+            cols,
+            ring_head,
+            clip_rect,
+            clip_radii,
+            flags: [
+                has_clip,
+                u32::from(is_srgb_premul_bg),
+                hard_edge,
+                u32::from(is_srgb_target),
+            ],
         }
     }
 }
@@ -281,7 +320,7 @@ pub(crate) fn create_viewport_bind_group_layout(device: &wgpu::Device) -> wgpu::
         label: Some("terminal viewport uniform layout"),
         entries: &[wgpu::BindGroupLayoutEntry {
             binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
@@ -301,6 +340,11 @@ pub(crate) struct ViewportUniformBuffer {
 }
 
 impl ViewportUniformBuffer {
+    #[cfg(test)]
+    pub(crate) fn unclipped(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> Self {
+        Self::new(device, layout, ViewportUniform::default())
+    }
+
     pub(crate) fn new(
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
@@ -326,8 +370,7 @@ impl ViewportUniformBuffer {
         }
     }
 
-    pub(crate) fn sync(&mut self, gpu: TerminalGpuAccess<'_>, viewport: &super::RenderViewport) {
-        let next = ViewportUniform::from_viewport(viewport);
+    pub(crate) fn sync_uniform(&mut self, gpu: TerminalGpuAccess<'_>, next: ViewportUniform) {
         if self.uploaded != Some(next) {
             gpu.queue()
                 .write_buffer(&self.buffer, 0, bytemuck::bytes_of(&next));
@@ -691,7 +734,7 @@ impl ColoredInstance {
     }
 }
 
-/// Compact per-cell GPU instance for textured glyph quads (`28 B/cell` vs `48 B/cell`).
+/// Compact per-cell GPU instance for textured glyph quads (`32 B/cell` vs `48 B/cell`).
 ///
 /// Coordinates are stored relative to `viewport.allocation_origin` in physical pixels;
 /// `uv_rect` is packed as `Unorm16x4` (0.03-texel accuracy even at 2048×2048).
@@ -704,11 +747,13 @@ pub struct TexturedInstance {
     pub uv_rect: [u16; 4],
     /// Per-instance RGBA tint packed as `Unorm8x4`.
     pub color: [u8; 4],
+    /// Horizontal top-edge shear in physical pixels (positive leans right for italic).
+    pub shear: f32,
 }
 
 impl TexturedInstance {
-    const ATTRIBUTES: [wgpu::VertexAttribute; 3] =
-        wgpu::vertex_attr_array![0 => Float32x4, 1 => Unorm16x4, 2 => Unorm8x4];
+    const ATTRIBUTES: [wgpu::VertexAttribute; 4] =
+        wgpu::vertex_attr_array![0 => Float32x4, 1 => Unorm16x4, 2 => Unorm8x4, 3 => Float32];
 
     pub fn layout() -> wgpu::VertexBufferLayout<'static> {
         wgpu::VertexBufferLayout {
@@ -727,10 +772,24 @@ impl TexturedInstance {
         uv: [f32; 4],
         color: [f32; 4],
     ) -> Self {
+        Self::from_local_rect_sheared(left, top, right, bottom, uv, color, 0.0)
+    }
+
+    #[inline]
+    pub fn from_local_rect_sheared(
+        left: f32,
+        top: f32,
+        right: f32,
+        bottom: f32,
+        uv: [f32; 4],
+        color: [f32; 4],
+        shear: f32,
+    ) -> Self {
         Self {
             rect: [left, top, right, bottom],
             uv_rect: pack_unorm16x4(uv),
             color: pack_unorm8x4(color),
+            shear,
         }
     }
 }
@@ -757,6 +816,13 @@ const COLORED_INSTANCE_SHADER: &str = r#"
 struct Viewport {
     surface_size: vec2<f32>,
     origin: vec2<f32>,
+    line_height: f32,
+    rows: u32,
+    cols: u32,
+    ring_head: u32,
+    clip_rect: vec4<f32>,
+    clip_radii: vec4<f32>,
+    flags: vec4<u32>,
 }
 @group(0) @binding(0) var<uniform> vp: Viewport;
 struct InstanceInput {
@@ -765,11 +831,55 @@ struct InstanceInput {
 }
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
-    @location(0) color: vec4<f32>,
+    @location(0) @interpolate(flat) color: vec4<f32>,
+    @location(1) @interpolate(flat) is_backdrop_slot: u32,
 }
-@vertex
-fn vs_main(@builtin(vertex_index) vid: u32, in: InstanceInput) -> VertexOutput {
-    let corners = array<vec2<f32>, 4>(
+fn srgb_to_linear(v: vec3<f32>) -> vec3<f32> {
+    let clamped = max(v, vec3<f32>(0.0));
+    return select(
+        clamped / 12.92,
+        pow((clamped + 0.055) / 1.055, vec3<f32>(2.4)),
+        clamped > vec3<f32>(0.04045),
+    );
+}
+fn linear_to_srgb(v: vec3<f32>) -> vec3<f32> {
+    let clamped = max(v, vec3<f32>(0.0));
+    return select(
+        12.92 * clamped,
+        1.055 * pow(clamped, vec3<f32>(1.0 / 2.4)) - 0.055,
+        clamped > vec3<f32>(0.0031308),
+    );
+}
+fn rounded_clip_alpha(pos: vec2<f32>) -> f32 {
+    if vp.flags.x == 0u {
+        return 1.0;
+    }
+    let rect = vp.clip_rect;
+    let r = vp.clip_radii;
+    let max_r = max(max(r.x, r.y), max(r.z, r.w));
+    if pos.x >= rect.x + max_r && pos.x <= rect.z - max_r && pos.y >= rect.y + max_r && pos.y <= rect.w - max_r {
+        return 1.0;
+    }
+    let half = (rect.zw - rect.xy) * 0.5;
+    let center = (rect.xy + rect.zw) * 0.5;
+    let p = pos - center;
+    var radius = r.x;
+    if p.x >= 0.0 && p.y < 0.0 {
+        radius = r.y;
+    } else if p.x >= 0.0 && p.y >= 0.0 {
+        radius = r.z;
+    } else if p.x < 0.0 && p.y >= 0.0 {
+        radius = r.w;
+    }
+    let q = abs(p) - half + vec2<f32>(radius);
+    let dist = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+    if vp.flags.z != 0u {
+        return select(0.0, 1.0, dist <= 0.0);
+    }
+    return clamp(0.5 - dist, 0.0, 1.0);
+}
+fn vs_common(vid: u32, iid: u32, in: InstanceInput, linearize_color: bool) -> VertexOutput {
+    var corners = array<vec2<f32>, 4>(
         vec2<f32>(in.rect.x, in.rect.y),
         vec2<f32>(in.rect.x, in.rect.w),
         vec2<f32>(in.rect.z, in.rect.y),
@@ -782,24 +892,45 @@ fn vs_main(@builtin(vertex_index) vid: u32, in: InstanceInput) -> VertexOutput {
     );
     var out: VertexOutput;
     out.position = vec4<f32>(ndc, 0.0, 1.0);
-    out.color = in.color;
+    if linearize_color {
+        out.color = vec4<f32>(srgb_to_linear(in.color.rgb), in.color.a);
+    } else {
+        out.color = in.color;
+    }
+    out.is_backdrop_slot = select(0u, 1u, iid == 0u);
     return out;
 }
-fn srgb_to_linear(v: vec3<f32>) -> vec3<f32> {
-    let clamped = max(v, vec3<f32>(0.0));
-    return select(
-        clamped / 12.92,
-        pow((clamped + 0.055) / 1.055, vec3<f32>(2.4)),
-        clamped > vec3<f32>(0.04045),
-    );
+@vertex
+fn vs_main(
+    @builtin(vertex_index) vid: u32,
+    @builtin(instance_index) iid: u32,
+    in: InstanceInput,
+) -> VertexOutput {
+    return vs_common(vid, iid, in, false);
+}
+@vertex
+fn vs_main_srgb(
+    @builtin(vertex_index) vid: u32,
+    @builtin(instance_index) iid: u32,
+    in: InstanceInput,
+) -> VertexOutput {
+    return vs_common(vid, iid, in, true);
 }
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    return in.color;
-}
-@fragment
-fn fs_main_srgb(in: VertexOutput) -> @location(0) vec4<f32> {
-    return vec4<f32>(srgb_to_linear(in.color.rgb), in.color.a);
+    let clip_alpha = rounded_clip_alpha(in.position.xy);
+    if clip_alpha <= 0.0 {
+        discard;
+    }
+    let alpha = in.color.a * clip_alpha;
+    if vp.flags.y != 0u && in.is_backdrop_slot != 0u && alpha < 1.0 {
+        if alpha <= 0.0 {
+            discard;
+        }
+        let srgb_premul = linear_to_srgb(in.color.rgb) * alpha;
+        return vec4<f32>(srgb_to_linear(srgb_premul) / alpha, alpha);
+    }
+    return vec4<f32>(in.color.rgb, alpha);
 }
 "#;
 
@@ -818,23 +949,23 @@ pub(super) fn create_colored_instance_pipeline(
         bind_group_layouts: &[Some(viewport_layout)],
         immediate_size: 0,
     });
-    let fs_entry = if format.is_srgb() {
-        "fs_main_srgb"
+    let vs_entry = if format.is_srgb() {
+        "vs_main_srgb"
     } else {
-        "fs_main"
+        "vs_main"
     };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
             module: &shader,
-            entry_point: Some("vs_main"),
+            entry_point: Some(vs_entry),
             compilation_options: Default::default(),
             buffers: &[Some(ColoredInstance::layout())],
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some(fs_entry),
+            entry_point: Some("fs_main"),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
@@ -857,45 +988,28 @@ const GLYPH_INSTANCE_SHADER: &str = r#"
 struct Viewport {
     surface_size: vec2<f32>,
     origin: vec2<f32>,
+    line_height: f32,
+    rows: u32,
+    cols: u32,
+    ring_head: u32,
+    clip_rect: vec4<f32>,
+    clip_radii: vec4<f32>,
+    flags: vec4<u32>,
 }
 struct InstanceInput {
-    @location(0) rect: vec4<f32>,    // x0, y0, x1, y1 (allocation-relative pixels)
+    @location(0) rect: vec4<f32>,    // x0, y0, x1, y1 (row-relative y, allocation-relative x)
     @location(1) uv_rect: vec4<f32>, // u0, v0, u1, v1 (Unorm16x4)
     @location(2) color: vec4<f32>,   // Unorm8x4
+    @location(3) shear: f32,         // horizontal top-edge italic shear (px)
 }
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) tex_coords: vec2<f32>,
-    @location(1) color: vec4<f32>,
+    @location(1) @interpolate(flat) color: vec4<f32>,
 }
 @group(0) @binding(0) var glyph_atlas: texture_2d<f32>;
 @group(0) @binding(1) var glyph_sampler: sampler;
 @group(1) @binding(0) var<uniform> vp: Viewport;
-@vertex
-fn vs_main(@builtin(vertex_index) vid: u32, in: InstanceInput) -> VertexOutput {
-    let corners = array<vec2<f32>, 4>(
-        vec2<f32>(in.rect.x, in.rect.y),
-        vec2<f32>(in.rect.x, in.rect.w),
-        vec2<f32>(in.rect.z, in.rect.y),
-        vec2<f32>(in.rect.z, in.rect.w),
-    );
-    let uvs = array<vec2<f32>, 4>(
-        vec2<f32>(in.uv_rect.x, in.uv_rect.y),
-        vec2<f32>(in.uv_rect.x, in.uv_rect.w),
-        vec2<f32>(in.uv_rect.z, in.uv_rect.y),
-        vec2<f32>(in.uv_rect.z, in.uv_rect.w),
-    );
-    let px = corners[vid] + vp.origin;
-    let ndc = vec2<f32>(
-        px.x / vp.surface_size.x * 2.0 - 1.0,
-        1.0 - px.y / vp.surface_size.y * 2.0,
-    );
-    var out: VertexOutput;
-    out.position = vec4<f32>(ndc, 0.0, 1.0);
-    out.tex_coords = uvs[vid];
-    out.color = in.color;
-    return out;
-}
 fn srgb_to_linear(v: vec3<f32>) -> vec3<f32> {
     let clamped = max(v, vec3<f32>(0.0));
     return select(
@@ -904,15 +1018,101 @@ fn srgb_to_linear(v: vec3<f32>) -> vec3<f32> {
         clamped > vec3<f32>(0.04045),
     );
 }
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let alpha = textureSample(glyph_atlas, glyph_sampler, in.tex_coords).r;
-    return vec4<f32>(in.color.rgb, in.color.a * alpha);
+fn rounded_clip_alpha(pos: vec2<f32>) -> f32 {
+    if vp.flags.x == 0u {
+        return 1.0;
+    }
+    let rect = vp.clip_rect;
+    let r = vp.clip_radii;
+    let max_r = max(max(r.x, r.y), max(r.z, r.w));
+    if pos.x >= rect.x + max_r && pos.x <= rect.z - max_r && pos.y >= rect.y + max_r && pos.y <= rect.w - max_r {
+        return 1.0;
+    }
+    let half = (rect.zw - rect.xy) * 0.5;
+    let center = (rect.xy + rect.zw) * 0.5;
+    let p = pos - center;
+    var radius = r.x;
+    if p.x >= 0.0 && p.y < 0.0 {
+        radius = r.y;
+    } else if p.x >= 0.0 && p.y >= 0.0 {
+        radius = r.z;
+    } else if p.x < 0.0 && p.y >= 0.0 {
+        radius = r.w;
+    }
+    let q = abs(p) - half + vec2<f32>(radius);
+    let dist = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+    if vp.flags.z != 0u {
+        return select(0.0, 1.0, dist <= 0.0);
+    }
+    return clamp(0.5 - dist, 0.0, 1.0);
+}
+fn vs_common(vid: u32, iid: u32, in: InstanceInput, linearize_color: bool) -> VertexOutput {
+    var corners = array<vec2<f32>, 4>(
+        vec2<f32>(in.rect.x, in.rect.y),
+        vec2<f32>(in.rect.x, in.rect.w),
+        vec2<f32>(in.rect.z, in.rect.y),
+        vec2<f32>(in.rect.z, in.rect.w),
+    );
+    corners[0].x += in.shear;
+    corners[2].x += in.shear;
+    let uvs = array<vec2<f32>, 4>(
+        vec2<f32>(in.uv_rect.x, in.uv_rect.y),
+        vec2<f32>(in.uv_rect.x, in.uv_rect.w),
+        vec2<f32>(in.uv_rect.z, in.uv_rect.y),
+        vec2<f32>(in.uv_rect.z, in.uv_rect.w),
+    );
+    var row_offset_y = 0.0;
+    if vp.rows > 0u && vp.cols > 0u {
+        let phys_row = iid / vp.cols;
+        let display_row = (phys_row + vp.rows - vp.ring_head) % vp.rows;
+        row_offset_y = f32(display_row) * vp.line_height;
+    }
+    let px = corners[vid] + vp.origin + vec2<f32>(0.0, row_offset_y);
+    let ndc = vec2<f32>(
+        px.x / vp.surface_size.x * 2.0 - 1.0,
+        1.0 - px.y / vp.surface_size.y * 2.0,
+    );
+    var out: VertexOutput;
+    out.position = vec4<f32>(ndc, 0.0, 1.0);
+    out.tex_coords = uvs[vid];
+    if linearize_color {
+        out.color = vec4<f32>(srgb_to_linear(in.color.rgb), in.color.a);
+    } else {
+        out.color = in.color;
+    }
+    return out;
+}
+@vertex
+fn vs_main(
+    @builtin(vertex_index) vid: u32,
+    @builtin(instance_index) iid: u32,
+    in: InstanceInput,
+) -> VertexOutput {
+    return vs_common(vid, iid, in, false);
+}
+@vertex
+fn vs_main_srgb(
+    @builtin(vertex_index) vid: u32,
+    @builtin(instance_index) iid: u32,
+    in: InstanceInput,
+) -> VertexOutput {
+    return vs_common(vid, iid, in, true);
 }
 @fragment
-fn fs_main_srgb(in: VertexOutput) -> @location(0) vec4<f32> {
-    let alpha = textureSample(glyph_atlas, glyph_sampler, in.tex_coords).r;
-    return vec4<f32>(srgb_to_linear(in.color.rgb), in.color.a * alpha);
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let clip_alpha = rounded_clip_alpha(in.position.xy);
+    if clip_alpha <= 0.0 {
+        discard;
+    }
+    var raw_alpha = textureSample(glyph_atlas, glyph_sampler, in.tex_coords).r;
+    if vp.flags.w != 0u && raw_alpha > 0.0 && raw_alpha < 1.0 {
+        let fg_luma = dot(in.color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let perceptual_luma = pow(clamp(fg_luma, 0.0, 1.0), 1.0 / 2.2);
+        let gamma = mix(0.78, 1.12, perceptual_luma);
+        raw_alpha = pow(raw_alpha, gamma);
+    }
+    let alpha = raw_alpha * clip_alpha;
+    return vec4<f32>(in.color.rgb, in.color.a * alpha);
 }
 "#;
 
@@ -931,23 +1131,23 @@ pub(super) fn create_glyph_instance_pipeline(
         bind_group_layouts: &[Some(bind_group_layout), Some(viewport_layout)],
         immediate_size: 0,
     });
-    let fs_entry = if format.is_srgb() {
-        "fs_main_srgb"
+    let vs_entry = if format.is_srgb() {
+        "vs_main_srgb"
     } else {
-        "fs_main"
+        "vs_main"
     };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("terminal glyph instance pipeline"),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
             module: &shader,
-            entry_point: Some("vs_main"),
+            entry_point: Some(vs_entry),
             compilation_options: Default::default(),
             buffers: &[Some(TexturedInstance::layout())],
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some(fs_entry),
+            entry_point: Some("fs_main"),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
@@ -1009,22 +1209,71 @@ fn create_vertex_buffer_from<T: bytemuck::Pod + Default>(
     })
 }
 
+/// Shared WGSL rounded-clip helper bound at `@group(1) @binding(0)` for textured/scrollbar shaders.
+pub(super) const ROUNDED_CLIP_GROUP_1_WGSL: &str = r#"
+struct ClipViewport {
+    surface_size: vec2<f32>,
+    origin: vec2<f32>,
+    line_height: f32,
+    rows: u32,
+    cols: u32,
+    ring_head: u32,
+    clip_rect: vec4<f32>,
+    clip_radii: vec4<f32>,
+    flags: vec4<u32>,
+}
+@group(1) @binding(0) var<uniform> vp: ClipViewport;
+fn rounded_clip_alpha(pos: vec2<f32>) -> f32 {
+    if vp.flags.x == 0u {
+        return 1.0;
+    }
+    let rect = vp.clip_rect;
+    let r = vp.clip_radii;
+    let max_r = max(max(r.x, r.y), max(r.z, r.w));
+    if pos.x >= rect.x + max_r && pos.x <= rect.z - max_r && pos.y >= rect.y + max_r && pos.y <= rect.w - max_r {
+        return 1.0;
+    }
+    let half = (rect.zw - rect.xy) * 0.5;
+    let center = (rect.xy + rect.zw) * 0.5;
+    let p = pos - center;
+    var radius = r.x;
+    if p.x >= 0.0 && p.y < 0.0 {
+        radius = r.y;
+    } else if p.x >= 0.0 && p.y >= 0.0 {
+        radius = r.z;
+    } else if p.x < 0.0 && p.y >= 0.0 {
+        radius = r.w;
+    }
+    let q = abs(p) - half + vec2<f32>(radius);
+    let dist = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+    if vp.flags.z != 0u {
+        return select(0.0, 1.0, dist <= 0.0);
+    }
+    return clamp(0.5 - dist, 0.0, 1.0);
+}
+"#;
+
 /// WGSL for untextured per-vertex color quads (`ColoredVertex` layout).
 const COLORED_QUAD_SHADER: &str = r#"
+struct Viewport {
+    surface_size: vec2<f32>,
+    origin: vec2<f32>,
+    line_height: f32,
+    rows: u32,
+    cols: u32,
+    ring_head: u32,
+    clip_rect: vec4<f32>,
+    clip_radii: vec4<f32>,
+    flags: vec4<u32>,
+}
+@group(0) @binding(0) var<uniform> vp: Viewport;
 struct VertexInput {
     @location(0) position: vec2<f32>,
     @location(1) color: vec4<f32>,
 }
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
-    @location(0) color: vec4<f32>,
-}
-@vertex
-fn vs_main(in: VertexInput) -> VertexOutput {
-    var out: VertexOutput;
-    out.position = vec4<f32>(in.position, 0.0, 1.0);
-    out.color = in.color;
-    return out;
+    @location(0) @interpolate(flat) color: vec4<f32>,
 }
 fn srgb_to_linear(v: vec3<f32>) -> vec3<f32> {
     let clamped = max(v, vec3<f32>(0.0));
@@ -1034,13 +1283,55 @@ fn srgb_to_linear(v: vec3<f32>) -> vec3<f32> {
         clamped > vec3<f32>(0.04045),
     );
 }
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    return in.color;
+fn rounded_clip_alpha(pos: vec2<f32>) -> f32 {
+    if vp.flags.x == 0u {
+        return 1.0;
+    }
+    let rect = vp.clip_rect;
+    let r = vp.clip_radii;
+    let max_r = max(max(r.x, r.y), max(r.z, r.w));
+    if pos.x >= rect.x + max_r && pos.x <= rect.z - max_r && pos.y >= rect.y + max_r && pos.y <= rect.w - max_r {
+        return 1.0;
+    }
+    let half = (rect.zw - rect.xy) * 0.5;
+    let center = (rect.xy + rect.zw) * 0.5;
+    let p = pos - center;
+    var radius = r.x;
+    if p.x >= 0.0 && p.y < 0.0 {
+        radius = r.y;
+    } else if p.x >= 0.0 && p.y >= 0.0 {
+        radius = r.z;
+    } else if p.x < 0.0 && p.y >= 0.0 {
+        radius = r.w;
+    }
+    let q = abs(p) - half + vec2<f32>(radius);
+    let dist = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+    if vp.flags.z != 0u {
+        return select(0.0, 1.0, dist <= 0.0);
+    }
+    return clamp(0.5 - dist, 0.0, 1.0);
+}
+@vertex
+fn vs_main(in: VertexInput) -> VertexOutput {
+    var out: VertexOutput;
+    out.position = vec4<f32>(in.position, 0.0, 1.0);
+    out.color = in.color;
+    return out;
+}
+@vertex
+fn vs_main_srgb(in: VertexInput) -> VertexOutput {
+    var out: VertexOutput;
+    out.position = vec4<f32>(in.position, 0.0, 1.0);
+    out.color = vec4<f32>(srgb_to_linear(in.color.rgb), in.color.a);
+    return out;
 }
 @fragment
-fn fs_main_srgb(in: VertexOutput) -> @location(0) vec4<f32> {
-    return vec4<f32>(srgb_to_linear(in.color.rgb), in.color.a);
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let clip_alpha = rounded_clip_alpha(in.position.xy);
+    if clip_alpha <= 0.0 {
+        discard;
+    }
+    return vec4<f32>(in.color.rgb, in.color.a * clip_alpha);
 }
 "#;
 
@@ -1050,6 +1341,16 @@ pub(super) fn create_colored_quad_pipeline(
     format: wgpu::TextureFormat,
     label: &str,
 ) -> wgpu::RenderPipeline {
+    let viewport_layout = create_viewport_bind_group_layout(device);
+    create_colored_quad_pipeline_with_viewport(device, format, &viewport_layout, label)
+}
+
+pub(super) fn create_colored_quad_pipeline_with_viewport(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    viewport_layout: &wgpu::BindGroupLayout,
+    label: &str,
+) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
         source: wgpu::ShaderSource::Wgsl(COLORED_QUAD_SHADER.into()),
@@ -1057,14 +1358,14 @@ pub(super) fn create_colored_quad_pipeline(
 
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(label),
-        bind_group_layouts: &[],
+        bind_group_layouts: &[Some(viewport_layout)],
         immediate_size: 0,
     });
 
-    let fs_entry = if format.is_srgb() {
-        "fs_main_srgb"
+    let vs_entry = if format.is_srgb() {
+        "vs_main_srgb"
     } else {
-        "fs_main"
+        "vs_main"
     };
 
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1072,13 +1373,13 @@ pub(super) fn create_colored_quad_pipeline(
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
             module: &shader,
-            entry_point: Some("vs_main"),
+            entry_point: Some(vs_entry),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             buffers: &[Some(PackedColoredVertex::layout())],
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some(fs_entry),
+            entry_point: Some("fs_main"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
@@ -1166,13 +1467,63 @@ pub(super) fn textured_pipeline(
     blend: wgpu::BlendState,
     label: &str,
 ) -> wgpu::RenderPipeline {
+    textured_pipeline_with_vs(
+        device,
+        format,
+        bind_group_layout,
+        source,
+        "vs_main",
+        fs_entry,
+        blend,
+        label,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn textured_pipeline_with_vs(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    bind_group_layout: &wgpu::BindGroupLayout,
+    source: &str,
+    vs_entry: &str,
+    fs_entry: &str,
+    blend: wgpu::BlendState,
+    label: &str,
+) -> wgpu::RenderPipeline {
+    let viewport_layout = create_viewport_bind_group_layout(device);
+    textured_pipeline_with_vs_and_viewport(
+        device,
+        format,
+        bind_group_layout,
+        &viewport_layout,
+        source,
+        vs_entry,
+        fs_entry,
+        blend,
+        label,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn textured_pipeline_with_vs_and_viewport(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    bind_group_layout: &wgpu::BindGroupLayout,
+    viewport_layout: &wgpu::BindGroupLayout,
+    source: &str,
+    vs_entry: &str,
+    fs_entry: &str,
+    blend: wgpu::BlendState,
+    label: &str,
+) -> wgpu::RenderPipeline {
+    let full_source = format!("{ROUNDED_CLIP_GROUP_1_WGSL}\n{source}");
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("terminal textured shader"),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
+        source: wgpu::ShaderSource::Wgsl(full_source.into()),
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("terminal textured layout"),
-        bind_group_layouts: &[Some(bind_group_layout)],
+        bind_group_layouts: &[Some(bind_group_layout), Some(viewport_layout)],
         immediate_size: 0,
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1180,7 +1531,7 @@ pub(super) fn textured_pipeline(
         layout: Some(&layout),
         vertex: wgpu::VertexState {
             module: &shader,
-            entry_point: Some("vs_main"),
+            entry_point: Some(vs_entry),
             compilation_options: Default::default(),
             buffers: &[Some(TexturedVertex::layout())],
         },

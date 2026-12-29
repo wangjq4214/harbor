@@ -329,6 +329,18 @@ impl std::fmt::Display for ExternalDrawId {
     }
 }
 
+/// Physical-pixel rounded clip forwarded to self-clipping external surfaces so
+/// they can clip directly in their own fragment shaders without an offscreen pass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExternalRoundedClip {
+    /// Physical pixel bounds `[x0, y0, x1, y1]`.
+    pub rect: [f32; 4],
+    /// Physical pixel corner radii `[top_left, top_right, bottom_right, bottom_left]`.
+    pub radii: [f32; 4],
+    /// When `true`, clip with binary `HardEdge` coverage instead of smooth anti-aliasing.
+    pub hard_edge: bool,
+}
+
 /// Immutable geometry context for one retained external draw invocation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExternalDrawContext {
@@ -336,6 +348,7 @@ pub struct ExternalDrawContext {
     pub logical_rect: Rect,
     /// Current frame viewport (physical size and scale).
     pub viewport: Viewport,
+    rounded_clip: Option<ExternalRoundedClip>,
 }
 
 impl ExternalDrawContext {
@@ -343,7 +356,17 @@ impl ExternalDrawContext {
         Self {
             logical_rect,
             viewport,
+            rounded_clip: None,
         }
+    }
+
+    pub fn with_rounded_clip(mut self, rounded_clip: Option<ExternalRoundedClip>) -> Self {
+        self.rounded_clip = rounded_clip;
+        self
+    }
+
+    pub const fn rounded_clip(&self) -> Option<ExternalRoundedClip> {
+        self.rounded_clip
     }
 
     pub fn scale_factor(&self) -> f32 {

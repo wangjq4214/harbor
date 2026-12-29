@@ -15,8 +15,8 @@ pub use crate::layout::{BoxConstraints, LayoutDiagnostic, LayoutError};
 pub use crate::renderer::{FrameTarget, Viewport};
 pub use crate::scene::primitive::{
     ExternalDamageFn, ExternalDrawContext, ExternalDrawFn, ExternalDrawGpu, ExternalDrawId,
-    ExternalDrawMode, ExternalImeFn, ExternalScheduleDemand, ExternalScheduleFn, Primitive,
-    ScissorRect,
+    ExternalDrawMode, ExternalImeFn, ExternalRoundedClip, ExternalScheduleDemand,
+    ExternalScheduleFn, Primitive, ScissorRect,
 };
 pub use crate::text::{TextMetrics, WrappedLineRow, wrap_lines_to_width};
 pub use crate::view::PrimitiveLeaf;

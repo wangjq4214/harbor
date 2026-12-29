@@ -482,3 +482,38 @@ fn stage6_dedupes_clips_reuses_paint_slots_and_batches_fragmented_paint_order() 
     );
     assert_eq!(renderer.clip_buffer.active_clip_count(), 0);
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn sync_paint_order_tracks_slot_reuse_with_new_item_id() {
+    let (device, queue) = gpu_device();
+    let mut renderer = QuadRenderer::new(&device, wgpu::TextureFormat::Bgra8Unorm);
+    let viewport = Viewport::new(64, 64, 1.0);
+    let item1 = make_quad_item(1, 0, 0.0, 0.0, 32.0, 32.0);
+    renderer.update(
+        &queue,
+        &SceneDelta {
+            added: vec![item1.clone()],
+            removed: vec![],
+            modified: vec![],
+        },
+        &viewport,
+    );
+    renderer.sync_paint_order(&queue, &[item1]);
+    assert_eq!(renderer.paint_order_of(1), Some(0));
+
+    // Replace item 1 with item 2 reusing slot 0 at the same paint-order position.
+    let item2 = make_quad_item(2, 0, 0.0, 0.0, 32.0, 32.0);
+    renderer.update(
+        &queue,
+        &SceneDelta {
+            added: vec![item2.clone()],
+            removed: vec![1],
+            modified: vec![],
+        },
+        &viewport,
+    );
+    renderer.sync_paint_order(&queue, &[item2]);
+    assert_eq!(renderer.paint_order_of(1), None);
+    assert_eq!(renderer.paint_order_of(2), Some(0));
+}

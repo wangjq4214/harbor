@@ -138,9 +138,41 @@ fn plan_external_draw(
     eligible: bool,
     commit: bool,
 ) -> Option<ExternalDrawInvocation> {
-    plan_external_draw_for_format(id, rect, clips, viewport, eligible, commit, true)
+    plan_external_draw_for_format(id, rect, clips, viewport, eligible, commit, true, false)
 }
 
+fn single_rounded_clip_phys(
+    clips: &[RoundedClip],
+    viewport: &Viewport,
+) -> Option<Option<crate::scene::primitive::ExternalRoundedClip>> {
+    let mut found: Option<crate::scene::primitive::ExternalRoundedClip> = None;
+    let scale = viewport.scale_factor;
+    for clip in clips {
+        if clip.behavior() == ClipBehavior::None {
+            continue;
+        }
+        let radii = clip.radii().as_array();
+        if radii.iter().any(|&r| r > 0.0) {
+            if found.is_some() {
+                return None; // More than 1 active rounded clip: fall back to ExternalComposite.
+            }
+            let r = clip.rect();
+            found = Some(crate::scene::primitive::ExternalRoundedClip {
+                rect: [
+                    r.min.x * scale,
+                    r.min.y * scale,
+                    r.max.x * scale,
+                    r.max.y * scale,
+                ],
+                radii: radii.map(|v| v * scale),
+                hard_edge: clip.behavior() == ClipBehavior::HardEdge,
+            });
+        }
+    }
+    Some(found)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn plan_external_draw_for_format(
     id: impl Into<ExternalDrawId>,
     rect: Rect,
@@ -149,21 +181,33 @@ fn plan_external_draw_for_format(
     eligible: bool,
     commit: bool,
     is_srgb: bool,
+    self_clipped: bool,
 ) -> Option<ExternalDrawInvocation> {
     let id = id.into();
     match ExternalClipPlan::from_with_format(rect, clips, viewport, is_srgb) {
         ExternalClipPlan::Skip => None,
         ExternalClipPlan::Draw {
             scissor,
-            apply_rounded_mask,
-        } => Some(ExternalDrawInvocation {
-            id,
-            context: ExternalDrawContext::new(rect, viewport.clone()),
-            mode: ExternalDrawMode::from_eligibility(eligible, commit),
-            scissor,
-            apply_rounded_mask,
-            mask_slot: 0,
-        }),
+            mut apply_rounded_mask,
+        } => {
+            let mut rounded_clip = None;
+            if self_clipped
+                && apply_rounded_mask
+                && let Some(single) = single_rounded_clip_phys(clips, viewport)
+            {
+                apply_rounded_mask = false;
+                rounded_clip = single;
+            }
+            Some(ExternalDrawInvocation {
+                id,
+                context: ExternalDrawContext::new(rect, viewport.clone())
+                    .with_rounded_clip(rounded_clip),
+                mode: ExternalDrawMode::from_eligibility(eligible, commit),
+                scissor,
+                apply_rounded_mask,
+                mask_slot: 0,
+            })
+        }
     }
 }
 
@@ -174,6 +218,7 @@ pub(crate) struct EncodeScene<'a> {
     pub(crate) external_draws: &'a HashMap<ExternalDrawId, Arc<ExternalDrawFn<'static>>>,
     pub(crate) external_damage: &'a HashMap<ExternalDrawId, Arc<ExternalDamageFn>>,
     pub(crate) external_eligible: &'a HashMap<ExternalDrawId, bool>,
+    pub(crate) external_self_clipped: &'a hashbrown::HashSet<ExternalDrawId>,
     pub(crate) auto_tone_darkness: &'a HashMap<u64, f32>,
     pub(crate) commit: bool,
 }
@@ -1216,17 +1261,32 @@ impl FrameEncoder {
         let queue = gpu.queue();
         let viewport_changed = self.encoded_viewport.as_ref() != Some(viewport);
         let delta = scene.pending_delta.take();
-        if let Some(delta) = delta.as_ref() {
+        let non_empty_delta = delta.as_ref().filter(|d| !d.is_empty());
+        if let Some(delta) = non_empty_delta {
             renderer.update(queue, delta, viewport);
         }
         let raw_items = scene.scene_graph.items();
-        if delta.is_some() {
+        if non_empty_delta.is_some() {
             renderer.sync_paint_order(queue, raw_items);
         }
         if viewport_changed {
             renderer.refresh_viewport(queue, raw_items, viewport);
         }
-        if (delta.is_some() || viewport_changed || self.text_instances_dirty)
+        let text_delta_dirty = non_empty_delta.is_some_and(|delta| {
+            delta
+                .added
+                .iter()
+                .chain(delta.modified.iter())
+                .any(|item| item.primitive.text_run().is_some())
+                || self.text_renderer.as_ref().is_some_and(|tr| {
+                    delta.removed.iter().any(|&id| tr.contains_item_id(id))
+                        || delta
+                            .modified
+                            .iter()
+                            .any(|item| tr.contains_item_id(item.id))
+                })
+        });
+        if (text_delta_dirty || viewport_changed || self.text_instances_dirty)
             && let Some(ref mut tr) = self.text_renderer
         {
             tr.update(queue, scene.scene_graph, &self.text_run_cache, viewport);
@@ -1252,6 +1312,7 @@ impl FrameEncoder {
                 eligible,
                 scene.commit,
                 gpu.target_format().is_srgb(),
+                scene.external_self_clipped.contains(draw),
             ) else {
                 continue;
             };
@@ -1289,13 +1350,26 @@ impl FrameEncoder {
             return;
         };
         let mut quad_run = PaintOrderQuadRun::default();
-        let mut text_run = TextRunBatch::default();
+        let mut deferred_texts: Vec<(u32, u32, Option<Rect>)> = Vec::new();
+        let flush_deferred_texts =
+            |tr: &'a TextRenderer,
+             pass: &mut wgpu::RenderPass<'a>,
+             deferred: &mut Vec<(u32, u32, Option<Rect>)>| {
+                if deferred.is_empty() {
+                    return;
+                }
+                let mut batch = TextRunBatch::default();
+                for (start, end, _) in deferred.drain(..) {
+                    batch.extend(tr, pass, start, end);
+                }
+                batch.flush(tr, pass);
+            };
         for item in items {
             match &item.primitive {
                 Primitive::External { draw, .. } => {
                     quad_run.flush(renderer, pass);
                     if let Some(ref tr) = self.text_renderer {
-                        text_run.flush(tr, pass);
+                        flush_deferred_texts(tr, pass, &mut deferred_texts);
                     }
                     if let (Some(invocation), Some(cb)) =
                         (plan.get(&item.id), scene.external_draws.get(draw))
@@ -1331,19 +1405,16 @@ impl FrameEncoder {
                     }
                 }
                 Primitive::Text { .. } => {
-                    quad_run.flush(renderer, pass);
-                    if let Some(ref tr) = self.text_renderer {
-                        if let Some((start, end)) = tr.range_of(item.id) {
-                            text_run.extend(tr, pass, start, end);
-                        } else {
-                            text_run.flush(tr, pass);
-                        }
+                    if let Some(ref tr) = self.text_renderer
+                        && let Some((start, end)) = tr.range_of(item.id)
+                    {
+                        deferred_texts.push((start, end, tr.bounds_of(item.id)));
                     }
                 }
                 primitive if primitive.is_backdrop() => {
                     quad_run.flush(renderer, pass);
                     if let Some(ref tr) = self.text_renderer {
-                        text_run.flush(tr, pass);
+                        flush_deferred_texts(tr, pass, &mut deferred_texts);
                     }
                     if let Some(backdrop) = &self.backdrop
                         && backdrop.has_cached_output(item.id)
@@ -1352,22 +1423,67 @@ impl FrameEncoder {
                     }
                 }
                 _ => {
-                    if let Some(ref tr) = self.text_renderer {
-                        text_run.flush(tr, pass);
-                    }
                     if let Some(order_idx) = renderer.paint_order_of(item.id) {
+                        // Only flush deferred texts when this quad visually overlaps one of them,
+                        // allowing interleaved non-overlapping sibling quads & labels to batch.
+                        let overlaps_text = !deferred_texts.is_empty() && {
+                            match item_quad_bounds(item) {
+                                Some(qb) => deferred_texts.iter().any(|(_, _, tb)| match tb {
+                                    Some(tb) => rects_overlap(qb, *tb),
+                                    None => true,
+                                }),
+                                None => true,
+                            }
+                        };
+                        if overlaps_text {
+                            quad_run.flush(renderer, pass);
+                            if let Some(ref tr) = self.text_renderer {
+                                flush_deferred_texts(tr, pass, &mut deferred_texts);
+                            }
+                        }
                         quad_run.extend(renderer, pass, order_idx);
                     } else {
                         quad_run.flush(renderer, pass);
+                        if let Some(ref tr) = self.text_renderer {
+                            flush_deferred_texts(tr, pass, &mut deferred_texts);
+                        }
                     }
                 }
             }
         }
         quad_run.flush(renderer, pass);
         if let Some(ref tr) = self.text_renderer {
-            text_run.flush(tr, pass);
+            flush_deferred_texts(tr, pass, &mut deferred_texts);
         }
     }
+}
+
+fn item_quad_bounds(item: &crate::scene::SceneItem) -> Option<Rect> {
+    let raw = match &item.primitive {
+        Primitive::Quad { rect, .. }
+        | Primitive::Icon { rect, .. }
+        | Primitive::Border { rect, .. }
+        | Primitive::OuterShadow { rect, .. } => *rect,
+        _ => return None,
+    };
+    let transformed = item.transform.transform_rect(raw);
+    if !transformed.min.x.is_finite()
+        || !transformed.min.y.is_finite()
+        || !transformed.max.x.is_finite()
+        || !transformed.max.y.is_finite()
+    {
+        return None;
+    }
+    // Pad by 1 dp to cover anti-aliased edge coverage strictly.
+    Some(Rect {
+        min: crate::layout::Point::new(transformed.min.x - 1.0, transformed.min.y - 1.0),
+        max: crate::layout::Point::new(transformed.max.x + 1.0, transformed.max.y + 1.0),
+    })
+}
+
+#[inline]
+fn rects_overlap(a: Rect, b: Rect) -> bool {
+    a.min.x < b.max.x && a.max.x > b.min.x && a.min.y < b.max.y && a.max.y > b.min.y
 }
 
 #[derive(Default)]

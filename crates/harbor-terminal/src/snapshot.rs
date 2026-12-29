@@ -77,6 +77,16 @@ impl SnapshotCells {
         }
     }
 
+    /// Returns `true` when `self`'s `self_row` and `other`'s `other_row` share
+    /// the exact same immutable `Arc<[Cell]>` backing allocation.
+    #[inline]
+    pub(crate) fn row_ptr_eq(&self, self_row: usize, other: &Self, other_row: usize) -> bool {
+        self.cols == other.cols
+            && self_row < self.rows.len()
+            && other_row < other.rows.len()
+            && Arc::ptr_eq(&self.rows[self_row], &other.rows[other_row])
+    }
+
     #[inline]
     pub fn row_mut(&mut self, row: usize, cols: usize) -> &mut [Cell] {
         if self.cols == cols {

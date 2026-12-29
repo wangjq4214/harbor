@@ -30,6 +30,15 @@ impl WindowPresenter {
         Self::new(size.width, size.height, window.scale_factor() as f32)
     }
 
+    pub(crate) fn mark_surface_configured(&mut self) {
+        self.surface_state.mark_configured();
+    }
+
+    #[cfg(test)]
+    pub(super) fn can_acquire(&self) -> bool {
+        self.surface_state.can_acquire()
+    }
+
     pub fn viewport(&self) -> &Viewport {
         self.surface_state.viewport()
     }
@@ -149,8 +158,34 @@ impl WindowPresenter {
                     adapter.scale_factor(),
                 ))
             }
+            WindowEvent::Occluded(occluded) => {
+                Some(self.handle_occlusion_transition(adapter, runtime, *occluded))
+            }
             _ => None,
         }
+    }
+
+    pub(crate) fn handle_occlusion_transition(
+        &mut self,
+        adapter: &mut WinitAdapter,
+        runtime: &mut Runtime,
+        occluded: bool,
+    ) -> crate::winit::WinitEventOutcome {
+        let was_drawable = self.surface_state.can_acquire();
+        self.surface_state.set_occluded(occluded);
+        let now_drawable = self.surface_state.can_acquire();
+        let mut effects = self.set_drawable(now_drawable);
+        if was_drawable && !now_drawable {
+            adapter.quarantine_active_pointers();
+            let canceled =
+                runtime.cancel_active_input_ownership(adapter.logical_pointer_position());
+            runtime.trim_offscreen_resources();
+            effects.merge(self.fold_effects(canceled));
+        } else if !was_drawable && now_drawable {
+            self.surface_state.reset_recovery_budget();
+            effects.merge(self.request_frame());
+        }
+        crate::winit::WinitEventOutcome::handled(effects)
     }
 
     pub(crate) fn handle_surface_transition(
@@ -174,7 +209,9 @@ impl WindowPresenter {
         }
         self.surface_state.reset_recovery_budget();
         if changed && self.surface_state.can_acquire() {
-            effects.merge(self.scheduler.schedule(runtime.update(Instant::now())));
+            if !was_drawable {
+                effects.merge(self.scheduler.schedule(runtime.update(Instant::now())));
+            }
             effects.merge(self.request_frame());
         }
         crate::winit::WinitEventOutcome::handled(effects)
@@ -188,11 +225,9 @@ impl WindowPresenter {
         mut target: WinitFrameTarget<'frame>,
         prepare: impl FnOnce(&mut Runtime),
     ) -> FrameOutcome {
-        let mut effects = runtime.poll_luminance_readings(target.device());
-        effects.merge(self.redraw_requested(runtime, Instant::now()));
-        prepare(runtime);
-
         if !self.surface_state.can_acquire() {
+            let mut effects = runtime.poll_luminance_readings(target.device());
+            effects.merge(self.redraw_requested(runtime, Instant::now()));
             return FrameOutcome::skipped(effects);
         }
 
@@ -201,7 +236,18 @@ impl WindowPresenter {
             self.surface_state.mark_configured();
         }
 
+        // Wait on the swapchain / DXGI frame-latency waitable object *before*
+        // sampling animation timestamps, input, or external projections so the
+        // frame encodes the freshest possible state instead of lagging by 1 frame.
         let acquisition = classify_surface_texture(target.surface().get_current_texture());
+        let mut effects = runtime.poll_luminance_readings(target.device());
+        effects.merge(self.redraw_requested(runtime, Instant::now()));
+        if matches!(
+            acquisition,
+            FrameAcquisition::Presented(_) | FrameAcquisition::Suboptimal(_)
+        ) {
+            prepare(runtime);
+        }
         let commit = effects.force_present;
         let reconfigure_after_present = matches!(&acquisition, FrameAcquisition::Suboptimal(_));
 

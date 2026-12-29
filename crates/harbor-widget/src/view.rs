@@ -73,6 +73,7 @@ pub(crate) struct ExternalRegistrations {
         ExternalDrawId,
         Arc<crate::scene::primitive::ExternalDamageFn>,
     )>,
+    pub(crate) self_clipped: Vec<ExternalDrawId>,
     pub(crate) animations: Vec<std::rc::Rc<std::cell::RefCell<crate::animation::AnimationTrack>>>,
 }
 
@@ -148,6 +149,12 @@ impl BuildCx {
         provider: Arc<crate::scene::primitive::ExternalDamageFn>,
     ) {
         self.externals.damage.push((id.into(), provider));
+    }
+
+    /// Declares that this external draw clips a single ancestor rounded rect
+    /// directly inside its own shaders, avoiding an offscreen composite pass.
+    pub fn register_external_self_clipped(&mut self, id: impl Into<ExternalDrawId>) {
+        self.externals.self_clipped.push(id.into());
     }
 
     /// Returns a Signal for state of type `T`.

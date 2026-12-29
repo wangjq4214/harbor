@@ -263,3 +263,129 @@ fn remote_bridge_damage_tracks_idle_ranges_and_conservative_fallbacks() {
 
     bridge.retire();
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn remote_bridge_clears_consumed_damage_and_skips_idle_live_prepare() {
+    use harbor_terminal::render::SharedTerminalRenderResources;
+    use harbor_widget::scene::primitive::ExternalDrawGpu;
+
+    let (device, queue) = crate::test_gpu::device();
+    let format = wgpu::TextureFormat::Bgra8Unorm;
+    let gpu = TerminalGpuAccess::new(&device, &queue, format);
+    let fonts = harbor_terminal::render::load_system_fonts(&harbor_config::FontSettings {
+        family: None,
+        size: 14.0,
+        ..harbor_config::FontSettings::default()
+    })
+    .expect("fonts");
+    let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
+    let shared = SharedTerminalRenderResources::new(gpu, fonts, metrics).expect("shared");
+
+    let mut term = Terminal::new_headless(8, 24);
+    term.put_str("initial-full");
+    let update = term.read_update(std::time::Instant::now());
+    let mut proj = update.projection().clone();
+    proj.damage = harbor_terminal::UpdateDamage::FullUpload;
+    term.acknowledge_update(&update);
+
+    let acks = Arc::new(Mutex::new(Vec::new()));
+    let acks_cb = Arc::clone(&acks);
+    let (bridge, remote) = TerminalWidgetBridge::new_remote(
+        93u64,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(|_| {}),
+        Arc::new(move |id| acks_cb.lock().unwrap().push(id)),
+        Arc::new(|| {}),
+    );
+    let pipeline =
+        TerminalRenderPipeline::new_with_shared(gpu, (256, 256), shared, &proj).expect("pipeline");
+    bridge.attach_renderer(pipeline);
+    remote.apply_projection(1, proj, true);
+
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("remote stale damage target"),
+        size: wgpu::Extent3d {
+            width: 256,
+            height: 256,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let ctx = context(
+        Rect::from_min_size(Point::ZERO, Size::new(256.0, 256.0)),
+        (256, 256),
+        1.0,
+    );
+    let draw = |mode| {
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("remote stale damage pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            (bridge.handler)(
+                93u64.into(),
+                &ctx,
+                ExternalDrawGpu::new(&device, &queue, format),
+                &mut pass,
+                mode,
+            );
+        }
+        queue.submit([encoder.finish()]);
+    };
+
+    // First Live draw prepares and clears consumed FullUpload damage.
+    draw(ExternalDrawMode::Live);
+    assert_eq!(*acks.lock().unwrap(), vec![1]);
+    assert_eq!(
+        remote.latest_projection().unwrap().damage,
+        harbor_terminal::UpdateDamage::Ranges(Vec::new())
+    );
+
+    // Subsequent idle Live draw must actually skip `prepare_projection_and_images`:
+    // resetting blink during the visible phase sets `pending_redraw` without
+    // changing `blink_visible`, and only `prepare_projection_and_images` clears it.
+    remote
+        .state
+        .lock()
+        .unwrap()
+        .blink
+        .reset(std::time::Instant::now());
+    assert!(remote.state.lock().unwrap().blink.pending_redraw());
+    assert_eq!((bridge.damage)(93u64.into(), &ctx), None);
+    draw(ExternalDrawMode::Live);
+    assert_eq!(*acks.lock().unwrap(), vec![1]);
+    assert!(
+        remote.state.lock().unwrap().blink.pending_redraw(),
+        "idle Live draw should skip prepare_projection_and_images"
+    );
+
+    // Explicit mark_dirty restores FullUpload damage for font swap / reattach.
+    remote.mark_dirty();
+    assert_eq!(
+        remote.latest_projection().unwrap().damage,
+        harbor_terminal::UpdateDamage::FullUpload
+    );
+
+    bridge.retire();
+}

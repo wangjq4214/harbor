@@ -84,6 +84,7 @@ struct Args {
     warmup: usize,
     frames: usize,
     viewport_filter: Option<String>,
+    format: wgpu::TextureFormat,
 }
 
 fn parse_args() -> Args {
@@ -91,6 +92,7 @@ fn parse_args() -> Args {
     let mut warmup = DEFAULT_WARMUP_FRAMES;
     let mut frames = DEFAULT_TIMED_FRAMES;
     let mut viewport_filter = None;
+    let mut format = FORMAT;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -118,6 +120,9 @@ fn parse_args() -> Args {
             "--viewport" => {
                 viewport_filter = Some(args.next().expect("expected label for --viewport"));
             }
+            "--srgb" => {
+                format = wgpu::TextureFormat::Bgra8UnormSrgb;
+            }
             other => {
                 eprintln!("unknown argument: {other}");
                 std::process::exit(2);
@@ -129,6 +134,7 @@ fn parse_args() -> Args {
         warmup,
         frames,
         viewport_filter,
+        format,
     }
 }
 
@@ -438,12 +444,13 @@ fn encode_and_wait(
     target: &wgpu::Texture,
     view: &wgpu::TextureView,
     viewport: &Viewport,
+    format: wgpu::TextureFormat,
 ) {
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("glass_chrome_bench"),
     });
     runtime.encode_frame(
-        ExternalDrawGpu::new(device, queue, FORMAT),
+        ExternalDrawGpu::new(device, queue, format),
         &mut encoder,
         FrameTarget {
             view,
@@ -484,8 +491,9 @@ fn main() {
     );
 
     let mut runtime = Runtime::new();
-    runtime.init_renderer(&device, FORMAT);
+    runtime.init_renderer(&device, args.format);
 
+    println!("format={:?}", args.format);
     println!(
         "| Viewport | Background | Scenario | Passes | Actual Offscreen VRAM | Median (ms) | p95 (ms) | Max (ms) | Delta Median | Delta p95 |"
     );
@@ -510,7 +518,7 @@ fn main() {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: FORMAT,
+            format: args.format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
@@ -535,7 +543,15 @@ fn main() {
                         runtime.set_root(build_scene(vp, scenario, i));
                         runtime.update(Instant::now());
                     }
-                    encode_and_wait(&device, &queue, &mut runtime, &target, &view, &viewport);
+                    encode_and_wait(
+                        &device,
+                        &queue,
+                        &mut runtime,
+                        &target,
+                        &view,
+                        &viewport,
+                        args.format,
+                    );
                 }
                 let mut samples_ms = Vec::with_capacity(args.frames);
                 for i in 0..args.frames {
@@ -544,7 +560,15 @@ fn main() {
                         runtime.set_root(build_scene(vp, scenario, args.warmup + i));
                         runtime.update(Instant::now());
                     }
-                    encode_and_wait(&device, &queue, &mut runtime, &target, &view, &viewport);
+                    encode_and_wait(
+                        &device,
+                        &queue,
+                        &mut runtime,
+                        &target,
+                        &view,
+                        &viewport,
+                        args.format,
+                    );
                     samples_ms.push(start.elapsed().as_secs_f64() * 1000.0);
                 }
                 samples_ms.sort_by(|a, b| a.total_cmp(b));
@@ -616,7 +640,7 @@ fn main() {
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: FORMAT,
+        format: args.format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
@@ -634,7 +658,7 @@ fn main() {
         label: Some("readability_encode"),
     });
     runtime.encode_frame(
-        ExternalDrawGpu::new(&device, &queue, FORMAT),
+        ExternalDrawGpu::new(&device, &queue, args.format),
         &mut encoder,
         FrameTarget {
             view: &view,
@@ -685,7 +709,7 @@ fn main() {
         label: Some("opaque_readback_encode"),
     });
     runtime.encode_frame(
-        ExternalDrawGpu::new(&device, &queue, FORMAT),
+        ExternalDrawGpu::new(&device, &queue, args.format),
         &mut encoder,
         FrameTarget {
             view: &view,

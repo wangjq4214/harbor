@@ -95,6 +95,8 @@ mod tests {
             allocation_origin: (12.0, 6.0),
             allocation_size: (400, 300),
             surface_size: (800, 600),
+            rounded_clip: None,
+            rounded_clip_hard_edge: false,
         }
     }
 

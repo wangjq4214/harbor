@@ -131,8 +131,8 @@ pub fn select_surface_alpha_mode(
 ))]
 struct CompositionHost {
     device: IDCompositionDevice,
-    _target: IDCompositionTarget,
-    _visual: IDCompositionVisual,
+    target: IDCompositionTarget,
+    visual: IDCompositionVisual,
 }
 
 #[cfg(all(
@@ -144,6 +144,32 @@ impl CompositionHost {
         if let Err(error) = unsafe { self.device.Commit() } {
             tracing::warn!(?error, "failed to commit DirectComposition surface");
         }
+    }
+
+    fn create_replacement_surface(
+        &self,
+        instance: &wgpu::Instance,
+    ) -> Result<(wgpu::Surface<'static>, IDCompositionVisual)> {
+        let visual = unsafe {
+            self.device
+                .CreateVisual()
+                .context("create replacement DirectComposition visual")?
+        };
+        let surface = unsafe {
+            instance
+                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CompositionVisual(
+                    visual.as_raw(),
+                ))
+                .context("create replacement DirectComposition surface")?
+        };
+        // Only rebind the root visual after surface creation succeeds so a
+        // failure never orphans the live swapchain visual.
+        unsafe {
+            self.target
+                .SetRoot(&visual)
+                .context("rebind DirectComposition root visual")?;
+        }
+        Ok((surface, visual))
     }
 }
 
@@ -201,8 +227,8 @@ fn create_main_surface(
         surface,
         Some(CompositionHost {
             device,
-            _target: target,
-            _visual: visual,
+            target,
+            visual,
         }),
     ))
 }
@@ -709,6 +735,9 @@ impl WindowSurface {
     }
 
     /// Reconfigures this surface only for drawable dimensions.
+    ///
+    /// `ResizeBuffers` preserves the bound DirectComposition visual, so no
+    /// premature `DComp::Commit()` is needed before the resized frame presents.
     pub fn configure_size(&mut self, gpu: &SharedGpu, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
@@ -716,17 +745,15 @@ impl WindowSurface {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(gpu.device(), &self.config);
-        #[cfg(all(
-            target_os = "windows",
-            any(feature = "backend-dx12", feature = "wgpu-default")
-        ))]
-        if let Some(host) = self.composition_host.as_ref() {
-            host.commit();
-        }
     }
 
     /// Switches surface alpha mode between transparent compositing and opaque scanout
     /// when supported by the swapchain capabilities.
+    ///
+    /// On Windows DX12, `DXGI_ALPHA_MODE` is immutable on an existing swapchain
+    /// (`ResizeBuffers` ignores `alpha_mode`), so switching modes replaces the
+    /// swapchain via a fresh `IDCompositionVisual` bound to the existing target
+    /// (preserving ADR 0028 dual-composition Z-order).
     pub fn set_compositing(
         &mut self,
         gpu: &SharedGpu,
@@ -734,8 +761,37 @@ impl WindowSurface {
     ) -> wgpu::CompositeAlphaMode {
         let target = select_surface_alpha_mode(&self.alpha_modes, compositing);
         if target != self.config.alpha_mode {
-            self.config.alpha_mode = target;
-            if self.config.width > 0 && self.config.height > 0 {
+            let mut next_config = self.config.clone();
+            next_config.alpha_mode = target;
+            if next_config.width > 0 && next_config.height > 0 {
+                #[cfg(all(
+                    target_os = "windows",
+                    any(feature = "backend-dx12", feature = "wgpu-default")
+                ))]
+                if let Some(host) = self.composition_host.as_mut() {
+                    return match host.create_replacement_surface(&gpu.instance) {
+                        Ok((new_surface, new_visual)) => {
+                            let old_visual = std::mem::replace(&mut host.visual, new_visual);
+                            self.surface = new_surface;
+                            drop(old_visual);
+                            self.config = next_config;
+                            self.surface.configure(gpu.device(), &self.config);
+                            host.commit();
+                            self.config.alpha_mode
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                %error,
+                                ?target,
+                                "failed to recreate swapchain for alpha mode change"
+                            );
+                            // Keep the existing visual, surface, and alpha_mode intact
+                            // because DX12 ResizeBuffers ignores alpha_mode changes.
+                            self.config.alpha_mode
+                        }
+                    };
+                }
+                self.config = next_config;
                 self.surface.configure(gpu.device(), &self.config);
                 #[cfg(all(
                     target_os = "windows",
@@ -744,6 +800,8 @@ impl WindowSurface {
                 if let Some(host) = self.composition_host.as_ref() {
                     host.commit();
                 }
+            } else {
+                self.config = next_config;
             }
         }
         self.config.alpha_mode

@@ -674,6 +674,11 @@ impl BoxDrawing {
             self.geometry.draw(pass, &self.pipeline);
         }
     }
+
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.geometry.is_empty()
+    }
 }
 
 #[cfg(test)]

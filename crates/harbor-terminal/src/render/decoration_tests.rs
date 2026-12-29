@@ -247,6 +247,9 @@ fn raster_draw(
             multiview_mask: None,
         });
         pass.set_scissor_rect(0, 0, 128, 160);
+        let vp_layout = crate::render::gpu::create_viewport_bind_group_layout(device);
+        let unclipped = crate::render::gpu::ViewportUniformBuffer::unclipped(device, &vp_layout);
+        pass.set_bind_group(0, unclipped.bind_group(), &[]);
         draw(&mut pass);
     }
     crate::test_gpu::readback::read(

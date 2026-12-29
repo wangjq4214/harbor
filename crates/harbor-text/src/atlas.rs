@@ -310,8 +310,9 @@ impl AtlasStore {
             return true;
         }
         let gw = glyph.bounds.width as u32 + ATLAS_PADDING;
+        let gh = glyph.bounds.height as u32 + ATLAS_PADDING;
         let shelf_y = self.shelves.last().map_or(0, |s| s.y + s.height);
-        if gw > self.side || shelf_y + glyph.bounds.height as u32 > self.side {
+        if gw > self.side || shelf_y + gh > self.side {
             return false;
         }
         self.start_new_shelf(glyph);
@@ -320,7 +321,7 @@ impl AtlasStore {
 
     fn pack_onto_existing_shelf(&mut self, glyph: &RasterizedGlyph) -> bool {
         let gw = glyph.bounds.width as u32 + ATLAS_PADDING;
-        let gh = glyph.bounds.height as u32;
+        let gh = glyph.bounds.height as u32 + ATLAS_PADDING;
         for index in 0..self.shelves.len() {
             if self.shelves[index].height < gh || self.shelves[index].next_x + gw > self.side {
                 continue;
@@ -342,7 +343,7 @@ impl AtlasStore {
         self.insert_placement(glyph, x, y);
         self.shelves.push(Shelf {
             y,
-            height: glyph.bounds.height as u32,
+            height: glyph.bounds.height as u32 + ATLAS_PADDING,
             next_x: glyph.bounds.width as u32 + ATLAS_PADDING,
         });
     }

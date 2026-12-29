@@ -92,7 +92,7 @@ fn incremental_packing_preserves_order_pixels_and_metric_only_glyphs() {
     ];
     let mut store = AtlasStore::new();
     assert!(store.add_incremental(&glyphs));
-    assert_eq!(store.height(), 2);
+    assert_eq!(store.height(), 3);
     assert_eq!(store.shelf_count(), 1);
     for (glyph, x) in glyphs.iter().zip([0, 4, 7]) {
         let placed = store.glyph(glyph.key).unwrap();
@@ -121,10 +121,10 @@ fn incremental_overflow_keeps_partial_placements_until_rebuild() {
     assert!(!store.add_incremental(&[added, oversized]));
     assert_eq!(
         store.height(),
-        2,
+        3,
         "failed batches leave reported height unchanged"
     );
-    assert_eq!(store.glyph(added_key).unwrap().atlas_y, 2);
+    assert_eq!(store.glyph(added_key).unwrap().atlas_y, 3);
     assert!(store.glyph(oversized_key).is_none());
 }
 
@@ -136,7 +136,7 @@ fn rebuild_sorts_by_height_clears_pixels_and_stops_when_full() {
     assert!(store.add_incremental(&[old]));
     let small = rasterized_rect(2, 1, 1);
     let small_key = small.key;
-    let full = rasterized_rect(3, MAX_ATLAS_SIZE as usize - 1, MAX_ATLAS_SIZE as usize);
+    let full = rasterized_rect(3, MAX_ATLAS_SIZE as usize - 1, MAX_ATLAS_SIZE as usize - 1);
     let full_key = full.key;
     store.rebuild(vec![small, full]);
     assert_eq!(store.len(), 1);
@@ -158,7 +158,7 @@ fn retaining_repack_reports_eviction_and_keeps_resolution_cache() {
     let size = FontSize::new(fonts.size()).unwrap();
     atlas.rasterize_new(&fonts, &['A']);
     let old_key = atlas.glyph_by_char('A').unwrap().key;
-    let mut full = rasterized_rect(1, MAX_ATLAS_SIZE as usize - 1, MAX_ATLAS_SIZE as usize);
+    let mut full = rasterized_rect(1, MAX_ATLAS_SIZE as usize - 1, MAX_ATLAS_SIZE as usize - 1);
     full.key = old_key;
     atlas.store.rebuild(vec![full]);
 
@@ -185,7 +185,7 @@ fn retaining_repack_preserves_result_order_but_deduplicates_placements() {
     let old_key = expect_key(fonts.resolve('A', size.get(), FontStyle::REGULAR));
     let new_key = expect_key(fonts.resolve('X', size.get(), FontStyle::REGULAR));
     let mut atlas = GlyphAtlas::new();
-    let mut full = rasterized_rect(1, MAX_ATLAS_SIZE as usize - 1, MAX_ATLAS_SIZE as usize);
+    let mut full = rasterized_rect(1, MAX_ATLAS_SIZE as usize - 1, MAX_ATLAS_SIZE as usize - 1);
     full.key = old_key;
     atlas.store.rebuild(vec![full]);
     let retained = [new_key, old_key, old_key];
@@ -697,7 +697,7 @@ fn atlas_grows_by_powers_of_two_and_updates_uvs_and_ascii_cache() {
     );
 
     // Fill remaining 512x512 capacity with a synthetic glyph so the next glyph forces 512 -> 1024.
-    let filler_512 = rasterized_rect(900_001, 510, 512 - a_before.height as usize);
+    let filler_512 = rasterized_rect(900_001, 510, 510 - a_before.height as usize);
     assert!(matches!(
         atlas.store.add_incremental_or_grow(&[filler_512]),
         AddOutcome::Incremental

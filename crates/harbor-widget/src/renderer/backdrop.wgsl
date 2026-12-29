@@ -40,8 +40,15 @@ fn clamp_pool_uv(uv: vec2<f32>, bounds: vec4<f32>) -> vec2<f32> {
 }
 
 fn clamp_lod_uv(uv: vec2<f32>, pool_bounds: vec4<f32>, lod: f32) -> vec2<f32> {
-    let half_texel = pool_bounds.zw * exp2(lod);
-    return clamp_pool_uv(uv, vec4<f32>(pool_bounds.xy, half_texel));
+    let max_lvl = textureNumLevels(source) - 1u;
+    let level = min(u32(ceil(max(lod, 0.0))), max_lvl);
+    let pyr_full = vec2<f32>(textureDimensions(source, 0));
+    let pyr_l = vec2<f32>(textureDimensions(source, level));
+    let active_full = round(pool_bounds.xy * pyr_full);
+    let active_l = max(floor(active_full / exp2(f32(level))), vec2<f32>(1.0));
+    let half_t = vec2<f32>(0.5) / pyr_l;
+    let bound_xy = active_l / pyr_l;
+    return clamp(uv * bound_xy, half_t, max(bound_xy - half_t, half_t));
 }
 
 fn mip_lod(blur_dp: f32, scale: f32, max_lod: f32) -> f32 {
@@ -69,6 +76,9 @@ fn coverage(p: vec2<f32>, rect: vec4<f32>, radii: vec4<f32>, mode: u32) -> f32 {
 
 fn straight(color: vec4<f32>) -> vec3<f32> {
     return color.rgb / max(color.a, 0.00001);
+}
+fn ign_dither(pos: vec2<f32>) -> f32 {
+    return (fract(52.9829189 * fract(dot(floor(pos), vec2<f32>(0.06711056, 0.00583715)))) - 0.5) / 255.0;
 }
 fn to_srgb(v: vec3<f32>) -> vec3<f32> {
     return select(12.92 * v, 1.055 * pow(max(v, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.4)) - 0.055, v > vec3<f32>(0.0031308));
@@ -445,7 +455,7 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
     let shadow_opacity = glass.shadow_params.y;
     let shadow_blur = glass.shadow_params.z;
     let shadow_offset_y = glass.shadow_params.w;
-    if shadow_opacity > 0.0 && shadow_blur > 0.0 {
+    if glass_mask < 0.9999 && shadow_opacity > 0.0 && shadow_blur > 0.0 {
         let shadow_sample = glass_field(logical - vec2<f32>(0.0, shadow_offset_y));
         let sd = max(shadow_sample.d, 0.0);
         let sigma = max(shadow_blur * 0.55, 0.5);
@@ -455,7 +465,7 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
 
     let hairline_opacity = glass.rim_extra.y;
     let hairline_width = glass.rim_extra.z;
-    if hairline_opacity > 0.0 && hairline_width > 0.0 {
+    if glass_mask < 0.9999 && hairline_opacity > 0.0 && hairline_width > 0.0 && d <= hairline_width + aa {
         let hl = smoothstep(-aa * 0.5, aa * 0.5, d)
             * (1.0 - smoothstep(hairline_width - aa * 0.5, hairline_width + aa * 0.5, d));
         let before_srgb = select(straight(before), to_srgb(straight(before)), srgb_attachment);
@@ -476,64 +486,72 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
     let lod = blur_at(depth);
     let refract_dp = dual_ray_refract_offset(logical, sample);
     let refract_uv = uv + refract_dp * scale / glass.crop.zw;
-    let base_sample = textureSampleLevel(
-        source,
-        linear_sampler,
-        clamp_lod_uv(refract_uv, glass.pool_bounds, lod),
-        lod,
+    let fringe_strength = glass.lens_params.z;
+    let fringe_width = max(glass.lens_params.w, 1.0);
+    let fringe_band = select(
+        0.0,
+        (1.0 - smoothstep(0.0, fringe_width, depth)) * fringe_strength,
+        has_content,
     );
-
-    var rgb = straight(base_sample);
-    if srgb_attachment {
-        rgb = to_srgb(rgb);
-    }
-
-    // Tone matrix (saturation vibrancy, gain, lift).
-    rgb = apply_matrix_3x4(rgb, glass.tone_row0, glass.tone_row1, glass.tone_row2);
-
-    // Large-surface edge color bleed from outside the glass boundary.
-    let bleed_amount = glass.bleed_params.x;
-    let bleed_width = glass.bleed_params.y;
-    let bleed_offset = glass.bleed_params.z;
-    if bleed_amount > 0.0 && bleed_width > 0.0 && depth < bleed_width {
-        let bleed_uv = uv + sample.n * (bleed_offset * scale) / glass.crop.zw;
-        let bleed_lod = min(lod + 1.0, glass.viewport_meta.y);
-        let bleed_sample = textureSampleLevel(
-            source,
-            linear_sampler,
-            clamp_lod_uv(bleed_uv, glass.pool_bounds, bleed_lod),
-            bleed_lod,
-        );
-        var bleed_rgb = straight(bleed_sample);
-        if srgb_attachment {
-            bleed_rgb = to_srgb(bleed_rgb);
-        }
-        bleed_rgb = apply_matrix_3x4(bleed_rgb, glass.bleed_row0, glass.bleed_row1, glass.bleed_row2);
-        let bw = bleed_amount * pow(1.0 - clamp(depth / bleed_width, 0.0, 1.0), 1.6);
-        rgb = mix(rgb, bleed_rgb, bw * bleed_sample.a);
-    }
-
-    // Luminance-adaptive tint matrix.
-    rgb = apply_matrix_3x4(rgb, glass.tint_row0, glass.tint_row1, glass.tint_row2);
-
-    // Lifted Lens foreground content (`uContent`) independent refraction + 7-tap RGB chromatic edge fringe.
-    if has_content {
+    var rgb = vec3<f32>(0.0);
+    var base_alpha = raw_before.a;
+    if has_content && fringe_band > 0.001 {
         let refr_n = lens_refr_normal(logical, sample);
         let content_uv = lens_content_uv_at(logical, sample, refr_n, scale);
-        let fringe_strength = glass.lens_params.z;
-        let fringe_width = max(glass.lens_params.w, 1.0);
-        let fringe_band = (1.0 - smoothstep(0.0, fringe_width, depth)) * fringe_strength;
-        if fringe_band > 0.001 {
-            rgb = sample_lens_fringed(
-                refract_uv,
-                content_uv,
-                lod,
-                refr_n,
-                fringe_band,
-                scale,
-                srgb_attachment,
+        rgb = sample_lens_fringed(
+            refract_uv,
+            content_uv,
+            lod,
+            refr_n,
+            fringe_band,
+            scale,
+            srgb_attachment,
+        );
+    } else {
+        let base_sample = textureSampleLevel(
+            source,
+            linear_sampler,
+            clamp_lod_uv(refract_uv, glass.pool_bounds, lod),
+            lod,
+        );
+
+        base_alpha = base_sample.a;
+        rgb = straight(base_sample);
+        if srgb_attachment {
+            rgb = to_srgb(rgb);
+        }
+
+        // Tone matrix (saturation vibrancy, gain, lift).
+        rgb = apply_matrix_3x4(rgb, glass.tone_row0, glass.tone_row1, glass.tone_row2);
+
+        // Large-surface edge color bleed from outside the glass boundary.
+        let bleed_amount = glass.bleed_params.x;
+        let bleed_width = glass.bleed_params.y;
+        let bleed_offset = glass.bleed_params.z;
+        if bleed_amount > 0.0 && bleed_width > 0.0 && depth < bleed_width {
+            let bleed_uv = uv + sample.n * (bleed_offset * scale) / glass.crop.zw;
+            let bleed_lod = min(lod + 1.0, glass.viewport_meta.y);
+            let bleed_sample = textureSampleLevel(
+                source,
+                linear_sampler,
+                clamp_lod_uv(bleed_uv, glass.pool_bounds, bleed_lod),
+                bleed_lod,
             );
-        } else {
+            var bleed_rgb = straight(bleed_sample);
+            if srgb_attachment {
+                bleed_rgb = to_srgb(bleed_rgb);
+            }
+            bleed_rgb = apply_matrix_3x4(bleed_rgb, glass.bleed_row0, glass.bleed_row1, glass.bleed_row2);
+            let bw = bleed_amount * pow(1.0 - clamp(depth / bleed_width, 0.0, 1.0), 1.6);
+            rgb = mix(rgb, bleed_rgb, bw * bleed_sample.a);
+        }
+
+        // Luminance-adaptive tint matrix.
+        rgb = apply_matrix_3x4(rgb, glass.tint_row0, glass.tint_row1, glass.tint_row2);
+
+        if has_content {
+            let refr_n = lens_refr_normal(logical, sample);
+            let content_uv = lens_content_uv_at(logical, sample, refr_n, scale);
             let fg_sample = sample_content_clamped(content_uv);
             rgb = composite_content_over_srgb(rgb, fg_sample, srgb_attachment);
         }
@@ -541,27 +559,30 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
 
     // Crisp diagonal specular rim (top-left key + bottom-right bounce) + tight bevel.
     let n = sample.n;
-    let light_tl = normalize(vec2<f32>(-0.38, -0.92));
-    let light_br = -light_tl;
-    let top_lobe = lobe(dot(n, light_tl), 1.32);
-    let bottom_lobe = lobe(dot(n, light_br), 1.25);
-    let rim_stroke = shine(depth, glass.rim_params.w, aa);
-    let rim_soft = pow(1.0 - clamp(depth / max(glass.rim_params.w * 2.0, 1.0), 0.0, 1.0), 2.4);
-    let dir_energy = glass.rim_params.x * top_lobe + glass.rim_params.y * bottom_lobe;
-    let fresnel_floor = 0.12 * 0.5 * (glass.rim_params.x + glass.rim_params.y);
-    let core_weight = clamp((dir_energy + fresnel_floor) * rim_stroke, 0.0, 1.0);
-    let soft_weight = clamp(dir_energy * rim_soft * glass.rim_extra.x, 0.0, 1.0);
-    let rim_weight = max(core_weight, soft_weight);
-    if rim_weight > 0.0001 {
-        let vivid = boost_saturation(rgb, glass.rim_params.z);
-        if soft_weight > 0.0001 {
-            let soft_target = clamp(vivid * 1.25 + vec3<f32>(0.12), vec3<f32>(0.0), vec3<f32>(1.0));
-            rgb = mix(rgb, soft_target, soft_weight);
-        }
-        if core_weight > 0.0001 {
-            let core_tinted = clamp(vivid * 1.35 + vec3<f32>(0.35), vec3<f32>(0.0), vec3<f32>(1.0));
-            let core_target = mix(core_tinted, vec3<f32>(1.0), 0.72);
-            rgb = mix(rgb, core_target, core_weight);
+    var rim_weight = 0.0;
+    if depth < max(glass.rim_params.w * 2.0, 1.0) + aa {
+        let light_tl = normalize(vec2<f32>(-0.38, -0.92));
+        let light_br = -light_tl;
+        let top_lobe = lobe(dot(n, light_tl), 1.32);
+        let bottom_lobe = lobe(dot(n, light_br), 1.25);
+        let rim_stroke = shine(depth, glass.rim_params.w, aa);
+        let rim_soft = pow(1.0 - clamp(depth / max(glass.rim_params.w * 2.0, 1.0), 0.0, 1.0), 2.4);
+        let dir_energy = glass.rim_params.x * top_lobe + glass.rim_params.y * bottom_lobe;
+        let fresnel_floor = 0.12 * 0.5 * (glass.rim_params.x + glass.rim_params.y);
+        let core_weight = clamp((dir_energy + fresnel_floor) * rim_stroke, 0.0, 1.0);
+        let soft_weight = clamp(dir_energy * rim_soft * glass.rim_extra.x, 0.0, 1.0);
+        rim_weight = max(core_weight, soft_weight);
+        if rim_weight > 0.0001 {
+            let vivid = boost_saturation(rgb, glass.rim_params.z);
+            if soft_weight > 0.0001 {
+                let soft_target = clamp(vivid * 1.25 + vec3<f32>(0.12), vec3<f32>(0.0), vec3<f32>(1.0));
+                rgb = mix(rgb, soft_target, soft_weight);
+            }
+            if core_weight > 0.0001 {
+                let core_tinted = clamp(vivid * 1.35 + vec3<f32>(0.35), vec3<f32>(0.0), vec3<f32>(1.0));
+                let core_target = mix(core_tinted, vec3<f32>(1.0), 0.72);
+                rgb = mix(rgb, core_target, core_weight);
+            }
         }
     }
 
@@ -591,17 +612,27 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
         );
     }
 
+    if glass_mask > 0.001 {
+        let d = ign_dither(abs_pos);
+        let lo = 1.0 / 255.0;
+        let hi = 254.0 / 255.0;
+        rgb = vec3<f32>(
+            select(rgb.r, clamp(rgb.r + d, 0.0, 1.0), rgb.r > lo && rgb.r < hi),
+            select(rgb.g, clamp(rgb.g + d, 0.0, 1.0), rgb.g > lo && rgb.g < hi),
+            select(rgb.b, clamp(rgb.b + d, 0.0, 1.0), rgb.b > lo && rgb.b < hi),
+        );
+    }
     if srgb_attachment {
         rgb = to_linear(rgb);
     }
-    var interior = vec4<f32>(rgb * base_sample.a, base_sample.a);
+    var interior = vec4<f32>(rgb * base_alpha, base_alpha);
 
     // Over transparent host-backdrop regions (e.g. Windows DWM Acrylic where base_sample.a < 1.0),
     // surface-intrinsic glass optics (subtle body sheen, directional rim highlights, inner shadow
     // ring, and pointer glow) must composite with their own alpha instead of vanishing, and
     // must emit valid sRGB-premultiplied values (stored RGB <= alpha) on sRGB attachments so
     // Windows DirectComposition does not clip or bloom over text.
-    let transparent_weight = 1.0 - base_sample.a;
+    let transparent_weight = 1.0 - base_alpha;
     if transparent_weight > 0.001 {
         let sheen_srgb = select(vec3<f32>(0.96, 0.97, 0.99), vec3<f32>(0.88, 0.92, 0.98), is_dark);
         let sheen_a = select(0.24, 0.11, is_dark) * transparent_weight;
@@ -745,6 +776,29 @@ fn progressive_blur_at(abs_pos: vec2<f32>) -> vec4<f32> {
         }
     }
 
+    if t > 0.001 && acc.a > 0.0001 {
+        let srgb_attachment = (prog.clip_meta.w & 2u) != 0u;
+        let d = ign_dither(abs_pos);
+        let lo = 1.0 / 255.0;
+        let hi = 254.0 / 255.0;
+        if srgb_attachment {
+            var s = to_srgb(clamp(straight(acc), vec3<f32>(0.0), vec3<f32>(1.0)));
+            s = vec3<f32>(
+                select(s.r, clamp(s.r + d, 0.0, 1.0), s.r > lo && s.r < hi),
+                select(s.g, clamp(s.g + d, 0.0, 1.0), s.g > lo && s.g < hi),
+                select(s.b, clamp(s.b + d, 0.0, 1.0), s.b > lo && s.b < hi),
+            );
+            acc = vec4<f32>(clamp(to_linear(s) * acc.a, vec3<f32>(0.0), vec3<f32>(acc.a)), acc.a);
+        } else {
+            var s = clamp(straight(acc), vec3<f32>(0.0), vec3<f32>(1.0));
+            s = vec3<f32>(
+                select(s.r, clamp(s.r + d, 0.0, 1.0), s.r > lo && s.r < hi),
+                select(s.g, clamp(s.g + d, 0.0, 1.0), s.g > lo && s.g < hi),
+                select(s.b, clamp(s.b + d, 0.0, 1.0), s.b > lo && s.b < hi),
+            );
+            acc = vec4<f32>(clamp(s * acc.a, vec3<f32>(0.0), vec3<f32>(acc.a)), acc.a);
+        }
+    }
     return mix(before, acc, mask);
 }
 

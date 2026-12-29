@@ -328,6 +328,8 @@ fn referenced_glyph_admission_and_repack_refresh_without_cell_damage() {
     // Fresh retained projections with the current atlas are the full oracle.
     let group_layout = crate::render::gpu::create_texture_bind_group_layout(&device);
     let gpu_atlas = GpuGlyphAtlas::new(&device, &queue, &group_layout, &atlas);
+    let vp_layout = crate::render::gpu::create_viewport_bind_group_layout(&device);
+    let unclipped = crate::render::gpu::ViewportUniformBuffer::unclipped(&device, &vp_layout);
     let colored_pipeline = crate::render::gpu::create_colored_quad_pipeline(
         gpu.device(),
         gpu.format(),
@@ -335,15 +337,29 @@ fn referenced_glyph_admission_and_repack_refresh_without_cell_damage() {
     );
     let pipeline = Text::create_pipeline(gpu.device(), gpu.format(), &group_layout);
     let actual = read_draw(&device, &queue, |p| {
+        p.set_bind_group(1, unclipped.bind_group(), &[]);
         cells.draw(p, &pipeline, gpu_atlas.bind_group());
-        ime.draw(p, &colored_pipeline, &pipeline, gpu_atlas.bind_group());
+        ime.draw(
+            p,
+            &colored_pipeline,
+            unclipped.bind_group(),
+            &pipeline,
+            gpu_atlas.bind_group(),
+        );
     });
     let mut fresh_cells = CellOverlays::default();
     let mut fresh_ime = ImeOverlay::default();
     update(&mut fresh_cells, &mut fresh_ime, &atlas);
     let expected = read_draw(&device, &queue, |p| {
+        p.set_bind_group(1, unclipped.bind_group(), &[]);
         fresh_cells.draw(p, &pipeline, gpu_atlas.bind_group());
-        fresh_ime.draw(p, &colored_pipeline, &pipeline, gpu_atlas.bind_group());
+        fresh_ime.draw(
+            p,
+            &colored_pipeline,
+            unclipped.bind_group(),
+            &pipeline,
+            gpu_atlas.bind_group(),
+        );
     });
     assert_pixels_equal(&actual, &expected, 1.0);
 }

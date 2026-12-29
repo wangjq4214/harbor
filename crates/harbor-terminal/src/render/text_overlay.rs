@@ -299,6 +299,11 @@ impl CellOverlays {
         }
     }
 
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.dependent_rows.is_empty()
+    }
+
     pub fn draw(
         &self,
         pass: &mut wgpu::RenderPass,
@@ -462,10 +467,13 @@ impl ImeOverlay {
         &self,
         pass: &mut wgpu::RenderPass,
         colored_pipeline: &wgpu::RenderPipeline,
+        clip_group: &wgpu::BindGroup,
         text_pipeline: &wgpu::RenderPipeline,
         group: &wgpu::BindGroup,
     ) {
+        pass.set_bind_group(0, clip_group, &[]);
         self.underline.draw(pass, colored_pipeline, None);
+        pass.set_bind_group(1, clip_group, &[]);
         self.batch.draw(pass, text_pipeline, Some(group));
     }
 

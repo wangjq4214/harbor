@@ -16,6 +16,10 @@ pub struct RenderViewport {
     pub allocation_size: (u32, u32),
     /// Full surface dimensions used for NDC normalization.
     pub surface_size: (u32, u32),
+    /// Optional rounded clip `(rect_px [x0,y0,x1,y1], radii_px [tl,tr,br,bl])`.
+    pub rounded_clip: Option<([f32; 4], [f32; 4])>,
+    /// When `true`, `rounded_clip` uses binary hard-edge coverage instead of anti-aliasing.
+    pub rounded_clip_hard_edge: bool,
 }
 
 impl RenderViewport {
@@ -36,6 +40,8 @@ impl RenderViewport {
             allocation_origin: (0.0, 0.0),
             allocation_size,
             surface_size,
+            rounded_clip: None,
+            rounded_clip_hard_edge: false,
         }
     }
 
@@ -47,6 +53,8 @@ impl RenderViewport {
             allocation_origin: (0.0, 0.0),
             allocation_size: (0, 0),
             surface_size: (0, 0),
+            rounded_clip: None,
+            rounded_clip_hard_edge: false,
         }
     }
 
@@ -59,6 +67,8 @@ impl RenderViewport {
             allocation_origin: target.allocation_origin,
             allocation_size: target.allocation_size,
             surface_size: target.surface_size,
+            rounded_clip: target.rounded_clip,
+            rounded_clip_hard_edge: target.rounded_clip_hard_edge,
         }
     }
 
@@ -417,6 +427,8 @@ mod tests {
             allocation_origin: (50.0, 30.0),
             allocation_size: (200, 100),
             surface_size: (800, 600),
+            rounded_clip: None,
+            rounded_clip_hard_edge: false,
         };
         let (x, y, right, bottom) = viewport.cell_bounds(1, 2);
         assert_eq!((x, y), (70.0, 50.0));
@@ -453,6 +465,8 @@ mod tests {
             allocation_origin: (100.0, 50.0),
             allocation_size: (200, 100),
             surface_size: (800, 600),
+            rounded_clip: None,
+            rounded_clip_hard_edge: false,
         };
 
         // Act
