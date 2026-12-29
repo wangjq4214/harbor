@@ -378,6 +378,7 @@ fn osc52_resize_barrier_streams_refilling_queue_on_success_and_failure() {
             crate::events::TerminalOutputEvent::TitleChanged("after".into())
         );
         assert_eq!(screen.row_text(1).chars().nth(19), Some('X'));
+        assert!(io.flush_writer_for_test());
         assert_eq!(*replies.lock().unwrap(), b"\x1b[2;20R");
         assert!(
             !io.session

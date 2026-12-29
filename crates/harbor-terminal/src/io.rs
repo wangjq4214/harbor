@@ -6,7 +6,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64},
     mpsc::{self, Receiver, Sender},
 };
-#[cfg(all(test, feature = "render-pipeline"))]
+#[cfg(test)]
 use std::thread::JoinHandle;
 use std::{
     io::{Read, Write},

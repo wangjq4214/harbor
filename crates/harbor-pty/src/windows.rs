@@ -1183,16 +1183,17 @@ impl OwnedHandle {
         Ok((Self::new(read), Self::new(write)))
     }
 
+    fn overlapped_read_pipe_name(pid: u32, seq: u64) -> Vec<u16> {
+        format!(r"\\.\pipe\harbor-conpty-out-{pid}-{seq}")
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
     fn overlapped_read_pipe() -> anyhow::Result<(Self, Self)> {
         static PIPE_SEQ: AtomicU64 = AtomicU64::new(0);
         let seq = PIPE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let name: Vec<u16> = format!(
-            r"\\.\pipe\harbor-conpty-out-{}-{}\0",
-            std::process::id(),
-            seq
-        )
-        .encode_utf16()
-        .collect();
+        let name = Self::overlapped_read_pipe_name(std::process::id(), seq);
         let read = unsafe {
             CreateNamedPipeW(
                 PCWSTR(name.as_ptr()),

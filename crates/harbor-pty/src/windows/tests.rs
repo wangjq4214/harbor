@@ -772,3 +772,16 @@ fn rejects_empty_size() {
         "{error:#}"
     );
 }
+
+#[test]
+fn overlapped_read_pipe_name_is_nul_terminated_and_creates_pipe() {
+    let name = OwnedHandle::overlapped_read_pipe_name(42, 7);
+    assert_eq!(name.last(), Some(&0));
+    let body = &name[..name.len() - 1];
+    assert!(!body.contains(&0), "unexpected interior NUL in {name:?}");
+    assert_eq!(
+        String::from_utf16(body).unwrap(),
+        r"\\.\pipe\harbor-conpty-out-42-7"
+    );
+    let (_read, _write) = OwnedHandle::overlapped_read_pipe().unwrap();
+}
