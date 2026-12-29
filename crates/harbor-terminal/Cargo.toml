@@ -42,3 +42,6 @@ required-features = ["renderer"]
 [[example]]
 name = "hot_path_timing"
 required-features = ["renderer"]
+
+[[example]]
+name = "pty_io_bench"

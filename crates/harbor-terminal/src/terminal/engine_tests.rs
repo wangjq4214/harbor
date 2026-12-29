@@ -155,6 +155,7 @@ fn escape_without_local_selection_reaches_primary_and_alternate_pty() {
                 TerminalModifiers::default(),
             )))
             .unwrap();
+        assert!(terminal.flush_pty_writer_for_test());
         assert_eq!(
             *written.lock().unwrap(),
             b"\x1b\x1b",
@@ -208,11 +209,13 @@ fn escape_consumes_local_selection_or_drag_then_next_escape_reaches_pty() {
         );
         assert!(!terminal.pointer.has_selection_state());
         assert!(!terminal.pointer.has_active_pointer());
+        assert!(terminal.flush_pty_writer_for_test());
         assert!(
             written.lock().unwrap().is_empty(),
             "local cancellation must not reach child"
         );
         terminal.handle_event(escape()).unwrap();
+        assert!(terminal.flush_pty_writer_for_test());
         assert_eq!(
             *written.lock().unwrap(),
             b"\x1b",
@@ -238,6 +241,7 @@ fn event_dispatch_preserves_escape_passthrough_ime_focus_and_keyup_policy() {
             TerminalModifiers::default(),
         )))
         .unwrap();
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(*written.lock().unwrap(), b"\x1b");
     assert!(terminal.frame_demand(now).redraw_now);
 
@@ -271,5 +275,6 @@ fn event_dispatch_preserves_escape_passthrough_ime_focus_and_keyup_policy() {
         .unwrap();
     assert!(lost.redraw);
     assert!(terminal.preedit().is_none());
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(*written.lock().unwrap(), "\x1bx界\x1b[I\x1b[O".as_bytes());
 }

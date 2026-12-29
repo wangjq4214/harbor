@@ -264,25 +264,25 @@ pub struct PtySize {
     pub cols: i16,
 }
 
-// ── ReaderShutdown ───────────────────────────────────────────────────────────
-pub(crate) struct ReaderShutdown {
+// ── EndpointShutdown ─────────────────────────────────────────────────────────
+pub(crate) struct EndpointShutdown {
     stopping: Arc<AtomicBool>,
     completed: mpsc::Receiver<()>,
 }
 
-struct ReaderCompletion {
+struct EndpointCompletion {
     completed: Option<mpsc::Sender<()>>,
 }
 
-impl ReaderShutdown {
-    fn new() -> (Self, ReaderCompletion) {
+impl EndpointShutdown {
+    fn new() -> (Self, EndpointCompletion) {
         let (completed_tx, completed) = mpsc::channel();
         (
             Self {
                 stopping: Arc::new(AtomicBool::new(false)),
                 completed,
             },
-            ReaderCompletion {
+            EndpointCompletion {
                 completed: Some(completed_tx),
             },
         )
@@ -305,7 +305,7 @@ impl ReaderShutdown {
     }
 }
 
-impl Drop for ReaderCompletion {
+impl Drop for EndpointCompletion {
     fn drop(&mut self) {
         if let Some(completed) = self.completed.take() {
             let _ = completed.send(());
@@ -365,13 +365,15 @@ impl ShutdownReceipt {
 /// returned and the reader thread releases it.
 pub struct PtyReaderEndpoint {
     reader: PtyReader,
-    _completion: ReaderCompletion,
+    _completion: EndpointCompletion,
     observer: Option<OutputObserver>,
 }
 
-/// Write-only PTY input endpoint for the terminal UI thread.
+/// Write-only PTY input endpoint that acknowledges shutdown after its writer
+/// thread stops and drops it.
 pub struct PtyWriter {
     writer: RawPtyWriter,
+    _completion: EndpointCompletion,
 }
 
 /// Opaque owner for PTY resize and shutdown resources.
@@ -380,7 +382,8 @@ pub struct PtyWriter {
 /// capability-oriented so platform handles never cross the crate boundary.
 pub struct PtyControl {
     pty: Option<RawPty>,
-    reader_shutdown: Option<ReaderShutdown>,
+    reader_shutdown: Option<EndpointShutdown>,
+    writer_shutdown: Option<EndpointShutdown>,
 }
 
 impl PtyEndpoints {
@@ -390,7 +393,8 @@ impl PtyEndpoints {
             RawPty::spawn_shell(PtySize::from_terminal(size)?, command)?;
         let launch_provenance = pty.launch_provenance().clone();
         let osc7577_token = pty.osc7577_token().cloned();
-        let (reader_shutdown, completion) = ReaderShutdown::new();
+        let (reader_shutdown, reader_completion) = EndpointShutdown::new();
+        let (writer_shutdown, writer_completion) = EndpointShutdown::new();
         let (reader, writer, pty) = pty.into_endpoints(reader);
         Ok(Self {
             shell_name,
@@ -398,13 +402,17 @@ impl PtyEndpoints {
             osc7577_token,
             reader: Some(PtyReaderEndpoint {
                 reader,
-                _completion: completion,
+                _completion: reader_completion,
                 observer: None,
             }),
-            writer: Some(PtyWriter { writer }),
+            writer: Some(PtyWriter {
+                writer,
+                _completion: writer_completion,
+            }),
             control: Some(PtyControl {
                 pty: Some(pty),
                 reader_shutdown: Some(reader_shutdown),
+                writer_shutdown: Some(writer_shutdown),
             }),
         })
     }
@@ -489,7 +497,7 @@ impl Read for PtyReaderEndpoint {
 
 impl Write for PtyWriter {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.writer.write(buffer).map_err(endpoint_io_error)
+        self.writer.write(buffer).map_err(reader_io_error)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -540,11 +548,12 @@ impl PtyControl {
             .resize(PtySize::from_terminal(size)?)
     }
 
-    /// Transfers the PTY and terminal reader to the platform shutdown reaper.
+    /// Transfers the PTY, terminal reader, and optional terminal writer to the
+    /// platform shutdown reaper.
     ///
-    /// This never waits on the UI thread. On Windows the reaper first cancels
-    /// the blocking reader and observes its completion before ConPTY is closed.
-    pub fn shutdown(mut self, reader: JoinHandle<()>) {
+    /// This never waits on the UI thread. On Windows the reaper cancels blocking
+    /// reader/writer I/O and observes their completion before ConPTY is closed.
+    pub fn shutdown(mut self, reader: JoinHandle<()>, writer: Option<JoinHandle<()>>) {
         let pty = self
             .pty
             .take()
@@ -553,17 +562,22 @@ impl PtyControl {
             .reader_shutdown
             .take()
             .expect("pty control must retain its reader shutdown protocol");
-        RawPty::shutdown(pty, reader, reader_shutdown);
+        let writer_shutdown = self
+            .writer_shutdown
+            .take()
+            .expect("pty control must retain its writer shutdown protocol");
+        RawPty::shutdown(pty, reader, reader_shutdown, writer, writer_shutdown);
     }
-    /// Closes a PTY whose reader thread was never started (e.g. thread spawn failed).
+    /// Closes a PTY whose reader/writer threads were never started (e.g. thread spawn failed).
     ///
     /// # Safety
-    /// The caller must guarantee that no thread has started reading this PTY.
-    /// After a reader starts, use `shutdown(reader)` so the platform reaper
-    /// observes its completion before closing ConPTY.
+    /// The caller must guarantee that no thread has started reading or writing this PTY.
+    /// After a reader starts, use `shutdown(reader, writer)` so the platform reaper
+    /// observes completion before closing ConPTY.
     pub unsafe fn shutdown_unstarted(mut self) {
         drop(self.pty.take());
         drop(self.reader_shutdown.take());
+        drop(self.writer_shutdown.take());
     }
 }
 
@@ -578,10 +592,6 @@ impl Drop for PtyControl {
             std::mem::forget(pty);
         }
     }
-}
-
-fn endpoint_io_error(error: anyhow::Error) -> io::Error {
-    io::Error::other(error)
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────

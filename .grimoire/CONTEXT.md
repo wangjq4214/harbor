@@ -134,6 +134,10 @@ Project-specific domain concepts, domain boundaries, and terminology. Code-deriv
 - **Definition:** DEC private mode `?2026` batching terminal output via a saturating session-owned nesting counter while forcing presentation every 100 ms in the Runtime scheduler ([ADR 0022](./adr/0022-synchronized-output-presentation-recovery.md)).
 - **Constraints:** `RIS` and session-close clear the counter; `DECSTR` preserves it.
 
+### Asynchronous PTY Writer
+- **Definition:** Dedicated `harbor-terminal-writer` thread paired with a dual-bounded `PtyWriteQueue` (`1 MiB` total payload bytes and `256` items) and `64 KiB` Windows ConPTY anonymous pipes so PTY writes never block the `Harbor Server` event loop ([ADR 0149](./adr/0149-async-bounded-pty-writer-and-conpty-pipe-buffers.md)).
+- **Constraints:** Trailing VT `MouseMove` reports coalesce in-place and drop silently (`Ok(false)`) when saturated without dropping button/wheel events; normal inputs return `PtyWriteError::Backpressure` plus rate-limited (`1 s`) warning logs without retiring sessions; session teardown closes the queue and cancels blocked `WriteFile` calls via `CancelSynchronousIo` off the event loop.
+
 ## Configuration, Profiles & Client-Server Architecture
 
 ### TOML User Settings
@@ -179,9 +183,9 @@ Project-specific domain concepts, domain boundaries, and terminology. Code-deriv
 - **Constraints:** Persistent definitions write to an isolated local `tab-groups.json` (never `config.toml` or auto-relaunched shells). Ordinary new-tab directory precedence inside the active pane's own group is validated local active-pane `OSC 9;9`/`OSC 7` CWD -> `default_directory` -> `[shell].directory` -> `~` (empty or non-active groups skip active-pane CWD).
 
 ### Broadcast Input
-- **Definition:** Opt-in per-tab mode (`ServerTab.broadcast_input`, default `false`) in `harbor-server` mirroring keyboard input, committed IME text, and confirmed paste across all panes of the active multi-pane tab ([ADR 0124](./adr/0124-server-authoritative-pane-ratios-and-broadcast-input-safety.md)).
+- **Definition:** Opt-in per-tab mode (`ServerTab.broadcast_input`, default `false`) in `harbor-server` mirroring keyboard input, committed IME text, and confirmed paste across all panes of the active multi-pane tab ([ADR 0124](./adr/0124-server-authoritative-pane-ratios-and-broadcast-input-safety.md), [ADR 0149](./adr/0149-async-bounded-pty-writer-and-conpty-pipe-buffers.md)).
 - **Synonyms:** Pane Sync
-- **Constraints:** Isolates IME preedit, pointer/selection, scroll, search, and other tabs; automatically clears on single-pane transition or maximize; requires visible warning borders, a persistent `BROADCAST` badge with one-click disable, and a tab-rail indicator.
+- **Constraints:** Isolates IME preedit, pointer/selection, scroll, search, and other tabs; automatically clears on single-pane transition or maximize; requires visible warning borders, a persistent `BROADCAST` badge with one-click disable, and a tab-rail indicator; PTY write backpressure on one pane logs a warning without aborting delivery to healthy panes in the same tab.
 
 ### Quick Pane Layout Presets
 - **Definition:** Server-authoritative multi-pane layout presets (`Equalize`, `Columns`, `Rows`, `Grid` for `4–6` panes, and `Main + Stack` for `3–6` panes at a `0.60 / 0.40` root split) strictly scoped to `2..=6`-pane tabs over `harbor-ipc` (`PROTOCOL_VERSION` 22) and exposed via 5 unbound palette-visible commands plus inline `PaneHoverPill` buttons ([ADR 0115](./adr/0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0124](./adr/0124-server-authoritative-pane-ratios-and-broadcast-input-safety.md), [ADR 0132](./adr/0132-opt-in-workspace-layout-and-session-restoration.md), [ADR 0135](./adr/0135-pane-maximize-affordances-and-drag-rearrangement.md)).

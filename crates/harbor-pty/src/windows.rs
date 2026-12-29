@@ -42,7 +42,11 @@ use ::windows::{
 };
 use anyhow::{Context as _, ensure};
 
-use crate::{PtySize, ReaderShutdown, ShellCommand};
+use crate::{EndpointShutdown, PtySize, ShellCommand};
+
+/// Buffer size for ConPTY anonymous pipes (64 KiB instead of Windows' ~4 KiB default)
+/// so transient input/output bursts do not immediately saturate the kernel pipe buffer.
+pub(crate) const CONPTY_PIPE_BUFFER_SIZE: u32 = 64 * 1024;
 
 /// Windows ConPTY session and the handles that must outlive the shell process.
 pub struct Pty {
@@ -285,39 +289,68 @@ impl Pty {
         }
     }
 
-    /// Transfers the complete shutdown ownership graph to one worker. The worker owns both the
-    /// reader and ConPTY until the reader acknowledges that it has released `output_read`.
-    pub(crate) fn shutdown(pty: Self, reader: JoinHandle<()>, reader_shutdown: ReaderShutdown) {
-        let shutdown_work = Arc::new(Mutex::new(Some((pty, reader, reader_shutdown))));
+    /// Transfers the complete shutdown ownership graph to one worker. The worker owns the
+    /// reader, optional writer thread, and ConPTY until the endpoints acknowledge that they
+    /// have released `output_read` and `input_write`.
+    pub(crate) fn shutdown(
+        pty: Self,
+        reader: JoinHandle<()>,
+        reader_shutdown: EndpointShutdown,
+        writer: Option<JoinHandle<()>>,
+        writer_shutdown: EndpointShutdown,
+    ) {
+        let shutdown_work = Arc::new(Mutex::new(Some((
+            pty,
+            reader,
+            reader_shutdown,
+            writer,
+            writer_shutdown,
+        ))));
         let worker_work = Arc::clone(&shutdown_work);
         let worker = std::thread::Builder::new()
             .name("harbor-pty-shutdown".into())
             .spawn(move || {
-                let (mut pty, reader, reader_shutdown) = worker_work
+                let (mut pty, reader, reader_shutdown, writer, writer_shutdown) = worker_work
                     .lock()
                     .expect("pty shutdown work lock poisoned")
                     .take()
                     .expect("pty shutdown worker started without work");
                 pty.terminate();
                 reader_shutdown.request_stop();
+                if writer.is_some() {
+                    writer_shutdown.request_stop();
+                }
 
-                if Self::wait_for_reader(
+                let (reader_done, writer_done) = Self::wait_for_endpoints(
                     &reader,
                     &reader_shutdown,
+                    writer.as_ref(),
+                    &writer_shutdown,
                     Instant::now() + Duration::from_secs(2),
-                ) {
-                    Self::finish_shutdown(pty, reader);
+                );
+                if reader_done && writer_done {
+                    Self::finish_shutdown(pty, reader, writer);
                 } else {
                     tracing::error!(
-                        "pty reader did not acknowledge shutdown within 2s; deferring to reaper"
+                        reader_done,
+                        writer_done,
+                        "pty endpoints did not acknowledge shutdown within 2s; deferring to reaper"
                     );
-                    Self::defer_to_reaper(pty, reader, reader_shutdown);
+                    Self::defer_to_reaper(
+                        pty,
+                        reader,
+                        reader_shutdown,
+                        writer,
+                        writer_shutdown,
+                        reader_done,
+                        writer_done,
+                    );
                 }
             });
 
         if let Err(error) = worker {
-            // Closing ConPTY while its reader may still use output_read is unsafe. Preserve the
-            // ownership graph for process teardown rather than reintroducing a UI-thread wait.
+            // Closing ConPTY while its reader/writer may still use pipe handles is unsafe.
+            // Preserve the ownership graph for process teardown rather than blocking the UI thread.
             tracing::error!(
                 ?error,
                 "failed to spawn pty shutdown worker; leaking session"
@@ -331,57 +364,128 @@ impl Pty {
         }
     }
 
-    fn wait_for_reader(
+    fn wait_for_endpoints(
         reader: &JoinHandle<()>,
-        reader_shutdown: &ReaderShutdown,
+        reader_shutdown: &EndpointShutdown,
+        writer: Option<&JoinHandle<()>>,
+        writer_shutdown: &EndpointShutdown,
         deadline: Instant,
-    ) -> bool {
+    ) -> (bool, bool) {
+        let mut reader_done = false;
+        let mut writer_done = writer.is_none();
         loop {
-            if let Err(error) = Self::cancel_reader(reader.as_raw_handle()) {
+            if !reader_done
+                && let Err(error) = Self::cancel_thread_io(reader.as_raw_handle(), "reader")
+            {
                 tracing::error!(
                     ?error,
                     "failed to interrupt terminal reader during shutdown"
                 );
             }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return false;
+            if !writer_done
+                && let Some(writer) = writer
+                && let Err(error) = Self::cancel_thread_io(writer.as_raw_handle(), "writer")
+            {
+                tracing::error!(
+                    ?error,
+                    "failed to interrupt terminal writer during shutdown"
+                );
             }
-            if reader_shutdown.wait_for_completion(remaining.min(Duration::from_millis(10))) {
-                return true;
+            if !reader_done {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                reader_done =
+                    reader_shutdown.wait_for_completion(remaining.min(Duration::from_millis(10)));
+            }
+            if !writer_done {
+                let wait = if reader_done {
+                    deadline
+                        .saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(10))
+                } else {
+                    Duration::ZERO
+                };
+                writer_done = writer_shutdown.wait_for_completion(wait);
+            }
+            if reader_done && writer_done {
+                return (true, true);
+            }
+            if Instant::now() >= deadline {
+                return (reader_done, writer_done);
             }
         }
     }
 
-    /// Runs only after the reader's completion acknowledgement was observed.
-    fn finish_shutdown(pty: Self, reader: JoinHandle<()>) {
-        // The acknowledgement is emitted only after `PtyReader` has been dropped, so this join
-        // cannot wait for another ReadFile and remains off the event-loop thread.
+    /// Runs only after the reader and optional writer completion acknowledgements were observed.
+    fn finish_shutdown(pty: Self, reader: JoinHandle<()>, writer: Option<JoinHandle<()>>) {
+        // Acknowledgements are emitted only after `PtyReader`/`PtyWriter` are dropped, so joins
+        // cannot block on another ReadFile/WriteFile and remain off the event-loop thread.
         let _ = reader.join();
+        if let Some(writer) = writer {
+            let _ = writer.join();
+        }
         pty.wait_for_exit();
         drop(pty);
     }
 
-    fn defer_to_reaper(pty: Self, reader: JoinHandle<()>, reader_shutdown: ReaderShutdown) {
-        let reaper_work = Arc::new(Mutex::new(Some((pty, reader, reader_shutdown))));
+    fn defer_to_reaper(
+        pty: Self,
+        reader: JoinHandle<()>,
+        reader_shutdown: EndpointShutdown,
+        writer: Option<JoinHandle<()>>,
+        writer_shutdown: EndpointShutdown,
+        mut reader_done: bool,
+        mut writer_done: bool,
+    ) {
+        let reaper_work = Arc::new(Mutex::new(Some((
+            pty,
+            reader,
+            reader_shutdown,
+            writer,
+            writer_shutdown,
+        ))));
         let worker_work = Arc::clone(&reaper_work);
         let reaper = std::thread::Builder::new()
             .name("harbor-pty-reaper".into())
             .spawn(move || {
-                let (pty, reader, reader_shutdown) = worker_work
+                let (pty, reader, reader_shutdown, writer, writer_shutdown) = worker_work
                     .lock()
                     .expect("pty reaper work lock poisoned")
                     .take()
                     .expect("pty reaper started without work");
 
-                // The reaper retains the complete graph until the same acknowledgement is
-                // observed, then performs the only JoinHandle::join call.
-                while !reader_shutdown.wait_for_completion(Duration::from_millis(10)) {
-                    if let Err(error) = Self::cancel_reader(reader.as_raw_handle()) {
-                        tracing::error!(?error, "failed to interrupt terminal reader in reaper");
+                // The reaper retains the complete graph until all acknowledgements are
+                // observed, then performs the JoinHandle::join calls.
+                while !(reader_done && writer_done) {
+                    if !reader_done {
+                        if let Err(error) = Self::cancel_thread_io(reader.as_raw_handle(), "reader")
+                        {
+                            tracing::error!(
+                                ?error,
+                                "failed to interrupt terminal reader in reaper"
+                            );
+                        }
+                        reader_done =
+                            reader_shutdown.wait_for_completion(Duration::from_millis(10));
+                    }
+                    if !writer_done {
+                        if let Some(writer) = writer.as_ref()
+                            && let Err(error) =
+                                Self::cancel_thread_io(writer.as_raw_handle(), "writer")
+                        {
+                            tracing::error!(
+                                ?error,
+                                "failed to interrupt terminal writer in reaper"
+                            );
+                        }
+                        let wait = if reader_done {
+                            Duration::from_millis(10)
+                        } else {
+                            Duration::ZERO
+                        };
+                        writer_done = writer_shutdown.wait_for_completion(wait);
                     }
                 }
-                Self::finish_shutdown(pty, reader);
+                Self::finish_shutdown(pty, reader, writer);
             });
 
         if let Err(error) = reaper {
@@ -398,16 +502,20 @@ impl Pty {
     /// Requests cancellation of the reader's current synchronous I/O operation.
     /// `ERROR_NOT_FOUND` means the reader is between reads and is not an error.
     pub(crate) fn interrupt_reader(&self, reader: &JoinHandle<()>) -> anyhow::Result<()> {
-        Self::cancel_reader(reader.as_raw_handle())
+        Self::cancel_thread_io(reader.as_raw_handle(), "reader")
     }
 
-    fn cancel_reader(reader_handle: std::os::windows::io::RawHandle) -> anyhow::Result<()> {
+    fn cancel_thread_io(
+        thread_handle: std::os::windows::io::RawHandle,
+        role: &str,
+    ) -> anyhow::Result<()> {
         unsafe {
-            if let Err(error) = CancelSynchronousIo(HANDLE(reader_handle as *mut _)) {
+            if let Err(error) = CancelSynchronousIo(HANDLE(thread_handle as *mut _)) {
                 if error.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) {
-                    tracing::debug!("reader had no synchronous I/O to cancel");
+                    tracing::debug!(role, "pty thread had no synchronous I/O to cancel");
                 } else {
-                    return Err(error).context("failed to cancel terminal reader I/O");
+                    return Err(error)
+                        .with_context(|| format!("failed to cancel terminal {role} I/O"));
                 }
             }
         }
@@ -842,7 +950,7 @@ impl OwnedHandle {
     fn pipe() -> anyhow::Result<(Self, Self)> {
         let mut read = HANDLE::default();
         let mut write = HANDLE::default();
-        unsafe { CreatePipe(&mut read, &mut write, None, 0) }?;
+        unsafe { CreatePipe(&mut read, &mut write, None, CONPTY_PIPE_BUFFER_SIZE) }?;
         Ok((Self::new(read), Self::new(write)))
     }
 

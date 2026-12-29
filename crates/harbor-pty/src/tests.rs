@@ -46,7 +46,7 @@ fn reader_stop_acknowledges_after_normal_read_without_reentry() {
         time::Duration,
     };
 
-    let (shutdown, completion) = ReaderShutdown::new();
+    let (shutdown, completion) = EndpointShutdown::new();
     let stopping = shutdown.stopping();
     let reads = Arc::new(AtomicUsize::new(0));
     let (normal_read_finished, wait_for_stop) = mpsc::channel();
@@ -106,7 +106,7 @@ fn shell_command_and_launch_provenance_debug_redact_environment_values() {
 
 #[test]
 fn reader_shutdown_wait_for_completion_times_out_until_completion_drops() {
-    let (shutdown, completion) = ReaderShutdown::new();
+    let (shutdown, completion) = EndpointShutdown::new();
     assert!(!shutdown.wait_for_completion(std::time::Duration::from_millis(10)));
     drop(completion);
     assert!(shutdown.wait_for_completion(std::time::Duration::from_millis(100)));

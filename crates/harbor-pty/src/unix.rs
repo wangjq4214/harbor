@@ -2,7 +2,7 @@ use std::{io, thread::JoinHandle};
 
 use anyhow::bail;
 
-use crate::{PtySize, ReaderShutdown, ShellCommand};
+use crate::{EndpointShutdown, PtySize, ShellCommand};
 
 pub struct Pty;
 
@@ -62,9 +62,19 @@ impl Pty {
         anyhow::bail!("PTY reader interruption is not implemented on unix")
     }
 
-    pub(crate) fn shutdown(_pty: Self, reader: JoinHandle<()>, reader_shutdown: ReaderShutdown) {
+    pub(crate) fn shutdown(
+        _pty: Self,
+        reader: JoinHandle<()>,
+        reader_shutdown: EndpointShutdown,
+        writer: Option<JoinHandle<()>>,
+        writer_shutdown: EndpointShutdown,
+    ) {
         reader_shutdown.request_stop();
+        writer_shutdown.request_stop();
         let _ = reader.join();
+        if let Some(writer) = writer {
+            let _ = writer.join();
+        }
     }
 }
 

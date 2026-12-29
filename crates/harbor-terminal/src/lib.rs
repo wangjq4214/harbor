@@ -100,6 +100,30 @@ pub mod prelude {
     };
 }
 
+/// Internal helpers used by `examples/pty_io_bench.rs` to attach custom
+/// reader/writer endpoints without spawning a real OS PTY.
+#[doc(hidden)]
+pub mod __bench {
+    use std::io::{Read, Write};
+
+    pub fn attach_custom_io<R, W>(
+        terminal: crate::Terminal,
+        reader: R,
+        writer: W,
+    ) -> anyhow::Result<crate::Terminal>
+    where
+        R: Read + Send + 'static,
+        W: Write + Send + 'static,
+    {
+        anyhow::ensure!(
+            !terminal.io.has_session(),
+            "terminal session already attached"
+        );
+        let io = crate::io::TerminalIo::try_new(reader, writer, None, || true)?;
+        Ok(terminal.attach_io(io))
+    }
+}
+
 // Layer 0 core root exports.
 use events::{ClipboardDelivery, CommandStatus, ProgramStatus, ProgressState};
 use harbor_pty::PtyEndpoints;
@@ -109,6 +133,7 @@ use input::{
     MouseTrackingMode, Preedit, TerminalEvent, TerminalEventOutcome, TerminalFocusEvent,
     TerminalKey, TerminalKeyboardEvent, TerminalPointerEvent,
 };
+pub use io::PtyWriteError;
 use io::TerminalIo;
 use layout::RenderViewport;
 pub use model::{TerminalSize, TerminalSnapshot, UpdateDamage};
@@ -641,9 +666,19 @@ impl Terminal {
         self.io.drain_output_events()
     }
 
-    /// Writes bytes synchronously to the terminal's PTY input endpoint.
+    /// Enqueues bytes onto the terminal's non-blocking PTY writer queue.
     pub fn write_pty(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
         self.io.write_pty(bytes)
+    }
+
+    #[doc(hidden)]
+    pub fn wait_for_pty_writer_idle(&self, timeout: std::time::Duration) -> bool {
+        self.io.wait_for_writer_idle(timeout)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flush_pty_writer_for_test(&self) -> bool {
+        self.io.flush_writer_for_test()
     }
 
     /// Drains new output, encodes a terminal event using current modes, and writes it to the PTY.

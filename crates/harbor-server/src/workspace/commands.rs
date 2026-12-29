@@ -71,16 +71,25 @@ impl ServerWorkspace {
             vec![session_id]
         };
 
+        let is_broadcast = targets.len() > 1;
         let mut updates = Vec::new();
         let mut effects = Vec::new();
         for target_id in targets {
             let Some(session) = self.sessions.get_mut(&target_id) else {
                 continue;
             };
-            let outcome = session
-                .terminal
-                .handle_event_with_outcome(event.clone())
-                .context("terminal handle_event")?;
+            let outcome = match session.terminal.handle_event_with_outcome(event.clone()) {
+                Ok(outcome) => outcome,
+                Err(err) if is_broadcast => {
+                    tracing::warn!(
+                        session_id = target_id.0,
+                        %err,
+                        "broadcast terminal input failed for pane"
+                    );
+                    continue;
+                }
+                Err(err) => return Err(err).context("terminal handle_event"),
+            };
             if let Some(text) = outcome.clipboard_text {
                 effects.push(HostEffectDto::SetClipboard(text));
             }
@@ -95,16 +104,42 @@ impl ServerWorkspace {
     }
 
     pub fn handle_paste(&mut self, session_id: SessionIdDto, text: &str) -> Result<()> {
-        for target_id in self.broadcast_target_sessions(session_id) {
+        let targets = self.broadcast_target_sessions(session_id);
+        self.broadcast_write(&targets, "broadcast paste failed for pane", |session| {
+            session.write_paste(text)
+        })
+    }
+
+    fn broadcast_write(
+        &mut self,
+        targets: &[SessionIdDto],
+        warn_message: &'static str,
+        mut write: impl FnMut(&mut super::ServerSession) -> Result<()>,
+    ) -> Result<()> {
+        let is_broadcast = targets.len() > 1;
+        let mut first_err: Option<anyhow::Error> = None;
+        for &target_id in targets {
             let Some(session) = self.sessions.get_mut(&target_id) else {
                 continue;
             };
-            session.write_paste(text)?;
+            if let Err(err) = write(session) {
+                if is_broadcast {
+                    tracing::warn!(session_id = target_id.0, %err, "{warn_message}");
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                } else {
+                    return Err(err);
+                }
+            }
+        }
+        if let Some(err) = first_err {
+            return Err(err);
         }
         Ok(())
     }
 
-    /// Formats dropped local paths for the targeted pane's shell, switches focus to
+    /// Formats dropped local paths for each targeted pane's shell, switches focus to
     /// that pane if needed, and injects strictly into that pane (bypassing broadcast).
     pub fn handle_drop_paths(
         &mut self,
@@ -152,19 +187,20 @@ impl ServerWorkspace {
         }
 
         let paths = [path.to_owned()];
-        for target_id in self.broadcast_target_sessions(session_id) {
-            let Some(session) = self.sessions.get_mut(&target_id) else {
-                continue;
-            };
-            let flavor = effective_session_flavor(session);
-            if flavor == super::path_escape::ShellPathFlavor::RemoteSsh {
-                continue;
-            }
-            let formatted = super::path_escape::format_paths_for_shell(flavor, &paths)
-                .map_err(|err| anyhow!("{err}"))?;
-            session.write_paste(&formatted)?;
-        }
-        Ok(())
+        let targets = self.broadcast_target_sessions(session_id);
+        self.broadcast_write(
+            &targets,
+            "broadcast clipboard image paste failed for pane",
+            |session| {
+                let flavor = effective_session_flavor(session);
+                if flavor == super::path_escape::ShellPathFlavor::RemoteSsh {
+                    return Ok(());
+                }
+                let formatted = super::path_escape::format_paths_for_shell(flavor, &paths)
+                    .map_err(|err| anyhow!("{err}"))?;
+                session.write_paste(&formatted)
+            },
+        )
     }
 
     pub fn set_pane_geometries(&mut self, geometries: Vec<PaneGeometryDto>) {

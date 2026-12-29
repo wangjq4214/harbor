@@ -98,6 +98,7 @@ fn ctrl_shift_c_is_encoded_after_copy_migration() {
         .expect("terminal input should be encoded");
 
     assert_eq!(outcome.clipboard_text, None);
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(written.lock().unwrap().as_slice(), b"\x03");
 }
 
@@ -205,6 +206,7 @@ fn bare_navigation_keys_encode_after_scroll_migration() {
     }
 
     assert_eq!(terminal.screen().view_offset(), before);
+    assert!(terminal.flush_pty_writer_for_test());
     assert!(!written.lock().unwrap().is_empty());
 }
 
@@ -494,6 +496,7 @@ fn modified_or_alt_screen_navigation_encodes_to_pty() {
         )))
         .unwrap();
     assert_eq!(terminal.screen().view_offset(), 0);
+    assert!(terminal.flush_pty_writer_for_test());
     assert!(!written.lock().unwrap().is_empty());
     written.lock().unwrap().clear();
 
@@ -505,6 +508,7 @@ fn modified_or_alt_screen_navigation_encodes_to_pty() {
             TerminalModifiers::default(),
         )))
         .unwrap();
+    assert!(terminal.flush_pty_writer_for_test());
     assert!(!written.lock().unwrap().is_empty());
 }
 
@@ -913,6 +917,7 @@ fn should_encode_navigation_to_pty_when_ctrl_or_alt_modifier_set() {
         )))
         .unwrap();
     assert_eq!(terminal.screen().view_offset(), 0);
+    assert!(terminal.flush_pty_writer_for_test());
     assert!(!written.lock().unwrap().is_empty());
     written.lock().unwrap().clear();
 
@@ -927,6 +932,7 @@ fn should_encode_navigation_to_pty_when_ctrl_or_alt_modifier_set() {
         )))
         .unwrap();
     assert_eq!(terminal.screen().view_offset(), 0);
+    assert!(terminal.flush_pty_writer_for_test());
     assert!(!written.lock().unwrap().is_empty());
 }
 
@@ -958,6 +964,7 @@ fn queued_output_updates_modes_before_input_encoding() {
         )))
         .unwrap();
 
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(written.lock().unwrap().as_slice(), b"\x1bOA\x1bOq");
 }
 
@@ -1187,6 +1194,7 @@ fn standalone_modifier_and_lock_keys_preserve_selection_while_regular_keys_clear
         .unwrap();
     assert!(outcome.redraw);
     assert!(!terminal.has_non_empty_selection());
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(&*written.lock().unwrap(), b"a");
 }
 

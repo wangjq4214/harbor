@@ -6,6 +6,7 @@ fn queued_capability_queries_reach_the_reply_writer_with_exact_bytes() {
     let (mut terminal, written, wake_rx) = terminal_with_io(std::io::Cursor::new(queries));
     wait_for_pty_wake(&wake_rx);
     terminal.drain_pty();
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(
         written.lock().unwrap().as_slice(),
         b"\x1b[?62;6;17;22;28c\x1b[>1;1;0c\x1b[0n\x1b[1;1R\x1b[?1;1R\x1b[?1;2$y\x1bP1$r0m\x1b\\\x1bP1+r544E=787465726D2D323536636F6C6F72;436F=323536;636F6C6F7273=323536;5538=31;7538\x1b\\"
@@ -42,6 +43,7 @@ fn queued_smkx_rmkx_select_terminfo_cursor_home_and_end_encoding_before_input() 
                 )))
                 .unwrap();
         }
+        assert!(terminal.flush_pty_writer_for_test());
         assert_eq!(written.lock().unwrap().as_slice(), expected);
     }
 }
@@ -376,6 +378,7 @@ fn sgr_mouse_routes_cell_coordinates_button_state_and_vt_capture_to_pty() {
         .unwrap();
 
     assert_eq!(up.release_pointer, Some(7));
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(
         written.lock().unwrap().as_slice(),
         b"\x1b[<0;3;2M\x1b[<32;8;2M\x1b[<0;1;1m"
@@ -392,6 +395,7 @@ fn sgr_mouse_routes_cell_coordinates_button_state_and_vt_capture_to_pty() {
         )))
         .unwrap();
     assert_eq!(legacy.capture_pointer, Some(8));
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(&written.lock().unwrap()[before..], b"\x1b[M\x20\x21\x21");
     let before = written.lock().unwrap().len();
 
@@ -416,6 +420,7 @@ fn sgr_mouse_routes_cell_coordinates_button_state_and_vt_capture_to_pty() {
         )))
         .unwrap();
     assert_eq!(local.capture_pointer, Some(10));
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(written.lock().unwrap().len(), before);
 }
 
@@ -473,6 +478,7 @@ fn focus_event_drains_queued_mode_and_reset_changes_before_reporting() {
             .handle_event(TerminalEvent::Focus(TerminalFocusEvent::Gained))
             .unwrap();
 
+        assert!(terminal.flush_pty_writer_for_test());
         assert_eq!(
             written.lock().unwrap().as_slice(),
             expected,
@@ -521,6 +527,7 @@ fn direct_widget_input_writes_all_encoded_bytes() {
         .handle_event(TerminalEvent::Focus(TerminalFocusEvent::Lost))
         .unwrap();
 
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(
         written.lock().unwrap().as_slice(),
         [b"\x03".as_slice(), "語".as_bytes(), b"\x1bx".as_slice()].concat()
@@ -613,6 +620,7 @@ fn should_write_application_keypad_enter_from_widget_event() {
     terminal.handle_event(event).unwrap();
 
     // Assert
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(written.lock().unwrap().as_slice(), b"\x1bOM");
 }
 
@@ -644,6 +652,7 @@ fn should_ignore_unsuitable_widget_events() {
     }
 
     // Assert
+    assert!(terminal.flush_pty_writer_for_test());
     assert!(written.lock().unwrap().is_empty());
 }
 
@@ -664,7 +673,10 @@ fn should_propagate_writer_errors_for_encodable_widget_events() {
         TerminalModifiers::default(),
     ));
 
-    // Act
+    // Act: first write enqueues asynchronously; once the writer thread observes the
+    // underlying failure it closes the queue and subsequent writes report WriterClosed.
+    terminal.handle_event(event.clone()).unwrap();
+    assert!(terminal.flush_pty_writer_for_test());
     let result = terminal.handle_event(event);
 
     // Assert
@@ -730,8 +742,11 @@ fn focus_reporting_propagates_writer_errors() {
     terminal.process_output(b"\x1b[?1004h");
 
     let result = terminal.handle_event(TerminalEvent::Focus(TerminalFocusEvent::Gained));
+    assert!(result.is_ok());
+    assert!(terminal.flush_pty_writer_for_test());
+    let second = terminal.handle_event(TerminalEvent::Focus(TerminalFocusEvent::Lost));
 
-    assert!(result.is_err());
+    assert!(second.is_err());
 }
 
 #[test]
@@ -824,5 +839,6 @@ fn terminal_input_returns_scrollback_to_live_viewport() {
         .unwrap();
 
     assert_eq!(terminal.screen().view_offset(), 0);
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(written.lock().unwrap().as_slice(), b"x");
 }

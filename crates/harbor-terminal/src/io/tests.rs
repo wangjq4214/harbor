@@ -106,19 +106,18 @@ fn bounded_drain_rewakes_and_preserves_order_through_synchronized_output_and_eof
     let (commands, _command_rx) = mpsc::channel();
     let (wake_tx, wake_rx) = mpsc::channel();
     let wake_pending = Arc::new(AtomicBool::new(true));
-    let mut io = TerminalIo::with_session(TerminalSession::with_pty(TerminalPty {
-        output: Some(output),
-        recycle: ReaderRecycle::default(),
+    let mut io = TerminalIo::with_session(TerminalSession::with_pty(TerminalPty::new_test_stub(
+        Some(output),
+        ReaderRecycle::default(),
         commands,
-        writer: Box::new(std::io::sink()),
-        reader: None,
-        control: None,
-        wake_pending: Arc::clone(&wake_pending),
-        wake: Arc::new(Mutex::new(move || wake_tx.send(()).is_ok())),
-        next_barrier_epoch: 1,
-        test_interrupt: None,
-        barrier_timeout: RESIZE_BARRIER_TIMEOUT,
-    }));
+        std::io::sink(),
+        None,
+        Arc::clone(&wake_pending),
+        Arc::new(Mutex::new(move || wake_tx.send(()).is_ok())),
+        1,
+        None,
+        RESIZE_BARRIER_TIMEOUT,
+    )));
     tx.send(ReaderEvent::Bytes(b"\x1b[?2026h".to_vec().into()))
         .unwrap();
     for _ in 1..PTY_DRAIN_EVENT_BUDGET {
@@ -159,19 +158,18 @@ fn exact_budget_empty_queue_rearms_for_later_producer_wake() {
     let (commands, _command_rx) = mpsc::channel();
     let (wake_tx, wake_rx) = mpsc::channel();
     let wake_pending = Arc::new(AtomicBool::new(true));
-    let mut io = TerminalIo::with_session(TerminalSession::with_pty(TerminalPty {
-        output: Some(output),
-        recycle: ReaderRecycle::default(),
+    let mut io = TerminalIo::with_session(TerminalSession::with_pty(TerminalPty::new_test_stub(
+        Some(output),
+        ReaderRecycle::default(),
         commands,
-        writer: Box::new(std::io::sink()),
-        reader: None,
-        control: None,
-        wake_pending: Arc::clone(&wake_pending),
-        wake: Arc::new(Mutex::new(move || wake_tx.send(()).is_ok())),
-        next_barrier_epoch: 1,
-        test_interrupt: None,
-        barrier_timeout: RESIZE_BARRIER_TIMEOUT,
-    }));
+        std::io::sink(),
+        None,
+        Arc::clone(&wake_pending),
+        Arc::new(Mutex::new(move || wake_tx.send(()).is_ok())),
+        1,
+        None,
+        RESIZE_BARRIER_TIMEOUT,
+    )));
     for _ in 0..PTY_DRAIN_EVENT_BUDGET {
         tx.send(ReaderEvent::Bytes(b"x".to_vec().into())).unwrap();
     }
@@ -307,24 +305,24 @@ fn osc52_resize_barrier_streams_refilling_queue_on_success_and_failure() {
         });
         full_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         let replies = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let mut io = TerminalIo::with_session(TerminalSession::with_pty(TerminalPty {
-            output: Some(output),
-            recycle: ReaderRecycle::default(),
-            commands,
-            writer: Box::new(RecordingWriter(Arc::clone(&replies))),
-            reader: Some(reader),
-            control: None,
-            wake_pending: Arc::new(AtomicBool::new(true)),
-            wake: Arc::new(Mutex::new(|| true)),
-            next_barrier_epoch: 7,
-            test_interrupt: Some(Arc::new(move |_| {
-                if interrupt_failure {
-                    anyhow::bail!("injected interrupt failure");
-                }
-                Ok(())
-            })),
-            barrier_timeout: Duration::from_secs(5),
-        }));
+        let mut io =
+            TerminalIo::with_session(TerminalSession::with_pty(TerminalPty::new_test_stub(
+                Some(output),
+                ReaderRecycle::default(),
+                commands,
+                RecordingWriter(Arc::clone(&replies)),
+                Some(reader),
+                Arc::new(AtomicBool::new(true)),
+                Arc::new(Mutex::new(|| true)),
+                7,
+                Some(Arc::new(move |_| {
+                    if interrupt_failure {
+                        anyhow::bail!("injected interrupt failure");
+                    }
+                    Ok(())
+                })),
+                Duration::from_secs(5),
+            )));
         let mut screen = Screen::new(3, 20);
         let mut pointer = PointerInteraction::default();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -648,8 +646,16 @@ fn hidden_engine_retains_session_endpoints_until_close() {
     tabs[0].write_pty(b"still alive").unwrap();
 
     // Close only that tab. The session owns both endpoint lifetimes; its
-    // parked reader is unparked and exits rather than leaking a thread.
+    // parked reader is unparked and its writer queue closes so both exit.
     tabs.remove(0);
+    let drop_deadline = Instant::now() + Duration::from_secs(1);
+    while writer_drops.load(Ordering::SeqCst) == 0 {
+        assert!(
+            Instant::now() < drop_deadline,
+            "writer endpoint was not dropped on session teardown"
+        );
+        std::thread::yield_now();
+    }
     assert_eq!(writer_drops.load(Ordering::SeqCst), 1);
     dropped_rx.recv_timeout(Duration::from_secs(1)).unwrap();
     assert_eq!(tabs[0].row_text(0), "active  ");
@@ -687,19 +693,18 @@ fn empty_reader_chunk_drains_pending_replies_without_snapping_review() {
     let (tx, output) = mpsc::sync_channel(2);
     let (commands, _command_rx) = mpsc::channel();
     let replies = Arc::new(Mutex::new(Vec::new()));
-    let mut io = TerminalIo::with_session(TerminalSession::with_pty(TerminalPty {
-        output: Some(output),
-        recycle: ReaderRecycle::default(),
+    let mut io = TerminalIo::with_session(TerminalSession::with_pty(TerminalPty::new_test_stub(
+        Some(output),
+        ReaderRecycle::default(),
         commands,
-        writer: Box::new(RecordingWriter(Arc::clone(&replies))),
-        reader: None,
-        control: None,
-        wake_pending: Arc::new(AtomicBool::new(true)),
-        wake: Arc::new(Mutex::new(|| true)),
-        next_barrier_epoch: 1,
-        test_interrupt: None,
-        barrier_timeout: RESIZE_BARRIER_TIMEOUT,
-    }));
+        RecordingWriter(Arc::clone(&replies)),
+        None,
+        Arc::new(AtomicBool::new(true)),
+        Arc::new(Mutex::new(|| true)),
+        1,
+        None,
+        RESIZE_BARRIER_TIMEOUT,
+    )));
     let mut screen = Screen::new(2, 8);
     let mut pointer = PointerInteraction::new();
     io.feed_pty_output(&mut screen, &mut pointer, b"one\r\ntwo\r\nthree\r\nfour");
@@ -709,13 +714,16 @@ fn empty_reader_chunk_drains_pending_replies_without_snapping_review() {
     assert!(review_offset > 0);
     io.feed_pty_output_snapped(&mut screen, &mut pointer, b"");
     assert_eq!(screen.view_offset(), review_offset);
+    assert!(io.flush_writer_for_test());
     assert!(replies.lock().unwrap().is_empty());
 
     tx.send(ReaderEvent::Bytes(Vec::new().into())).unwrap();
     assert!(io.drain(&mut screen, &mut pointer));
     assert_eq!(screen.view_offset(), review_offset);
+    assert!(io.flush_writer_for_test());
     assert_eq!(*replies.lock().unwrap(), b"\x1b[1;2R");
     assert!(!io.drain(&mut screen, &mut pointer));
+    assert!(io.flush_writer_for_test());
     assert_eq!(*replies.lock().unwrap(), b"\x1b[1;2R");
 
     // A query split across chunks and an alt-screen exit retain reply order.
@@ -725,11 +733,13 @@ fn empty_reader_chunk_drains_pending_replies_without_snapping_review() {
     .unwrap();
     assert!(io.drain(&mut screen, &mut pointer));
     assert!(screen.is_alt());
+    assert!(io.flush_writer_for_test());
     assert_eq!(*replies.lock().unwrap(), b"\x1b[1;2R");
     tx.send(ReaderEvent::Bytes(b"n\x1b[?47l\x1b[6n".to_vec().into()))
         .unwrap();
     assert!(io.drain(&mut screen, &mut pointer));
     assert!(!screen.is_alt());
+    assert!(io.flush_writer_for_test());
     assert_eq!(*replies.lock().unwrap(), b"\x1b[1;2R\x1b[2;3R\x1b[1;2R");
     assert!(!io.drain(&mut screen, &mut pointer));
 }
@@ -1194,6 +1204,7 @@ fn real_drain_recycles_after_protocol_replies_without_losing_queries() {
         .unwrap()
         .join()
         .unwrap();
+    assert!(io.flush_writer_for_test());
     assert_eq!(replies.load(Ordering::SeqCst), CHUNKS);
     assert_eq!(reads.load(Ordering::SeqCst), CHUNKS + 1);
 }
@@ -1266,6 +1277,7 @@ fn win32_input_mode_modifier_and_key_up_forward_bytes_without_snapping_scrollbac
         terminal
             .handle_event(TerminalEvent::Keyboard(event))
             .unwrap();
+        assert!(terminal.flush_pty_writer_for_test());
         assert!(
             !written.lock().unwrap().is_empty(),
             "expected win32-input-mode bytes to be forwarded"
@@ -1285,6 +1297,7 @@ fn win32_input_mode_modifier_and_key_up_forward_bytes_without_snapping_scrollbac
             mods,
         )))
         .unwrap();
+    assert!(terminal.flush_pty_writer_for_test());
     assert!(!written.lock().unwrap().is_empty());
     assert_eq!(terminal.screen().view_offset(), 0);
     terminal.process_output(b"after-input\r\n");
@@ -1308,6 +1321,7 @@ fn kitty_keyboard_modifier_and_key_up_preserve_scrollback_while_input_and_ime_sn
         terminal
             .handle_event(TerminalEvent::Keyboard(event))
             .unwrap();
+        assert!(terminal.flush_pty_writer_for_test());
         assert!(
             !written.lock().unwrap().is_empty(),
             "expected kitty keyboard bytes to be forwarded"
@@ -1322,8 +1336,140 @@ fn kitty_keyboard_modifier_and_key_up_preserve_scrollback_while_input_and_ime_sn
             "hi".to_owned(),
         )))
         .unwrap();
+    assert!(terminal.flush_pty_writer_for_test());
     assert_eq!(written.lock().unwrap().as_slice(), b"hi");
     assert_eq!(terminal.screen().view_offset(), 0);
     terminal.process_output(b"after-ime\r\n");
     assert_eq!(terminal.screen().view_offset(), 0);
+}
+
+#[test]
+fn write_pty_is_non_blocking_under_backpressure_coalesces_or_drops_mouse_move_and_drops_cleanly() {
+    use crate::input::{TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase};
+    use crate::io::writer::PTY_WRITE_QUEUE_MAX_BYTES;
+    use crate::render::RenderViewport;
+
+    struct BlockingWriter {
+        entered: Mutex<Option<mpsc::Sender<()>>>,
+        release: Mutex<mpsc::Receiver<()>>,
+        bytes_written: Arc<AtomicUsize>,
+    }
+    impl Write for BlockingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if let Some(tx) = self.entered.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            let _ = self.release.lock().unwrap().recv();
+            self.bytes_written.fetch_add(buf.len(), Ordering::SeqCst);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let bytes_written = Arc::new(AtomicUsize::new(0));
+    let mut terminal = crate::Terminal::new_headless_with_io(
+        10,
+        20,
+        std::io::empty(),
+        BlockingWriter {
+            entered: Mutex::new(Some(entered_tx)),
+            release: Mutex::new(release_rx),
+            bytes_written: Arc::clone(&bytes_written),
+        },
+        || true,
+    );
+    terminal
+        .pointer
+        .set_viewport(RenderViewport::with_padding(10.0, 20.0, 0.0));
+    terminal.put_bytes(b"\x1b[?1003;1006h");
+
+    // 1. First write enters BlockingWriter::write and blocks the writer thread.
+    terminal.write_pty(b"head").unwrap();
+    entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    // 2. Subsequent writes do not block even while the writer thread is stalled.
+    let started = Instant::now();
+    for _ in 0..crate::io::writer::PTY_WRITE_QUEUE_MAX_ITEMS {
+        terminal.write_pty(b"x").unwrap();
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "write_pty must not block on stalled writer"
+    );
+    let err = terminal.write_pty(b"overflow").unwrap_err();
+    assert!(
+        matches!(
+            err.downcast_ref::<PtyWriteError>(),
+            Some(PtyWriteError::Backpressure {
+                queued_items,
+                ..
+            }) if *queued_items == crate::io::writer::PTY_WRITE_QUEUE_MAX_ITEMS
+        ),
+        "expected item-count backpressure error, got {err:?}"
+    );
+
+    // 3. VT MouseMove drops silently under backpressure; MouseDown returns Backpressure Err.
+    let move_outcome = terminal
+        .handle_event_with_outcome(TerminalEvent::Pointer(TerminalPointerEvent::new(
+            (20.0, 20.0),
+            TerminalPointerPhase::Move,
+            TerminalPointerButton::None,
+            1,
+        )))
+        .expect("mouse move must be dropped silently when queue is full");
+    let _ = move_outcome;
+    let down_err = terminal
+        .handle_event_with_outcome(TerminalEvent::Pointer(TerminalPointerEvent::new(
+            (20.0, 20.0),
+            TerminalPointerPhase::Down,
+            TerminalPointerButton::Left,
+            1,
+        )))
+        .unwrap_err();
+    assert!(matches!(
+        down_err.downcast_ref::<PtyWriteError>(),
+        Some(PtyWriteError::Backpressure { .. })
+    ));
+
+    // 4. Drop returns immediately without blocking on the stalled writer; unblocking lets it exit.
+    let drop_started = Instant::now();
+    drop(terminal);
+    assert!(
+        drop_started.elapsed() < Duration::from_secs(1),
+        "dropping terminal with blocked writer must not stall"
+    );
+    drop(release_tx);
+
+    // 5. Verify byte-budget limit (1 MiB) as well.
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let mut byte_terminal = crate::Terminal::new_headless_with_io(
+        10,
+        20,
+        std::io::empty(),
+        BlockingWriter {
+            entered: Mutex::new(Some(entered_tx)),
+            release: Mutex::new(release_rx),
+            bytes_written: Arc::new(AtomicUsize::new(0)),
+        },
+        || true,
+    );
+    byte_terminal.write_pty(b"head").unwrap();
+    entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let one_mib = vec![b'b'; PTY_WRITE_QUEUE_MAX_BYTES];
+    byte_terminal.write_pty(&one_mib).unwrap();
+    let byte_err = byte_terminal.write_pty(b"z").unwrap_err();
+    assert!(matches!(
+        byte_err.downcast_ref::<PtyWriteError>(),
+        Some(PtyWriteError::Backpressure {
+            queued_bytes,
+            ..
+        }) if *queued_bytes == PTY_WRITE_QUEUE_MAX_BYTES
+    ));
+    drop(byte_terminal);
+    drop(release_tx);
 }
