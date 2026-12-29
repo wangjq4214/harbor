@@ -1,10 +1,11 @@
 //! PTY reader/writer thread lifecycle, chunk pumping, and barrier command servicing.
 
 use std::{
+    collections::VecDeque,
     io::{Read, Write},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender, TryRecvError},
     },
     thread::JoinHandle,
@@ -22,6 +23,7 @@ use super::{
 /// and the UI thread. Backpressure here bounds memory without blocking UI.
 pub(crate) const PTY_QUEUE_CAPACITY: usize = 32;
 pub(super) const RESIZE_BARRIER_TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const POST_BARRIER_BUFFER_LIMIT_BYTES: usize = 1024 * 1024;
 
 pub(super) type ReaderInterrupt =
     Arc<dyn Fn(&JoinHandle<()>) -> anyhow::Result<()> + Send + Sync + 'static>;
@@ -44,6 +46,7 @@ enum ReaderCommandStatus {
     Idle,
     Resumed,
     Disconnected,
+    Eof,
 }
 
 /// I/O and shutdown resources sharing the terminal's lifetime.
@@ -53,7 +56,8 @@ pub(super) struct TerminalPty {
     pub(super) commands: Sender<ReaderCommand>,
     pub(super) writer_queue: PtyWriteQueue,
     pub(super) writer_thread: Option<JoinHandle<()>>,
-    pub(super) reader: Option<JoinHandle<()>>,
+    pub(super) reader: Arc<Mutex<Option<JoinHandle<()>>>>,
+    pub(super) reader_paused_epoch: Arc<AtomicU64>,
     pub(super) control: Option<PtyControl>,
     pub(super) wake_pending: Arc<AtomicBool>,
     pub(super) wake: Wake,
@@ -121,14 +125,19 @@ impl TerminalPty {
         let reader_wake_pending = Arc::clone(&wake_pending);
         let wake: Wake = Arc::new(Mutex::new(wake));
         let reader_wake = Arc::clone(&wake);
+        let reader_paused_epoch = Arc::new(AtomicU64::new(0));
+        let pump_paused_epoch = Arc::clone(&reader_paused_epoch);
         let reader = spawn(Box::new(move || {
-            pump_reader(
+            pump_reader_with_state(
                 reader,
                 output_tx,
                 reader_commands,
                 reader_wake_pending,
                 move || (reader_wake.lock().unwrap_or_else(|e| e.into_inner()))(),
+                || {},
                 reader_buffers,
+                pump_paused_epoch,
+                POST_BARRIER_BUFFER_LIMIT_BYTES,
             )
         }));
         let reader = match reader {
@@ -152,7 +161,8 @@ impl TerminalPty {
             commands,
             writer_queue,
             writer_thread: Some(writer_thread),
-            reader: Some(reader),
+            reader: Arc::new(Mutex::new(Some(reader))),
+            reader_paused_epoch,
             control,
             wake_pending,
             wake,
@@ -160,6 +170,19 @@ impl TerminalPty {
             test_interrupt: None,
             barrier_timeout: RESIZE_BARRIER_TIMEOUT,
         })
+    }
+
+    pub(super) fn is_reader_finished(&self) -> bool {
+        self.reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(JoinHandle::is_finished)
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_reader(&mut self) -> Option<JoinHandle<()>> {
+        self.reader.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 }
 
@@ -170,7 +193,7 @@ impl Drop for TerminalPty {
         self.writer_queue.close();
         drop(self.output.take());
         let control = self.control.take();
-        let reader = self.reader.take();
+        let reader = self.reader.lock().unwrap_or_else(|e| e.into_inner()).take();
         let writer = self.writer_thread.take();
         match (control, reader) {
             (Some(control), Some(reader)) => control.shutdown(reader, writer),
@@ -186,6 +209,7 @@ impl Drop for TerminalPty {
 
 #[cfg(test)]
 impl TerminalPty {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new_test_stub<W: Write + Send + 'static>(
         output: Option<Receiver<ReaderEvent>>,
         recycle: ReaderRecycle,
@@ -210,7 +234,8 @@ impl TerminalPty {
             commands,
             writer_queue,
             writer_thread: Some(writer_thread),
-            reader,
+            reader: Arc::new(Mutex::new(reader)),
+            reader_paused_epoch: Arc::new(AtomicU64::new(0)),
             control: None,
             wake_pending,
             wake,
@@ -233,6 +258,7 @@ impl TerminalPty {
     }
 }
 
+#[cfg(test)]
 pub(super) fn pump_reader<R>(
     reader: R,
     output: mpsc::SyncSender<ReaderEvent>,
@@ -246,7 +272,41 @@ pub(super) fn pump_reader<R>(
     pump_reader_with_after_read(reader, output, commands, wake_pending, wake, || {}, buffers);
 }
 
+#[cfg(test)]
 pub(super) fn pump_reader_with_after_read<R>(
+    reader: R,
+    output: mpsc::SyncSender<ReaderEvent>,
+    commands: Receiver<ReaderCommand>,
+    wake_pending: Arc<AtomicBool>,
+    wake: impl Fn() -> bool,
+    after_read: impl FnMut(),
+    buffers: ReaderBuffers,
+) where
+    R: Read,
+{
+    pump_reader_with_state(
+        reader,
+        output,
+        commands,
+        wake_pending,
+        wake,
+        after_read,
+        buffers,
+        Arc::new(AtomicU64::new(0)),
+        POST_BARRIER_BUFFER_LIMIT_BYTES,
+    );
+}
+
+struct PausedEpochGuard(Arc<AtomicU64>);
+
+impl Drop for PausedEpochGuard {
+    fn drop(&mut self) {
+        self.0.store(0, Ordering::Release);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn pump_reader_with_state<R>(
     mut reader: R,
     output: mpsc::SyncSender<ReaderEvent>,
     commands: Receiver<ReaderCommand>,
@@ -254,9 +314,12 @@ pub(super) fn pump_reader_with_after_read<R>(
     wake: impl Fn() -> bool,
     mut after_read: impl FnMut(),
     mut buffers: ReaderBuffers,
+    reader_paused_epoch: Arc<AtomicU64>,
+    post_barrier_limit_bytes: usize,
 ) where
     R: Read,
 {
+    let _paused_guard = PausedEpochGuard(Arc::clone(&reader_paused_epoch));
     let notify = || {
         if !wake_pending.swap(true, Ordering::AcqRel) {
             wake()
@@ -264,19 +327,37 @@ pub(super) fn pump_reader_with_after_read<R>(
             true
         }
     };
-    while let Ok(ReaderCommandStatus::Idle | ReaderCommandStatus::Resumed) =
-        service_reader_commands(&commands, &output, &notify)
-    {
+    while let Ok(ReaderCommandStatus::Idle | ReaderCommandStatus::Resumed) = service_reader_commands(
+        &mut reader,
+        &commands,
+        &output,
+        &notify,
+        &mut after_read,
+        &mut buffers,
+        &reader_paused_epoch,
+        post_barrier_limit_bytes,
+    ) {
         let mut chunk = buffers.take();
         let length = match reader.read(chunk.read_buffer()) {
             Ok(0) => break,
             Ok(length) => length,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
                 buffers.put_unread(chunk);
-                match service_reader_commands(&commands, &output, &notify) {
+                match service_reader_commands(
+                    &mut reader,
+                    &commands,
+                    &output,
+                    &notify,
+                    &mut after_read,
+                    &mut buffers,
+                    &reader_paused_epoch,
+                    post_barrier_limit_bytes,
+                ) {
                     Ok(ReaderCommandStatus::Idle | ReaderCommandStatus::Resumed) => continue,
-                    Ok(ReaderCommandStatus::Disconnected) | Err(()) => {
-                        tracing::warn!(error = %error, "terminal pty reader stopped after interruption");
+                    Ok(ReaderCommandStatus::Disconnected | ReaderCommandStatus::Eof) | Err(()) => {
+                        if matches!(error.kind(), std::io::ErrorKind::Interrupted) {
+                            tracing::warn!(error = %error, "terminal pty reader stopped after interruption");
+                        }
                         break;
                     }
                 }
@@ -303,10 +384,20 @@ pub(super) fn pump_reader_with_after_read<R>(
 }
 
 /// Services at most one pending barrier and returns whether the reader may continue.
-fn service_reader_commands(
+///
+/// While paused at a barrier, continues draining `reader` into a bounded local
+/// buffer so ConPTY `ResizePseudoConsole` output cannot fill the OS pipe and
+/// deadlock. Buffered bytes are published strictly after `Resume(epoch)`.
+#[allow(clippy::too_many_arguments)]
+fn service_reader_commands<R: Read>(
+    reader: &mut R,
     commands: &Receiver<ReaderCommand>,
     output: &mpsc::SyncSender<ReaderEvent>,
     notify: &impl Fn() -> bool,
+    after_read: &mut impl FnMut(),
+    buffers: &mut ReaderBuffers,
+    reader_paused_epoch: &AtomicU64,
+    post_barrier_limit_bytes: usize,
 ) -> Result<ReaderCommandStatus, ()> {
     loop {
         let command = match commands.try_recv() {
@@ -319,18 +410,71 @@ fn service_reader_commands(
         let ReaderCommand::Barrier(epoch) = command else {
             continue;
         };
-        output
-            .send(ReaderEvent::BarrierAck(epoch))
-            .map_err(|_| ())?;
-        if !notify() {
+        reader_paused_epoch.store(epoch, Ordering::Release);
+        if output.send(ReaderEvent::BarrierAck(epoch)).is_err() || !notify() {
+            reader_paused_epoch.store(0, Ordering::Release);
             return Err(());
         }
+
+        let mut post_barrier = VecDeque::new();
+        let mut buffered_bytes = 0usize;
+        let mut eof_or_error = false;
         loop {
-            match commands.recv() {
+            match commands.try_recv() {
                 Ok(ReaderCommand::Resume(resume_epoch)) if resume_epoch == epoch => break,
-                Ok(_) => {}
-                Err(_) => return Ok(ReaderCommandStatus::Disconnected),
+                Ok(_) => continue,
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    reader_paused_epoch.store(0, Ordering::Release);
+                    return Ok(ReaderCommandStatus::Disconnected);
+                }
             }
+
+            if eof_or_error || buffered_bytes >= post_barrier_limit_bytes {
+                match commands.recv() {
+                    Ok(ReaderCommand::Resume(resume_epoch)) if resume_epoch == epoch => break,
+                    Ok(_) => continue,
+                    Err(_) => {
+                        reader_paused_epoch.store(0, Ordering::Release);
+                        return Ok(ReaderCommandStatus::Disconnected);
+                    }
+                }
+            }
+
+            let mut chunk = buffers.take();
+            match reader.read(chunk.read_buffer()) {
+                Ok(0) => {
+                    buffers.put_unread(chunk);
+                    eof_or_error = true;
+                }
+                Ok(length) => {
+                    after_read();
+                    chunk.finish(length);
+                    buffered_bytes = buffered_bytes.saturating_add(length);
+                    post_barrier.push_back(chunk);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                    buffers.put_unread(chunk);
+                }
+                Err(error) => {
+                    buffers.put_unread(chunk);
+                    tracing::warn!(
+                        error = %error,
+                        "terminal pty reader stopped after read error during resize barrier"
+                    );
+                    eof_or_error = true;
+                }
+            }
+        }
+
+        reader_paused_epoch.store(0, Ordering::Release);
+        while let Some(chunk) = post_barrier.pop_front() {
+            if output.send(ReaderEvent::Bytes(chunk)).is_err() || !notify() {
+                return Err(());
+            }
+        }
+        if eof_or_error {
+            return Ok(ReaderCommandStatus::Eof);
         }
         return Ok(ReaderCommandStatus::Resumed);
     }

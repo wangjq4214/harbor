@@ -6,7 +6,12 @@ use std::{
     io,
     mem::size_of,
     os::windows::{ffi::OsStrExt, io::AsRawHandle},
-    sync::{Arc, Mutex, mpsc},
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -14,27 +19,33 @@ use std::{
 use ::windows::{
     Win32::{
         Foundation::{
-            CloseHandle, ERROR_MORE_DATA, ERROR_NOT_FOUND, ERROR_OPERATION_ABORTED, HANDLE,
+            CloseHandle, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_MORE_DATA, ERROR_NOT_FOUND,
+            ERROR_OPERATION_ABORTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
             WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
         },
-        Storage::FileSystem::{ReadFile, WriteFile},
+        Storage::FileSystem::{
+            CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_FIRST_PIPE_INSTANCE,
+            FILE_FLAG_OVERLAPPED, FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING,
+            PIPE_ACCESS_INBOUND, ReadFile, WriteFile,
+        },
         System::{
             Console::{COORD, HPCON},
-            IO::CancelSynchronousIo,
+            IO::{CancelIoEx, CancelSynchronousIo, GetOverlappedResult, OVERLAPPED},
             JobObjects::{
                 AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
                 JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicProcessIdList,
                 JobObjectExtendedLimitInformation, QueryInformationJobObject,
                 SetInformationJobObject, TerminateJobObject,
             },
-            Pipes::CreatePipe,
+            Pipes::{CreateNamedPipeW, CreatePipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT},
             Threading::{
-                CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+                CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessW,
                 DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
-                InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+                INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
                 PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
-                QueryFullProcessImageNameW, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-                TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+                QueryFullProcessImageNameW, ResetEvent, ResumeThread, STARTF_USESTDHANDLES,
+                STARTUPINFOEXW, SetEvent, TerminateProcess, UpdateProcThreadAttribute,
+                WaitForMultipleObjects, WaitForSingleObject,
             },
         },
     },
@@ -47,6 +58,29 @@ use crate::{EndpointShutdown, PtySize, ShellCommand};
 /// Buffer size for ConPTY anonymous pipes (64 KiB instead of Windows' ~4 KiB default)
 /// so transient input/output bursts do not immediately saturate the kernel pipe buffer.
 pub(crate) const CONPTY_PIPE_BUFFER_SIZE: u32 = 64 * 1024;
+
+/// Auto-reset Win32 event used to interrupt overlapped `PtyReader` waits without `CancelSynchronousIo`.
+pub(crate) struct ReaderWake(OwnedHandle);
+
+// Win32 Event handles are thread-safe for SetEvent, WaitForMultipleObjects, and CloseHandle.
+unsafe impl Send for ReaderWake {}
+unsafe impl Sync for ReaderWake {}
+
+impl ReaderWake {
+    fn new() -> anyhow::Result<Self> {
+        let handle = unsafe { CreateEventW(None, false, false, PCWSTR::null()) }
+            .context("failed to create pty reader wake event")?;
+        Ok(Self(OwnedHandle::new(handle)))
+    }
+
+    pub(crate) fn signal(&self) -> anyhow::Result<()> {
+        unsafe { SetEvent(self.0.handle()) }.context("failed to signal pty reader wake event")
+    }
+
+    fn handle(&self) -> HANDLE {
+        self.0.handle()
+    }
+}
 
 /// Windows ConPTY session and the handles that must outlive the shell process.
 pub struct Pty {
@@ -66,13 +100,40 @@ pub struct Pty {
     root_pid: u32,
     /// Whether an explicit job termination request has already been issued.
     terminated: bool,
+    reader_wake: Arc<ReaderWake>,
     shutdown_receipt: crate::ShutdownReceipt,
+}
+
+struct PendingOverlappedRead {
+    overlapped: OVERLAPPED,
+    buf: Box<[u8]>,
+}
+
+// SAFETY: `PendingOverlappedRead` is only constructed on the spawning thread before
+// any overlapped I/O is started and is thereafter owned solely by the reader thread.
+unsafe impl Send for PendingOverlappedRead {}
+
+impl PendingOverlappedRead {
+    fn new(capacity: usize) -> Self {
+        Self {
+            overlapped: OVERLAPPED::default(),
+            buf: vec![0_u8; capacity].into_boxed_slice(),
+        }
+    }
 }
 
 /// Read side of the ConPTY output pipe consumed by the background pump.
 pub struct PtyReader {
-    /// Output read end consumed by `PtyReader::read`.
+    /// Overlapped output read end consumed by `PtyReader::read`.
     output_read: OwnedHandle,
+    /// Manual-reset Win32 event associated with `pending_io`.
+    io_event: OwnedHandle,
+    /// Auto-reset wake event signaled by `PtyControl` / `PtyReaderWake` to interrupt reads.
+    reader_wake: Arc<ReaderWake>,
+    pending_io: Option<Pin<Box<PendingOverlappedRead>>>,
+    spare_io: Option<Pin<Box<PendingOverlappedRead>>>,
+    leftover: Vec<u8>,
+    leftover_offset: usize,
 }
 
 /// Write-only input endpoint transferred to the terminal UI thread.
@@ -181,7 +242,12 @@ impl Pty {
         let (input_read, input_write) =
             OwnedHandle::pipe().context("failed to create pty input pipe")?;
         let (output_read, output_write) =
-            OwnedHandle::pipe().context("failed to create pty output pipe")?;
+            OwnedHandle::overlapped_read_pipe().context("failed to create pty output pipe")?;
+        let reader_wake = Arc::new(ReaderWake::new()?);
+        let io_event = OwnedHandle::new(
+            unsafe { CreateEventW(None, true, false, PCWSTR::null()) }
+                .context("failed to create pty io event")?,
+        );
         tracing::info!("created pty pipes");
 
         let pseudo_console =
@@ -226,9 +292,18 @@ impl Pty {
                 _job: Some(job),
                 root_pid: process_info.dwProcessId,
                 terminated: false,
+                reader_wake: Arc::clone(&reader_wake),
                 shutdown_receipt: crate::ShutdownReceipt::pending(),
             },
-            PtyReader { output_read },
+            PtyReader {
+                output_read,
+                io_event,
+                reader_wake,
+                pending_io: None,
+                spare_io: None,
+                leftover: Vec::new(),
+                leftover_offset: 0,
+            },
             shell_name,
         ))
     }
@@ -322,7 +397,7 @@ impl Pty {
                 }
 
                 let (reader_done, writer_done) = Self::wait_for_endpoints(
-                    &reader,
+                    &pty.reader_wake,
                     &reader_shutdown,
                     writer.as_ref(),
                     &writer_shutdown,
@@ -365,7 +440,7 @@ impl Pty {
     }
 
     fn wait_for_endpoints(
-        reader: &JoinHandle<()>,
+        reader_wake: &ReaderWake,
         reader_shutdown: &EndpointShutdown,
         writer: Option<&JoinHandle<()>>,
         writer_shutdown: &EndpointShutdown,
@@ -374,9 +449,7 @@ impl Pty {
         let mut reader_done = false;
         let mut writer_done = writer.is_none();
         loop {
-            if !reader_done
-                && let Err(error) = Self::cancel_thread_io(reader.as_raw_handle(), "reader")
-            {
+            if !reader_done && let Err(error) = reader_wake.signal() {
                 tracing::error!(
                     ?error,
                     "failed to interrupt terminal reader during shutdown"
@@ -457,8 +530,7 @@ impl Pty {
                 // observed, then performs the JoinHandle::join calls.
                 while !(reader_done && writer_done) {
                     if !reader_done {
-                        if let Err(error) = Self::cancel_thread_io(reader.as_raw_handle(), "reader")
-                        {
+                        if let Err(error) = pty.reader_wake.signal() {
                             tracing::error!(
                                 ?error,
                                 "failed to interrupt terminal reader in reaper"
@@ -499,10 +571,14 @@ impl Pty {
         }
     }
 
-    /// Requests cancellation of the reader's current synchronous I/O operation.
-    /// `ERROR_NOT_FOUND` means the reader is between reads and is not an error.
-    pub(crate) fn interrupt_reader(&self, reader: &JoinHandle<()>) -> anyhow::Result<()> {
-        Self::cancel_thread_io(reader.as_raw_handle(), "reader")
+    /// Signals the reader's wake event to interrupt any blocked read without
+    /// calling `CancelSynchronousIo`.
+    pub(crate) fn interrupt_reader(&self, _reader: &JoinHandle<()>) -> anyhow::Result<()> {
+        self.reader_wake.signal()
+    }
+
+    pub(crate) fn reader_wake(&self) -> Arc<ReaderWake> {
+        Arc::clone(&self.reader_wake)
     }
 
     fn cancel_thread_io(
@@ -917,21 +993,174 @@ impl PtyWriter {
 }
 
 impl PtyReader {
+    fn copy_leftover(&mut self, buffer: &mut [u8]) -> usize {
+        if self.leftover_offset >= self.leftover.len() {
+            return 0;
+        }
+        let available = &self.leftover[self.leftover_offset..];
+        let count = available.len().min(buffer.len());
+        buffer[..count].copy_from_slice(&available[..count]);
+        self.leftover_offset += count;
+        if self.leftover_offset >= self.leftover.len() {
+            self.leftover.clear();
+            self.leftover_offset = 0;
+        }
+        count
+    }
+
+    fn finish_completed_read(
+        &mut self,
+        mut pending: Pin<Box<PendingOverlappedRead>>,
+        bytes_read: usize,
+        buffer: &mut [u8],
+    ) -> usize {
+        let count = bytes_read.min(buffer.len());
+        buffer[..count].copy_from_slice(&pending.buf[..count]);
+        if bytes_read > count {
+            self.leftover.clear();
+            self.leftover
+                .extend_from_slice(&pending.buf[count..bytes_read]);
+            self.leftover_offset = 0;
+        }
+        pending.overlapped = OVERLAPPED::default();
+        self.spare_io = Some(pending);
+        count
+    }
+
     pub fn read(&mut self, buffer: &mut [u8]) -> anyhow::Result<usize> {
         ensure!(!buffer.is_empty(), "pty read buffer must be non-empty");
 
-        let mut bytes_read = 0_u32;
-        unsafe {
-            ReadFile(
-                self.output_read.handle(),
-                Some(buffer),
-                Some(&mut bytes_read as *mut u32),
-                None,
-            )
+        let copied = self.copy_leftover(buffer);
+        if copied > 0 {
+            return Ok(copied);
         }
-        .context("failed to read pty output")?;
 
-        Ok(bytes_read as usize)
+        if self.pending_io.is_none() {
+            let mut pending = self
+                .spare_io
+                .take()
+                .unwrap_or_else(|| Box::pin(PendingOverlappedRead::new(4096)));
+            unsafe { ResetEvent(self.io_event.handle()) }
+                .context("failed to reset pty io event")?;
+            pending.overlapped = OVERLAPPED {
+                hEvent: self.io_event.handle(),
+                ..Default::default()
+            };
+
+            let read_len = buffer.len().min(pending.buf.len());
+            let read_res = unsafe {
+                let pending_ref = pending.as_mut().get_unchecked_mut();
+                ReadFile(
+                    self.output_read.handle(),
+                    Some(&mut pending_ref.buf[..read_len]),
+                    None,
+                    Some(&mut pending_ref.overlapped as *mut OVERLAPPED),
+                )
+            };
+            match read_res {
+                Ok(()) => {
+                    let mut transferred = 0_u32;
+                    let res = unsafe {
+                        GetOverlappedResult(
+                            self.output_read.handle(),
+                            &pending.overlapped,
+                            &mut transferred,
+                            false,
+                        )
+                    };
+                    match res {
+                        Ok(()) => {
+                            return Ok(self.finish_completed_read(
+                                pending,
+                                transferred as usize,
+                                buffer,
+                            ));
+                        }
+                        Err(err)
+                            if err.code() == HRESULT::from_win32(ERROR_BROKEN_PIPE.0)
+                                || err.code()
+                                    == HRESULT::from_win32(ERROR_PIPE_NOT_CONNECTED.0) =>
+                        {
+                            self.spare_io = Some(pending);
+                            return Ok(0);
+                        }
+                        Err(err) => {
+                            self.spare_io = Some(pending);
+                            return Err(err).context("failed to get overlapped pty read result");
+                        }
+                    }
+                }
+                Err(err) if err.code() == HRESULT::from_win32(ERROR_IO_PENDING.0) => {
+                    self.pending_io = Some(pending);
+                }
+                Err(err)
+                    if err.code() == HRESULT::from_win32(ERROR_BROKEN_PIPE.0)
+                        || err.code() == HRESULT::from_win32(ERROR_PIPE_NOT_CONNECTED.0) =>
+                {
+                    self.spare_io = Some(pending);
+                    return Ok(0);
+                }
+                Err(err) => {
+                    self.spare_io = Some(pending);
+                    return Err(err).context("failed to read pty output");
+                }
+            }
+        }
+
+        let handles = [self.io_event.handle(), self.reader_wake.handle()];
+        let wait = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+        if wait == WAIT_OBJECT_0 {
+            let pending = self
+                .pending_io
+                .take()
+                .expect("pending_io must exist when io_event signaled");
+            let mut transferred = 0_u32;
+            let res = unsafe {
+                GetOverlappedResult(
+                    self.output_read.handle(),
+                    &pending.overlapped,
+                    &mut transferred,
+                    false,
+                )
+            };
+            match res {
+                Ok(()) => Ok(self.finish_completed_read(pending, transferred as usize, buffer)),
+                Err(err)
+                    if err.code() == HRESULT::from_win32(ERROR_BROKEN_PIPE.0)
+                        || err.code() == HRESULT::from_win32(ERROR_PIPE_NOT_CONNECTED.0) =>
+                {
+                    self.spare_io = Some(pending);
+                    Ok(0)
+                }
+                Err(err) => {
+                    self.spare_io = Some(pending);
+                    Err(err).context("failed to read pty output")
+                }
+            }
+        } else if wait.0 == WAIT_OBJECT_0.0 + 1 {
+            Err(anyhow::Error::new(::windows::core::Error::from(
+                HRESULT::from_win32(ERROR_OPERATION_ABORTED.0),
+            )))
+        } else {
+            Err(::windows::core::Error::from_thread()).context("failed waiting for pty output")
+        }
+    }
+}
+
+impl Drop for PtyReader {
+    fn drop(&mut self) {
+        if let Some(pending) = self.pending_io.take() {
+            unsafe {
+                let _ = CancelIoEx(self.output_read.handle(), Some(&pending.overlapped));
+                let mut transferred = 0_u32;
+                let _ = GetOverlappedResult(
+                    self.output_read.handle(),
+                    &pending.overlapped,
+                    &mut transferred,
+                    true,
+                );
+            }
+        }
     }
 }
 
@@ -952,6 +1181,48 @@ impl OwnedHandle {
         let mut write = HANDLE::default();
         unsafe { CreatePipe(&mut read, &mut write, None, CONPTY_PIPE_BUFFER_SIZE) }?;
         Ok((Self::new(read), Self::new(write)))
+    }
+
+    fn overlapped_read_pipe() -> anyhow::Result<(Self, Self)> {
+        static PIPE_SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = PIPE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let name: Vec<u16> = format!(
+            r"\\.\pipe\harbor-conpty-out-{}-{}\0",
+            std::process::id(),
+            seq
+        )
+        .encode_utf16()
+        .collect();
+        let read = unsafe {
+            CreateNamedPipeW(
+                PCWSTR(name.as_ptr()),
+                PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                1,
+                CONPTY_PIPE_BUFFER_SIZE,
+                CONPTY_PIPE_BUFFER_SIZE,
+                0,
+                None,
+            )
+        };
+        if read == INVALID_HANDLE_VALUE || read.is_invalid() {
+            return Err(::windows::core::Error::from_thread())
+                .context("failed to create overlapped conpty pipe");
+        }
+        let read = Self::new(read);
+        let write = unsafe {
+            CreateFileW(
+                PCWSTR(name.as_ptr()),
+                FILE_GENERIC_WRITE.0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        }
+        .context("failed to open write end of overlapped conpty pipe")?;
+        Ok((read, Self::new(write)))
     }
 
     fn handle(&self) -> HANDLE {

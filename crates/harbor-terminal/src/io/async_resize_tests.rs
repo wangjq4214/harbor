@@ -314,8 +314,7 @@ impl Drop for Fixture {
             .pty
             .as_mut()
             .unwrap()
-            .reader
-            .take()
+            .take_reader()
             .unwrap()
             .join()
             .unwrap();
@@ -688,4 +687,133 @@ fn reader_disconnect_fails_configuration_and_releases_its_epoch() {
     assert!(f.terminal.lock().unwrap().is_session_closed());
     assert_eq!(f.terminal.lock().unwrap().screen().cols(), 20);
     assert_eq!(f.commands.try_recv().unwrap(), ReaderCommand::Resume(epoch));
+}
+
+#[test]
+fn full_output_channel_drains_and_acquires_barrier_without_reader_interrupt() {
+    struct BurstReader {
+        remaining: usize,
+        full_tx: Sender<()>,
+    }
+    impl Read for BurstReader {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            if self.remaining == 0 {
+                return Ok(0);
+            }
+            self.remaining -= 1;
+            if self.remaining == 0 {
+                let _ = self.full_tx.send(());
+            }
+            buffer[0] = b'q';
+            Ok(1)
+        }
+    }
+
+    let total_chunks = PTY_QUEUE_CAPACITY + 1;
+    let (full_tx, full_rx) = mpsc::channel();
+    let (output_tx, output) = mpsc::sync_channel(PTY_QUEUE_CAPACITY);
+    let (commands, command_rx) = mpsc::channel();
+    let wake_pending = Arc::new(AtomicBool::new(false));
+    let paused_epoch = Arc::new(AtomicU64::new(0));
+    let thread_paused_epoch = Arc::clone(&paused_epoch);
+    let reader = std::thread::spawn(move || {
+        pump_reader_with_state(
+            BurstReader {
+                remaining: total_chunks,
+                full_tx,
+            },
+            output_tx,
+            command_rx,
+            wake_pending,
+            || true,
+            || {},
+            ReaderBuffers::pair().0,
+            thread_paused_epoch,
+            1024,
+        );
+    });
+
+    // Wait until all 32 channel slots are full and the reader is blocked in output.send().
+    full_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    // Test interrupt is a no-op simulating ERROR_NOT_FOUND when reader is blocked in output.send().
+    let mut pty = TerminalPty::new_test_stub(
+        Some(output),
+        ReaderRecycle::default(),
+        commands,
+        std::io::sink(),
+        Some(reader),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(Mutex::new(|| true)),
+        1,
+        Some(Arc::new(|_| Ok(()))),
+        RESIZE_BARRIER_TIMEOUT,
+    );
+    pty.reader_paused_epoch = paused_epoch;
+
+    let mut terminal = Terminal::new_headless(4, 100);
+    terminal.io = TerminalIo::with_session(TerminalSession::with_pty(pty));
+    terminal.use_host_resize_scheduling();
+
+    let target = TerminalSize { rows: 5, cols: 80 };
+    assert!(matches!(
+        terminal.request_resize(target).unwrap(),
+        crate::host::ResizeOutcome::Pending(crate::host::ResizeStatus::WaitingForReader { .. })
+    ));
+
+    // Bounded drain rounds free the saturated channel so the reader receives Barrier and ACKs.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !matches!(
+        terminal.resize_status(),
+        crate::host::ResizeStatus::ReadyToCommit { .. }
+    ) {
+        assert!(Instant::now() < deadline, "barrier did not become ready");
+        terminal.drain_pty();
+        std::thread::yield_now();
+    }
+
+    assert!(terminal.advance_resize().unwrap().committed());
+    assert_eq!(terminal.screen().cols(), 80);
+    assert_eq!(terminal.screen().rows(), 5);
+}
+
+#[test]
+fn lost_resume_wakeup_retries_interrupt_via_resize_deadline_until_unpaused() {
+    use std::sync::atomic::AtomicUsize;
+
+    let f = Fixture::new();
+    let interrupts = Arc::new(AtomicUsize::new(0));
+    let paused_epoch = {
+        let mut terminal = f.terminal.lock().unwrap();
+        let pty = terminal.io.session.pty.as_mut().unwrap();
+        let interrupts_ref = Arc::clone(&interrupts);
+        let paused_ref = Arc::clone(&pty.reader_paused_epoch);
+        pty.test_interrupt = Some(Arc::new(move |_| {
+            let count = interrupts_ref.fetch_add(1, Ordering::SeqCst) + 1;
+            if count >= 2 {
+                paused_ref.store(0, Ordering::Release);
+            }
+            Ok(())
+        }));
+        Arc::clone(&pty.reader_paused_epoch)
+    };
+
+    // Simulate a reader paused at epoch 7 whose first Resume interrupt missed ReadFile.
+    paused_epoch.store(7, Ordering::Release);
+    {
+        let mut terminal = f.terminal.lock().unwrap();
+        assert!(terminal.resize_deadline().is_some());
+        terminal.drain_pty();
+        assert_eq!(interrupts.load(Ordering::SeqCst), 1);
+        assert!(terminal.resize_deadline().is_some());
+
+        // Advance past BARRIER_INTERRUPT_RETRY to drive the second retry.
+        terminal
+            .io
+            .session
+            .advance_resize_barrier(Instant::now() + BARRIER_INTERRUPT_RETRY);
+        assert_eq!(interrupts.load(Ordering::SeqCst), 2);
+        assert_eq!(paused_epoch.load(Ordering::Acquire), 0);
+        assert!(terminal.resize_deadline().is_none());
+    }
 }

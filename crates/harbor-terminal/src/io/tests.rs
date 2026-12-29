@@ -393,24 +393,14 @@ fn osc52_resize_barrier_streams_refilling_queue_on_success_and_failure() {
             result.unwrap();
             let barrier = io.session.take_resize_barrier().unwrap().unwrap();
             assert_eq!(barrier.epoch, 7);
-            assert!(
-                !io.session
-                    .pty
-                    .as_ref()
-                    .unwrap()
-                    .reader
-                    .as_ref()
-                    .unwrap()
-                    .is_finished()
-            );
+            assert!(!io.session.pty.as_ref().unwrap().is_reader_finished());
             drop(barrier);
         }
         io.session
             .pty
             .as_mut()
             .unwrap()
-            .reader
-            .take()
+            .take_reader()
             .unwrap()
             .join()
             .unwrap();
@@ -509,16 +499,7 @@ fn osc52_streaming_refill_retains_only_queue_plus_current_chunk() {
 fn osc52_finished_reader_is_closed_before_ui_observes_disconnect() {
     let mut io = TerminalIo::new(std::io::empty(), std::io::sink(), None, || true);
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !io
-        .session
-        .pty
-        .as_ref()
-        .unwrap()
-        .reader
-        .as_ref()
-        .unwrap()
-        .is_finished()
-    {
+    while !io.session.pty.as_ref().unwrap().is_reader_finished() {
         assert!(Instant::now() < deadline, "EOF reader did not finish");
         std::thread::yield_now();
     }
@@ -541,8 +522,7 @@ fn osc52_observed_eof_releases_pending_clipboard_but_preserves_other_events() {
         .pty
         .as_mut()
         .unwrap()
-        .reader
-        .take()
+        .take_reader()
         .unwrap()
         .join()
         .unwrap();
@@ -1199,8 +1179,7 @@ fn real_drain_recycles_after_protocol_replies_without_losing_queries() {
         .pty
         .as_mut()
         .unwrap()
-        .reader
-        .take()
+        .take_reader()
         .unwrap()
         .join()
         .unwrap();
@@ -1472,4 +1451,374 @@ fn write_pty_is_non_blocking_under_backpressure_coalesces_or_drops_mouse_move_an
     ));
     drop(byte_terminal);
     drop(release_tx);
+}
+
+#[test]
+fn barrier_drains_post_barrier_bytes_into_bounded_buffer_and_publishes_after_resume() {
+    use std::sync::atomic::AtomicU64;
+
+    struct PausedOutputReader {
+        step: u8,
+        barrier_sent_rx: Receiver<()>,
+        mid_emitted_tx: Sender<()>,
+        after_tx: Receiver<()>,
+    }
+    impl Read for PausedOutputReader {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            match self.step {
+                0 => {
+                    self.step = 1;
+                    buffer[..3].copy_from_slice(b"pre");
+                    Ok(3)
+                }
+                1 => {
+                    self.step = 2;
+                    let _ = self.barrier_sent_rx.recv();
+                    Err(std::io::Error::from(std::io::ErrorKind::Interrupted))
+                }
+                2 => {
+                    self.step = 3;
+                    buffer[..4].copy_from_slice(b"mid1");
+                    Ok(4)
+                }
+                3 => {
+                    self.step = 4;
+                    let _ = self.mid_emitted_tx.send(());
+                    buffer[..4].copy_from_slice(b"mid2");
+                    Ok(4)
+                }
+                4 => {
+                    self.step = 5;
+                    let _ = self.after_tx.recv();
+                    buffer[..4].copy_from_slice(b"post");
+                    Ok(4)
+                }
+                _ => Ok(0),
+            }
+        }
+    }
+
+    let (barrier_sent_tx, barrier_sent_rx) = mpsc::channel();
+    let (mid_emitted_tx, mid_emitted_rx) = mpsc::channel();
+    let (after_tx, after_rx) = mpsc::channel();
+    let (output_tx, output) = mpsc::sync_channel(PTY_QUEUE_CAPACITY);
+    let (commands, command_rx) = mpsc::channel();
+    let wake_pending = Arc::new(AtomicBool::new(false));
+    let paused_epoch = Arc::new(AtomicU64::new(0));
+    let thread_paused_epoch = Arc::clone(&paused_epoch);
+    let thread = std::thread::spawn(move || {
+        pump_reader_with_state(
+            PausedOutputReader {
+                step: 0,
+                barrier_sent_rx,
+                mid_emitted_tx,
+                after_tx: after_rx,
+            },
+            output_tx,
+            command_rx,
+            wake_pending,
+            || true,
+            || {},
+            ReaderBuffers::pair().0,
+            thread_paused_epoch,
+            1024,
+        );
+    });
+
+    assert!(matches!(
+        output.recv_timeout(Duration::from_secs(1)).unwrap(),
+        ReaderEvent::Bytes(bytes) if &*bytes == b"pre"
+    ));
+    commands.send(ReaderCommand::Barrier(5)).unwrap();
+    barrier_sent_tx.send(()).unwrap();
+
+    assert!(matches!(
+        output.recv_timeout(Duration::from_secs(1)).unwrap(),
+        ReaderEvent::BarrierAck(5)
+    ));
+    // Wait until the reader has actively drained mid1/mid2 while paused at the barrier.
+    mid_emitted_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(paused_epoch.load(Ordering::Acquire), 5);
+    assert!(
+        output.recv_timeout(Duration::from_millis(30)).is_err(),
+        "post-barrier reads must not reach output before Resume"
+    );
+
+    commands.send(ReaderCommand::Resume(5)).unwrap();
+    after_tx.send(()).unwrap();
+
+    assert!(matches!(
+        output.recv_timeout(Duration::from_secs(1)).unwrap(),
+        ReaderEvent::Bytes(bytes) if &*bytes == b"mid1"
+    ));
+    assert!(matches!(
+        output.recv_timeout(Duration::from_secs(1)).unwrap(),
+        ReaderEvent::Bytes(bytes) if &*bytes == b"mid2"
+    ));
+    assert!(matches!(
+        output.recv_timeout(Duration::from_secs(1)).unwrap(),
+        ReaderEvent::Bytes(bytes) if &*bytes == b"post"
+    ));
+    assert_eq!(paused_epoch.load(Ordering::Acquire), 0);
+    drop(commands);
+    thread.join().unwrap();
+}
+
+#[test]
+fn barrier_resume_interrupts_idle_blocked_reader_without_output() {
+    use std::sync::atomic::AtomicU64;
+
+    struct IdleInterruptibleReader {
+        reads: u8,
+        blocked_tx: Sender<()>,
+        interrupt_rx: Receiver<()>,
+    }
+    impl Read for IdleInterruptibleReader {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            match self.reads {
+                0 => {
+                    self.reads = 1;
+                    let _ = self.blocked_tx.send(());
+                    let _ = self.interrupt_rx.recv();
+                    Err(std::io::Error::from(std::io::ErrorKind::Interrupted))
+                }
+                1 => {
+                    self.reads = 2;
+                    let _ = self.blocked_tx.send(());
+                    let _ = self.interrupt_rx.recv();
+                    Err(std::io::Error::from(std::io::ErrorKind::Interrupted))
+                }
+                2 => {
+                    self.reads = 3;
+                    buffer[..5].copy_from_slice(b"after");
+                    Ok(5)
+                }
+                _ => Ok(0),
+            }
+        }
+    }
+
+    let (blocked_tx, blocked_rx) = mpsc::channel();
+    let (interrupt_tx, interrupt_rx) = mpsc::channel();
+    let (output_tx, output) = mpsc::sync_channel(PTY_QUEUE_CAPACITY);
+    let (commands, command_rx) = mpsc::channel();
+    let paused_epoch = Arc::new(AtomicU64::new(0));
+    let thread_paused_epoch = Arc::clone(&paused_epoch);
+    let reader = std::thread::spawn(move || {
+        pump_reader_with_state(
+            IdleInterruptibleReader {
+                reads: 0,
+                blocked_tx,
+                interrupt_rx,
+            },
+            output_tx,
+            command_rx,
+            Arc::new(AtomicBool::new(false)),
+            || true,
+            || {},
+            ReaderBuffers::pair().0,
+            thread_paused_epoch,
+            1024,
+        );
+    });
+
+    let interrupt_for_barrier = interrupt_tx.clone();
+    let mut pty = TerminalPty::new_test_stub(
+        Some(output),
+        ReaderRecycle::default(),
+        commands,
+        std::io::sink(),
+        Some(reader),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(Mutex::new(|| true)),
+        9,
+        Some(Arc::new(move |_| {
+            let _ = interrupt_for_barrier.send(());
+            Ok(())
+        })),
+        RESIZE_BARRIER_TIMEOUT,
+    );
+    pty.reader_paused_epoch = Arc::clone(&paused_epoch);
+    let mut io = TerminalIo::with_session(TerminalSession::with_pty(pty));
+    let mut screen = Screen::new(4, 10);
+    let mut pointer = PointerInteraction::new();
+
+    blocked_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    io.request_resize_barrier(Instant::now()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !io.resize_barrier_ready().unwrap() {
+        assert!(Instant::now() < deadline, "barrier did not become ready");
+        io.drain(&mut screen, &mut pointer);
+        std::thread::yield_now();
+    }
+
+    // Reader is now blocked in read() inside the barrier loop with zero output.
+    blocked_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(paused_epoch.load(Ordering::Acquire), 9);
+
+    // Taking & dropping the ResizeBarrier sends Resume(9) AND interrupts the idle read().
+    let barrier = io.take_resize_barrier().unwrap().unwrap();
+    drop(barrier);
+
+    let after_deadline = Instant::now() + Duration::from_secs(2);
+    while screen.row_text(0).trim_end() != "after" {
+        assert!(
+            Instant::now() < after_deadline,
+            "reader did not resume and emit post-barrier output"
+        );
+        io.drain(&mut screen, &mut pointer);
+        std::thread::yield_now();
+    }
+    assert_eq!(paused_epoch.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn barrier_post_barrier_buffer_cap_applies_backpressure_without_losing_bytes() {
+    use std::sync::atomic::{AtomicU64, AtomicUsize};
+
+    struct CappedReader {
+        chunks: Vec<&'static [u8]>,
+        index: usize,
+        read_calls: Arc<AtomicUsize>,
+        barrier_sent_rx: Receiver<()>,
+    }
+    impl Read for CappedReader {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.read_calls.fetch_add(1, Ordering::SeqCst);
+            if self.index == 0 {
+                let _ = self.barrier_sent_rx.recv();
+                self.index = 1;
+                return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+            }
+            let Some(chunk) = self.chunks.get(self.index - 1) else {
+                return Ok(0);
+            };
+            self.index += 1;
+            buffer[..chunk.len()].copy_from_slice(chunk);
+            Ok(chunk.len())
+        }
+    }
+
+    let read_calls = Arc::new(AtomicUsize::new(0));
+    let (barrier_sent_tx, barrier_sent_rx) = mpsc::channel();
+    let (output_tx, output) = mpsc::sync_channel(PTY_QUEUE_CAPACITY);
+    let (commands, command_rx) = mpsc::channel();
+    let thread_calls = Arc::clone(&read_calls);
+    let thread = std::thread::spawn(move || {
+        pump_reader_with_state(
+            CappedReader {
+                chunks: vec![b"abcd", b"efgh", b"ijkl"],
+                index: 0,
+                read_calls: thread_calls,
+                barrier_sent_rx,
+            },
+            output_tx,
+            command_rx,
+            Arc::new(AtomicBool::new(false)),
+            || true,
+            || {},
+            ReaderBuffers::pair().0,
+            Arc::new(AtomicU64::new(0)),
+            8,
+        );
+    });
+
+    commands.send(ReaderCommand::Barrier(4)).unwrap();
+    barrier_sent_tx.send(()).unwrap();
+    assert!(matches!(
+        output.recv_timeout(Duration::from_secs(1)).unwrap(),
+        ReaderEvent::BarrierAck(4)
+    ));
+
+    //Wait for the reader to hit the 8-byte cap (1 interrupted read + 2 reads of 4 bytes = 3 calls).
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while read_calls.load(Ordering::SeqCst) < 3 {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(
+        read_calls.load(Ordering::SeqCst),
+        3,
+        "reader must stop reading once post-barrier buffer reaches cap"
+    );
+
+    commands.send(ReaderCommand::Resume(4)).unwrap();
+    let mut collected = Vec::new();
+    while let Ok(event) = output.recv_timeout(Duration::from_secs(1)) {
+        if let ReaderEvent::Bytes(bytes) = event {
+            collected.extend_from_slice(&bytes);
+        }
+    }
+    assert_eq!(collected, b"abcdefghijkl");
+    thread.join().unwrap();
+}
+
+#[test]
+fn barrier_eof_while_paused_waits_for_resume_then_emits_buffered_bytes_and_closes() {
+    use std::sync::atomic::AtomicU64;
+
+    struct EofDuringBarrierReader {
+        state: u8,
+        barrier_sent_rx: Receiver<()>,
+    }
+    impl Read for EofDuringBarrierReader {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            match self.state {
+                0 => {
+                    self.state = 1;
+                    let _ = self.barrier_sent_rx.recv();
+                    Err(std::io::Error::from(std::io::ErrorKind::Interrupted))
+                }
+                1 => {
+                    self.state = 2;
+                    buffer[..4].copy_from_slice(b"tail");
+                    Ok(4)
+                }
+                _ => Ok(0),
+            }
+        }
+    }
+
+    let (barrier_sent_tx, barrier_sent_rx) = mpsc::channel();
+    let (output_tx, output) = mpsc::sync_channel(PTY_QUEUE_CAPACITY);
+    let (commands, command_rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        pump_reader_with_state(
+            EofDuringBarrierReader {
+                state: 0,
+                barrier_sent_rx,
+            },
+            output_tx,
+            command_rx,
+            Arc::new(AtomicBool::new(false)),
+            || true,
+            || {},
+            ReaderBuffers::pair().0,
+            Arc::new(AtomicU64::new(0)),
+            1024,
+        );
+    });
+
+    commands.send(ReaderCommand::Barrier(3)).unwrap();
+    barrier_sent_tx.send(()).unwrap();
+    assert!(matches!(
+        output.recv_timeout(Duration::from_secs(1)).unwrap(),
+        ReaderEvent::BarrierAck(3)
+    ));
+    assert!(matches!(
+        output.recv_timeout(Duration::from_millis(30)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+
+    commands.send(ReaderCommand::Resume(3)).unwrap();
+    assert!(matches!(
+        output.recv_timeout(Duration::from_secs(1)).unwrap(),
+        ReaderEvent::Bytes(bytes) if &*bytes == b"tail"
+    ));
+    assert!(matches!(
+        output.recv_timeout(Duration::from_secs(1)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    ));
+    thread.join().unwrap();
 }

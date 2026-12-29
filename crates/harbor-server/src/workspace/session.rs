@@ -34,7 +34,30 @@ impl ServerSession {
     pub(super) fn retire(&mut self) {
         self.pending_updates.clear();
         self.synced_images.clear();
+        self.pending_resize_retry = None;
+        self.resize_retry_attempts = 0;
         self.terminal.retire_session();
+    }
+
+    pub(super) fn schedule_resize_retry(&mut self, target: TerminalSize, now: Instant) -> bool {
+        if self.terminal.is_session_closed() || self.terminal.shell_process_exited() {
+            self.pending_resize_retry = None;
+            self.resize_retry_attempts = 0;
+            return false;
+        }
+        if target == self.committed_size() {
+            self.pending_resize_retry = None;
+            self.resize_retry_attempts = 0;
+            return false;
+        }
+        let attempt = self.resize_retry_attempts as usize;
+        let Some(&backoff) = super::RESIZE_RETRY_BACKOFFS.get(attempt) else {
+            self.pending_resize_retry = None;
+            return false;
+        };
+        self.resize_retry_attempts += 1;
+        self.pending_resize_retry = Some((target, now + backoff));
+        true
     }
 
     pub(super) fn collect_image_sync_messages(&mut self) -> Vec<ServerMessage> {
@@ -235,6 +258,8 @@ impl ServerWorkspace {
                 pending_updates: BTreeMap::new(),
                 synced_images: HashMap::new(),
                 project_recognition: Default::default(),
+                pending_resize_retry: None,
+                resize_retry_attempts: 0,
             },
         );
         Ok(session_id)

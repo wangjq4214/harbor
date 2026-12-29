@@ -227,6 +227,7 @@ impl ServerWorkspace {
     }
 
     pub fn resize_panes(&mut self, resizes: Vec<PaneResizeDto>) {
+        let now = Instant::now();
         for resize in resizes {
             if let Some(session) = self.sessions.get_mut(&resize.session_id) {
                 let target = TerminalSize {
@@ -234,6 +235,8 @@ impl ServerWorkspace {
                     cols: resize.cols,
                 }
                 .normalized();
+                session.pending_resize_retry = None;
+                session.resize_retry_attempts = 0;
                 if let Err(err) = session.terminal.request_resize(target) {
                     tracing::warn!(
                         session_id = resize.session_id.0,
@@ -242,6 +245,7 @@ impl ServerWorkspace {
                         error = %format_args!("{err:#}"),
                         "failed to request terminal resize"
                     );
+                    session.schedule_resize_retry(target, now);
                 }
             }
         }
@@ -412,6 +416,9 @@ impl ServerWorkspace {
             if let Some(d) = session.terminal.resize_deadline() {
                 earliest = Some(earliest.map_or(d, |cur| cur.min(d)));
             }
+            if let Some((_, retry_at)) = session.pending_resize_retry {
+                earliest = Some(earliest.map_or(retry_at, |cur| cur.min(retry_at)));
+            }
         }
         earliest
     }
@@ -553,20 +560,80 @@ impl ServerWorkspace {
         client_attached: bool,
         now: Instant,
     ) -> Vec<ServerMessage> {
+        const BARRIER_WAIT_DRAIN_ROUNDS: usize = 4;
+
         if !self.sessions.values().any(|session| {
-            session.terminal.resize_pending() || session.terminal.resize_status().needs_advance()
+            session.terminal.resize_pending()
+                || session.terminal.resize_status().needs_advance()
+                || session.terminal.resize_deadline().is_some()
+                || session
+                    .pending_resize_retry
+                    .is_some_and(|(_, retry_at)| now >= retry_at)
         }) {
             return Vec::new();
         }
         let (candidates, bg_tab_count) = self.prioritized_resize_candidates();
         let mut updated_sessions = HashSet::new();
+        let mut force_full_sync_sessions = HashSet::new();
 
         for &(sid, _) in &candidates {
             if let Some(session) = self.sessions.get_mut(&sid)
-                && session.terminal.resize_pending()
+                && let Some((target, retry_at)) = session.pending_resize_retry
+                && now >= retry_at
+            {
+                session.pending_resize_retry = None;
+                if session.terminal.is_session_closed() || session.terminal.shell_process_exited() {
+                    session.resize_retry_attempts = 0;
+                    continue;
+                }
+                if target == session.committed_size() {
+                    session.resize_retry_attempts = 0;
+                    continue;
+                }
+                if let Err(err) = session.terminal.request_resize(target) {
+                    tracing::warn!(
+                        session_id = sid.0,
+                        rows = target.rows,
+                        cols = target.cols,
+                        attempt = session.resize_retry_attempts,
+                        error = %format_args!("{err:#}"),
+                        "failed to retry terminal resize request"
+                    );
+                    session.size = session.committed_size();
+                    session.schedule_resize_retry(target, now);
+                    force_full_sync_sessions.insert(sid);
+                }
+            }
+        }
+
+        for &(sid, _) in &candidates {
+            if let Some(session) = self.sessions.get_mut(&sid)
+                && (session.terminal.resize_pending()
+                    || session.terminal.resize_deadline().is_some())
             {
                 let before = session.committed_size();
-                let parsed = session.terminal.drain_pty();
+                let max_rounds = if matches!(
+                    session.terminal.resize_status(),
+                    harbor_terminal::host::ResizeStatus::WaitingForReader { .. }
+                ) {
+                    BARRIER_WAIT_DRAIN_ROUNDS
+                } else {
+                    1
+                };
+                let mut parsed = false;
+                for _ in 0..max_rounds {
+                    if session.terminal.drain_pty() {
+                        parsed = true;
+                    } else {
+                        break;
+                    }
+                    if !matches!(
+                        session.terminal.resize_status(),
+                        harbor_terminal::host::ResizeStatus::WaitingForReader { .. }
+                    ) {
+                        break;
+                    }
+                }
                 let after = session.committed_size();
                 let resized = after != before;
                 if resized {
@@ -592,9 +659,16 @@ impl ServerWorkspace {
                 self.background_resize_cursor = (bg_idx + 1) % bg_tab_count;
             }
             if let Some(session) = self.sessions.get_mut(&sid) {
+                let failed_target = match session.terminal.resize_status() {
+                    harbor_terminal::host::ResizeStatus::ReadyToCommit { target }
+                    | harbor_terminal::host::ResizeStatus::Failed { target } => Some(target),
+                    _ => None,
+                };
                 match session.terminal.advance_resize() {
                     Ok(ResizeOutcome::Committed(_)) => {
                         session.size = session.committed_size();
+                        session.pending_resize_retry = None;
+                        session.resize_retry_attempts = 0;
                         updated_sessions.insert(sid);
                     }
                     Ok(_) => {}
@@ -604,6 +678,11 @@ impl ServerWorkspace {
                             error = %format_args!("{err:#}"),
                             "failed to advance terminal resize"
                         );
+                        session.size = session.committed_size();
+                        force_full_sync_sessions.insert(sid);
+                        if let Some(target) = failed_target {
+                            session.schedule_resize_retry(target, now);
+                        }
                     }
                 }
             }
@@ -616,10 +695,11 @@ impl ServerWorkspace {
         }
         let mut updates = Vec::new();
         for &(sid, _) in &candidates {
-            if updated_sessions.contains(&sid)
+            let force_full = force_full_sync_sessions.contains(&sid);
+            if (force_full || updated_sessions.contains(&sid))
                 && let Some(session) = self.sessions.get_mut(&sid)
             {
-                updates.push(session.capture_terminal_update(now, false));
+                updates.push(session.capture_terminal_update(now, force_full));
             }
         }
         updates
