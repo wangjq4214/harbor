@@ -71,6 +71,7 @@ fn sample_snapshot() -> ServerMessage {
             ui_font_fallback: Vec::new(),
             palette: Palette::default(),
             cursor: harbor_config::CursorSettings::default(),
+            gpu: harbor_config::GpuSettings::default(),
             appearance: AppearanceSettings::default(),
             raw_keybindings: RawKeybindings::default(),
             profiles: std::collections::BTreeMap::new(),

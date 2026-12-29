@@ -44,6 +44,14 @@ pub(crate) struct InitialSnapshotPayload {
 }
 
 impl PendingIpcConnection {
+    /// Returns the startup GPU preference carried in the server's initial snapshot.
+    pub(crate) fn initial_gpu_preference(&self) -> harbor_config::GpuPreference {
+        match &self.initial_snapshot {
+            ServerMessage::WorkspaceSnapshot { config, .. } => config.gpu.preference,
+            _ => harbor_config::GpuPreference::Auto,
+        }
+    }
+
     /// Splits off the send handle and starts a background reader forwarding server messages.
     pub(crate) fn into_managed_client(
         self,

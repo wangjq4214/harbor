@@ -1639,3 +1639,51 @@ fn cursor_settings_parse_recover_and_reject_invalid_reload_candidates() {
 
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn gpu_settings_parse_recover_and_reject_invalid_reload_candidates() {
+    let dir = test_directory();
+    let config_path = dir.join("config.toml");
+
+    // Defaults when [gpu] is omitted.
+    assert_eq!(parse("").settings.gpu, GpuSettings::default());
+    assert_eq!(GpuSettings::default().preference, GpuPreference::Auto);
+
+    // All valid preference variants parse cleanly.
+    for (pref, expected) in [
+        ("auto", GpuPreference::Auto),
+        ("low-power", GpuPreference::LowPower),
+        ("high-performance", GpuPreference::HighPerformance),
+    ] {
+        let src = format!("[gpu]\npreference = \"{pref}\"\n");
+        let loaded = parse(&src);
+        assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+        assert_eq!(loaded.settings.gpu.preference, expected);
+        assert!(candidate_from_source(&config_path, &src).is_ok());
+    }
+
+    // Invalid inputs emit errors, recover to defaults on startup, and fail atomic live reload.
+    for invalid in [
+        "gpu = \"auto\"",
+        "[gpu]\npreference = \"discrete\"",
+        "[gpu]\npreference = 123",
+        "[gpu]\npreference = true",
+        "[gpu]\nextra_field = true",
+    ] {
+        let startup = parse(invalid);
+        assert!(
+            startup
+                .diagnostics
+                .iter()
+                .any(|d| d.level == DiagnosticLevel::Error),
+            "expected startup error for: {invalid}"
+        );
+        assert_eq!(startup.settings.gpu, GpuSettings::default(), "{invalid}");
+        assert!(
+            candidate_from_source(&config_path, invalid).is_err(),
+            "expected live reload rejection for: {invalid}"
+        );
+    }
+
+    fs::remove_dir_all(dir).unwrap();
+}
