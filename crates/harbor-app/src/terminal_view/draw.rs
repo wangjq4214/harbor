@@ -117,7 +117,6 @@ pub(super) fn draw_remote_projection<'pass>(
     let blink_changed = state.last_blink_visible != Some(blink_visible);
     let focused_changed = state.last_focused != Some(state.focused);
     let update_changed = state.last_prepared_update_id != Some(update_id);
-    let _ = mode;
     let needs_prepare = update_changed
         || grid_changed
         || viewport_changed
@@ -177,6 +176,13 @@ pub(super) fn draw_remote_projection<'pass>(
         }
         update_changed.then_some(update_id)
     } else {
+        if mode == ExternalDrawMode::Live {
+            // Consume any blink-reset wakeup even when the cursor phase is
+            // already visible and no grid upload is needed; otherwise
+            // `schedule_demand` stays `redraw_now == true` and spins until the
+            // next blink half-period flip.
+            state.blink.take_pending_redraw();
+        }
         None
     };
     renderer.prepare_highlights(gpu, &state.highlight_spans);

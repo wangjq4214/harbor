@@ -97,6 +97,13 @@ impl WindowPresenter {
             dirty_effects.request_redraw = true;
         }
         let mut scheduled = self.scheduler.schedule(dirty_effects);
+        if runtime.has_pending_luminance_readbacks() {
+            // Do not strand an in-flight GPU luminance readback when an animation
+            // or auto-tone transition hits its settled edge (which emits `Wait`
+            // to clear `active`) on the same turn.
+            self.scheduler
+                .arbitrate_runtime_deadline(now + std::time::Duration::from_millis(8));
+        }
         scheduled.control_flow = None;
         self.scheduler
             .about_to_wait(now, host_deadline)
@@ -252,7 +259,7 @@ impl WindowPresenter {
         let reconfigure_after_present = matches!(&acquisition, FrameAcquisition::Suboptimal(_));
 
         if matches!(&acquisition, FrameAcquisition::RecoveryRequired) {
-            target.reconfigure(self.surface_state.viewport());
+            target.reconfigure_after_loss(self.surface_state.viewport());
         }
 
         let outcome = self.finish_acquisition(effects, acquisition, |output| {
@@ -504,6 +511,18 @@ impl<'frame> WinitFrameTarget<'frame> {
         );
         self.surface
             .configure_size(self.gpu, viewport.physical_size.0, viewport.physical_size.1);
+    }
+
+    pub(crate) fn reconfigure_after_loss(&mut self, viewport: &Viewport) {
+        assert!(
+            viewport.is_drawable(),
+            "refusing zero-sized surface configure"
+        );
+        self.surface.reconfigure_after_loss(
+            self.gpu,
+            viewport.physical_size.0,
+            viewport.physical_size.1,
+        );
     }
 
     pub(crate) fn window(&self) -> &'frame Window {

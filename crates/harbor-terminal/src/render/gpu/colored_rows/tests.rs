@@ -174,4 +174,28 @@ mod gpu {
             "growth exceeded bound: {d}/{g}/{c}"
         );
     }
+
+    #[test]
+    #[ignore = "gpu: run the matching explicit test recipe"]
+    fn clearing_only_trailing_row_updates_demand_without_reuploading_prefix() {
+        let (device, queue) = crate::test_gpu::device();
+        let gpu = gpu(&device, &queue);
+        let mut rows = ColoredRows::default();
+        rows.prepare(gpu, 3, &[], true, |r, v| {
+            if r < 2 {
+                fill(v, 6);
+            }
+        });
+        assert_eq!(rows.total_vertices, 12);
+        rows.staging.clear();
+
+        // Clearing only row 1 (the last non-empty row) leaves row 0 intact and
+        // avoids filling `staging` with row 0's prefix vertices.
+        rows.prepare(gpu, 3, &[dirty(1)], false, |_, _| {});
+        assert_eq!(rows.total_vertices, 6);
+        assert!(
+            rows.staging.is_empty(),
+            "clearing trailing non-empty row must not re-stage earlier rows"
+        );
+    }
 }

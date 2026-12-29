@@ -41,14 +41,27 @@ fn clamp_pool_uv(uv: vec2<f32>, bounds: vec4<f32>) -> vec2<f32> {
 
 fn clamp_lod_uv(uv: vec2<f32>, pool_bounds: vec4<f32>, lod: f32) -> vec2<f32> {
     let max_lvl = textureNumLevels(source) - 1u;
-    let level = min(u32(ceil(max(lod, 0.0))), max_lvl);
+    let clamped_lod = max(lod, 0.0);
+    let lvl_f = min(u32(floor(clamped_lod)), max_lvl);
+    let lvl_c = min(u32(ceil(clamped_lod)), max_lvl);
     let pyr_full = vec2<f32>(textureDimensions(source, 0));
-    let pyr_l = vec2<f32>(textureDimensions(source, level));
     let active_full = round(pool_bounds.xy * pyr_full);
-    let active_l = max(floor(active_full / exp2(f32(level))), vec2<f32>(1.0));
-    let half_t = vec2<f32>(0.5) / pyr_l;
-    let bound_xy = active_l / pyr_l;
-    return clamp(uv * bound_xy, half_t, max(bound_xy - half_t, half_t));
+
+    let pyr_f = vec2<f32>(textureDimensions(source, lvl_f));
+    let active_f = max(floor(active_full / exp2(f32(lvl_f))), vec2<f32>(1.0));
+    let half_f = vec2<f32>(0.5) / pyr_f;
+    let max_uv_f = max((active_f / pyr_f) - half_f, half_f);
+
+    let pyr_c = vec2<f32>(textureDimensions(source, lvl_c));
+    let active_c = max(floor(active_full / exp2(f32(lvl_c))), vec2<f32>(1.0));
+    let half_c = vec2<f32>(0.5) / pyr_c;
+    let max_uv_c = max((active_c / pyr_c) - half_c, half_c);
+
+    // Trilinear filtering samples both floor(lod) and ceil(lod), so clamp to
+    // the intersection of both levels' initialized texel-center bounds.
+    let hi = min(max_uv_f, max_uv_c);
+    let lo = min(max(half_f, half_c), hi);
+    return clamp(uv * (active_full / pyr_full), lo, hi);
 }
 
 fn mip_lod(blur_dp: f32, scale: f32, max_lod: f32) -> f32 {
@@ -229,7 +242,7 @@ fn sample_lens_fringed(
     band: f32,
     scale: f32,
     srgb_attachment: bool,
-) -> vec3<f32> {
+) -> vec4<f32> {
     let rw = array<f32, 7>(0.00, 0.02, 0.08, 0.16, 0.24, 0.28, 0.22);
     let gw = array<f32, 7>(0.04, 0.12, 0.22, 0.24, 0.22, 0.12, 0.04);
     let bw = array<f32, 7>(0.22, 0.28, 0.24, 0.16, 0.08, 0.02, 0.00);
@@ -237,6 +250,7 @@ fn sample_lens_fringed(
     let bg_scale = scale / max(glass.crop.zw, vec2<f32>(1.0));
     let fg_scale = scale / max(glass.content_viewport.xy, vec2<f32>(1.0));
     var acc = vec3<f32>(0.0);
+    var center_alpha = 1.0;
     for (var k = 0u; k < 7u; k += 1u) {
         let s = (f32(k) - 3.0) / 3.0;
         let offset_dp = refr_n * (s * disp_dp);
@@ -246,6 +260,9 @@ fn sample_lens_fringed(
             clamp_lod_uv(refract_uv + offset_dp * bg_scale, glass.pool_bounds, lod),
             lod,
         );
+        if k == 3u {
+            center_alpha = bg_s.a;
+        }
         var tap_rgb = straight(bg_s);
         if srgb_attachment {
             tap_rgb = to_srgb(tap_rgb);
@@ -256,7 +273,7 @@ fn sample_lens_fringed(
         tap_rgb = composite_content_over_srgb(tap_rgb, fg_s, srgb_attachment);
         acc += tap_rgb * vec3<f32>(rw[k], gw[k], bw[k]);
     }
-    return clamp(acc, vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(clamp(acc, vec3<f32>(0.0), vec3<f32>(1.0)), center_alpha);
 }
 
 // Apple continuous-curvature Squircle SDF + outward unit normal in logical dp.
@@ -498,7 +515,7 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
     if has_content && fringe_band > 0.001 {
         let refr_n = lens_refr_normal(logical, sample);
         let content_uv = lens_content_uv_at(logical, sample, refr_n, scale);
-        rgb = sample_lens_fringed(
+        let fringed = sample_lens_fringed(
             refract_uv,
             content_uv,
             lod,
@@ -507,6 +524,8 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
             scale,
             srgb_attachment,
         );
+        rgb = fringed.rgb;
+        base_alpha = fringed.a;
     } else {
         let base_sample = textureSampleLevel(
             source,

@@ -362,22 +362,33 @@ fn remote_bridge_clears_consumed_damage_and_skips_idle_live_prepare() {
         harbor_terminal::UpdateDamage::Ranges(Vec::new())
     );
 
-    // Subsequent idle Live draw must actually skip `prepare_projection_and_images`:
-    // resetting blink during the visible phase sets `pending_redraw` without
-    // changing `blink_visible`, and only `prepare_projection_and_images` clears it.
-    remote
-        .state
-        .lock()
-        .unwrap()
-        .blink
-        .reset(std::time::Instant::now());
-    assert!(remote.state.lock().unwrap().blink.pending_redraw());
+    // Subsequent idle Live draw must skip `prepare_projection_and_images` while
+    // still consuming `blink.pending_redraw` so `schedule_demand` does not spin.
+    let now = std::time::Instant::now();
+    {
+        let mut state = remote.state.lock().unwrap();
+        state.blink.reset(now);
+        // Set stale FullUpload damage without dirtying `state.dirty` so only an
+        // actual `prepare_projection_and_images` call could clear it back to empty.
+        state.projection.as_mut().unwrap().1.damage = harbor_terminal::UpdateDamage::FullUpload;
+        assert!(state.blink.pending_redraw());
+    }
+    assert!((bridge.schedule)(93u64.into(), now).redraw_now);
     assert_eq!((bridge.damage)(93u64.into(), &ctx), None);
     draw(ExternalDrawMode::Live);
     assert_eq!(*acks.lock().unwrap(), vec![1]);
-    assert!(
-        remote.state.lock().unwrap().blink.pending_redraw(),
+    assert_eq!(
+        remote.latest_projection().unwrap().damage,
+        harbor_terminal::UpdateDamage::FullUpload,
         "idle Live draw should skip prepare_projection_and_images"
+    );
+    assert!(
+        !remote.state.lock().unwrap().blink.pending_redraw(),
+        "idle Live draw must clear blink.pending_redraw"
+    );
+    assert!(
+        !(bridge.schedule)(93u64.into(), now).redraw_now,
+        "idle Live draw must clear schedule_demand.redraw_now"
     );
 
     // Explicit mark_dirty restores FullUpload damage for font swap / reattach.

@@ -1188,13 +1188,19 @@ impl BackdropRenderer {
                             "per-progressive-blur params",
                             std::mem::size_of::<ProgressiveBlurParams>() as u64,
                         );
-                        let extra_steps = build_mip_steps(
+                        let mut extra_steps = build_mip_steps(
                             device,
                             &self.mip_layout,
                             &self.sampler,
                             pyramid,
                             (extra.crop.width, extra.crop.height),
                             mips,
+                        );
+                        update_mip_steps(
+                            queue,
+                            &mut extra_steps,
+                            (extra.crop.width, extra.crop.height),
+                            pyr_size,
                         );
                         let extra_group = self.progressive_blur_group(
                             device,
@@ -1884,6 +1890,153 @@ mod tests {
                 0,
                 "removing lens glass must release pooled uContent scratch VRAM"
             );
+        }
+
+        #[test]
+        #[ignore]
+        fn two_strip_progressive_blur_renders_valid_bottom_strip_on_first_frame() {
+            use crate::runtime::Runtime;
+            use crate::{Padding, ProgressiveBlur, SizedBox, Stack};
+            use std::time::Instant;
+
+            let (device, queue) = crate::test_gpu::device();
+            let format = wgpu::TextureFormat::Bgra8Unorm;
+            // Tall enough (320px) with 24dp vertical fades and 8dp max_blur so
+            // `decompose_vertical_strips` splits into primary top + extra bottom strips.
+            let viewport = Viewport::new(128, 320, 1.0);
+            let mut rt = Runtime::new();
+            rt.init_renderer(&device, format);
+            rt.set_viewport(viewport.clone());
+
+            // Alternating red/blue vertical stripes behind a tall panel with both
+            // top and bottom 24dp ProgressiveBlur fades so the bottom `extra_strip`
+            // must actually blur using valid MipDownsampleParams on frame 0.
+            let root = Stack::new()
+                .push_child(
+                    SizedBox::new(Size::new(128.0, 320.0))
+                        .unwrap()
+                        .background(crate::Color::from_srgb_u8(20, 40, 220, 255))
+                        .unwrap(),
+                )
+                .push_child(
+                    Padding::trbl(0.0, 0.0, 0.0, 64.0).unwrap().child(
+                        SizedBox::new(Size::new(64.0, 320.0))
+                            .unwrap()
+                            .background(crate::Color::from_srgb_u8(220, 40, 20, 255))
+                            .unwrap(),
+                    ),
+                )
+                .push_child(
+                    ProgressiveBlur::vertical(24.0, 24.0)
+                        .unwrap()
+                        .max_blur(8.0)
+                        .unwrap()
+                        .child(SizedBox::new(Size::new(128.0, 320.0)).unwrap()),
+                );
+            rt.set_root(root);
+            rt.update(Instant::now());
+
+            // Frame 0 triggers `rebuild_groups || rebuild_extra`.
+            let frame0 =
+                encode_filter_frame_format(&device, &queue, &mut rt, viewport.clone(), format);
+            // Frame 1 exercises steady-state `extra_unchanged`.
+            let frame1 = encode_filter_frame_format(&device, &queue, &mut rt, viewport, format);
+
+            for (label, buf) in [("frame0", &frame0), ("frame1", &frame1)] {
+                // Sample near the bottom edge along the vertical color seam (x=62..65, y=317).
+                // With valid mip downsampling, the seam blurs into a blended purple-ish
+                // midtone rather than sharp unblurred blue/red or NaN corruption.
+                let left = bgra(buf, 128, 62, 317);
+                let right = bgra(buf, 128, 65, 317);
+                assert!(
+                    left[2] > 45 && right[0] > 45,
+                    "{label}: bottom ProgressiveBlur strip must blend across seam (left={left:?}, right={right:?})"
+                );
+                assert!(
+                    left[3] >= 250 && right[3] >= 250,
+                    "{label}: bottom strip alpha must stay near opaque (left={left:?}, right={right:?})"
+                );
+            }
+        }
+
+        #[test]
+        #[ignore]
+        fn clamp_lod_uv_blocks_stale_pyramid_bleed_on_odd_and_thin_crops_with_dont_care() {
+            use crate::glass::GlassSpec;
+            use crate::runtime::Runtime;
+            use crate::{BackdropFilter, BorderRadius, Padding, SizedBox, Stack};
+            use std::time::Instant;
+
+            let (device, queue) = crate::test_gpu::device();
+            let format = wgpu::TextureFormat::Bgra8Unorm;
+            // Odd physical width (101) so mip levels have odd dimensions (e.g. 50, 25, 12).
+            let viewport = Viewport::new(101, 101, 1.0);
+            let mut rt = Runtime::new();
+            rt.init_renderer(&device, format);
+            rt.set_viewport(viewport.clone());
+
+            // Frame 0: full-viewport bright green backdrop + glass populates the
+            // pyramid with bright green across all mip texels.
+            let prime = Stack::new()
+                .push_child(
+                    SizedBox::new(Size::new(101.0, 101.0))
+                        .unwrap()
+                        .background(crate::Color::from_srgb_u8(0, 255, 0, 255))
+                        .unwrap(),
+                )
+                .push_child(
+                    BackdropFilter::from_spec(GlassSpec::regular(true))
+                        .child(SizedBox::new(Size::new(101.0, 101.0)).unwrap()),
+                );
+            rt.set_root(prime);
+            rt.update(Instant::now());
+            let _ = encode_filter_frame_format(&device, &queue, &mut rt, viewport.clone(), format);
+
+            // Frame 1: pure dark-blue background with a thin top glass strip (101x24)
+            // whose vertical mips hit active=1 while sharing the 101px pyramid, plus
+            // an odd-sized 49x49 crop at the top-left. Under LoadOp::DontCare, stale
+            // green texels outside the new crop in higher mips must never bleed in.
+            let verify = Stack::new()
+                .push_child(
+                    SizedBox::new(Size::new(101.0, 101.0))
+                        .unwrap()
+                        .background(crate::Color::from_srgb_u8(0, 0, 40, 255))
+                        .unwrap(),
+                )
+                .push_child(
+                    BackdropFilter::from_spec(GlassSpec::regular(true))
+                        .border_radius(BorderRadius::all(2.0).unwrap())
+                        .child(SizedBox::new(Size::new(49.0, 49.0)).unwrap()),
+                )
+                .push_child(
+                    Padding::trbl(60.0, 0.0, 0.0, 0.0).unwrap().child(
+                        BackdropFilter::from_spec(GlassSpec::regular(true))
+                            .border_radius(BorderRadius::all(2.0).unwrap())
+                            .child(SizedBox::new(Size::new(96.0, 18.0)).unwrap()),
+                    ),
+                );
+            rt.set_root(verify);
+            rt.update(Instant::now());
+            let out = encode_filter_frame_format(&device, &queue, &mut rt, viewport, format);
+
+            for y in 44..49 {
+                for x in 44..49 {
+                    let px = bgra(&out, 101, x, y);
+                    assert!(
+                        px[1] < 80,
+                        "odd crop bottom-right ({x},{y}) bled stale green from pyramid: {px:?}"
+                    );
+                }
+            }
+            for y in 72..78 {
+                for x in 90..96 {
+                    let px = bgra(&out, 101, x, y);
+                    assert!(
+                        px[1] < 80,
+                        "thin strip bottom-right ({x},{y}) bled stale green from pyramid: {px:?}"
+                    );
+                }
+            }
         }
     }
 }

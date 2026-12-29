@@ -653,6 +653,19 @@ impl SharedGpu {
     }
 }
 
+#[cfg(all(
+    target_os = "windows",
+    any(feature = "backend-dx12", feature = "wgpu-default")
+))]
+fn dcomp_commit_needed(committed: &mut bool, recovery: bool) -> bool {
+    if recovery || !*committed {
+        *committed = true;
+        true
+    } else {
+        false
+    }
+}
+
 /// One window's presentation surface and nonzero configuration.
 ///
 /// `surface` is declared before the Windows composition keepalive so the surface is destroyed
@@ -666,6 +679,11 @@ pub(crate) struct WindowSurface {
         any(feature = "backend-dx12", feature = "wgpu-default")
     ))]
     composition_host: Option<CompositionHost>,
+    #[cfg(all(
+        target_os = "windows",
+        any(feature = "backend-dx12", feature = "wgpu-default")
+    ))]
+    swapchain_committed: bool,
 }
 
 impl WindowSurface {
@@ -712,6 +730,11 @@ impl WindowSurface {
             view_formats: vec![],
             desired_maximum_frame_latency: DEFAULT_MAX_FRAME_LATENCY,
         };
+        #[cfg(all(
+            target_os = "windows",
+            any(feature = "backend-dx12", feature = "wgpu-default")
+        ))]
+        let mut swapchain_committed = false;
         if size.0 > 0 && size.1 > 0 {
             surface.configure(gpu.device(), &config);
             #[cfg(all(
@@ -720,6 +743,7 @@ impl WindowSurface {
             ))]
             if let Some(host) = composition_host.as_ref() {
                 host.commit();
+                swapchain_committed = true;
             }
         }
         Ok(Self {
@@ -731,13 +755,19 @@ impl WindowSurface {
                 any(feature = "backend-dx12", feature = "wgpu-default")
             ))]
             composition_host,
+            #[cfg(all(
+                target_os = "windows",
+                any(feature = "backend-dx12", feature = "wgpu-default")
+            ))]
+            swapchain_committed,
         })
     }
 
     /// Reconfigures this surface only for drawable dimensions.
     ///
-    /// `ResizeBuffers` preserves the bound DirectComposition visual, so no
-    /// premature `DComp::Commit()` is needed before the resized frame presents.
+    /// Steady-state `ResizeBuffers` preserves an already-committed DirectComposition
+    /// visual, so `DComp::Commit()` is only required when configuring from a 0×0
+    /// initial start or after swapchain loss/recreation.
     pub fn configure_size(&mut self, gpu: &SharedGpu, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
@@ -745,6 +775,28 @@ impl WindowSurface {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(gpu.device(), &self.config);
+        #[cfg(all(
+            target_os = "windows",
+            any(feature = "backend-dx12", feature = "wgpu-default")
+        ))]
+        if dcomp_commit_needed(&mut self.swapchain_committed, false)
+            && let Some(host) = self.composition_host.as_ref()
+        {
+            host.commit();
+        }
+    }
+
+    /// Reconfigures this surface after `SurfaceError::Lost`/`Outdated`, ensuring
+    /// DirectComposition re-commits if `configure` recreated the swapchain.
+    pub fn reconfigure_after_loss(&mut self, gpu: &SharedGpu, width: u32, height: u32) {
+        #[cfg(all(
+            target_os = "windows",
+            any(feature = "backend-dx12", feature = "wgpu-default")
+        ))]
+        {
+            self.swapchain_committed = false;
+        }
+        self.configure_size(gpu, width, height);
     }
 
     /// Switches surface alpha mode between transparent compositing and opaque scanout
@@ -777,6 +829,7 @@ impl WindowSurface {
                             self.config = next_config;
                             self.surface.configure(gpu.device(), &self.config);
                             host.commit();
+                            self.swapchain_committed = true;
                             self.config.alpha_mode
                         }
                         Err(error) => {
@@ -799,6 +852,7 @@ impl WindowSurface {
                 ))]
                 if let Some(host) = self.composition_host.as_ref() {
                     host.commit();
+                    self.swapchain_committed = true;
                 }
             } else {
                 self.config = next_config;
@@ -1020,5 +1074,24 @@ mod tests {
     fn utf16_nul_decoder_truncates_at_first_nul() {
         let wide = [b'G' as u16, b'P' as u16, b'U' as u16, 0, b'X' as u16];
         assert_eq!(decode_utf16_nul(&wide), "GPU");
+    }
+
+    #[cfg(all(
+        target_os = "windows",
+        any(feature = "backend-dx12", feature = "wgpu-default")
+    ))]
+    #[test]
+    fn dcomp_commit_policy_commits_after_zero_start_and_loss_recovery_only() {
+        // 0x0 start begins uncommitted; first non-zero configure commits once.
+        let mut committed = false;
+        assert!(dcomp_commit_needed(&mut committed, false));
+        assert!(committed);
+        // Steady-state resize skips commit.
+        assert!(!dcomp_commit_needed(&mut committed, false));
+        assert!(committed);
+        // Loss recovery resets and commits again.
+        assert!(dcomp_commit_needed(&mut committed, true));
+        assert!(committed);
+        assert!(!dcomp_commit_needed(&mut committed, false));
     }
 }

@@ -143,26 +143,27 @@ impl ColoredRows {
         } else if any_len_changed || first_shifted_row.is_some() {
             // Upload only from the first row whose offset or length changed,
             // preserving zero-write locality for untouched leading rows.
-            let start_row = first_shifted_row
+            if let Some(start_row) = first_shifted_row
                 .into_iter()
                 .chain(self.rows.iter().position(|r| r.changed))
                 .min()
-                .unwrap_or(0);
-            let upload_offset = self.rows[start_row].offset;
-            self.staging.clear();
-            self.staging.reserve(demand.saturating_sub(upload_offset));
-            for row in &mut self.rows[start_row..] {
-                if !row.vertices.is_empty() {
-                    self.staging.extend_from_slice(&row.vertices);
+            {
+                let upload_offset = self.rows[start_row].offset;
+                self.staging.clear();
+                self.staging.reserve(demand.saturating_sub(upload_offset));
+                for row in &mut self.rows[start_row..] {
+                    if !row.vertices.is_empty() {
+                        self.staging.extend_from_slice(&row.vertices);
+                    }
+                    row.changed = false;
                 }
-                row.changed = false;
-            }
-            if !self.staging.is_empty() {
-                gpu.write_buffer(
-                    buf,
-                    (upload_offset * elem_size) as u64,
-                    bytemuck::cast_slice(&self.staging),
-                );
+                if !self.staging.is_empty() {
+                    gpu.write_buffer(
+                        buf,
+                        (upload_offset * elem_size) as u64,
+                        bytemuck::cast_slice(&self.staging),
+                    );
+                }
             }
         } else if any_changed {
             // Same row lengths: upload only each dirty row in place.

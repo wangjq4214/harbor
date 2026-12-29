@@ -79,6 +79,7 @@ impl SnapshotCells {
 
     /// Returns `true` when `self`'s `self_row` and `other`'s `other_row` share
     /// the exact same immutable `Arc<[Cell]>` backing allocation.
+    #[cfg(feature = "render-pipeline")]
     #[inline]
     pub(crate) fn row_ptr_eq(&self, self_row: usize, other: &Self, other_row: usize) -> bool {
         self.cols == other.cols
