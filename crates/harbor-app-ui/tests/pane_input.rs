@@ -139,6 +139,10 @@ impl Fixture {
                             guard.set_input_geometry(target, &m);
                         }
                         let _ = guard.handle_event(ev);
+                        assert!(
+                            guard.wait_for_pty_writer_idle(std::time::Duration::from_secs(2)),
+                            "test PTY writer thread did not drain"
+                        );
                         guard.read_update(Instant::now())
                     };
                     if let Some(h) = slot_cb.lock().unwrap().as_ref() {

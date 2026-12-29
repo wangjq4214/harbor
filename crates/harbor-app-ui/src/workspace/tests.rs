@@ -110,6 +110,10 @@ fn remote_bridge_with_terminal_renderer_and_gate(
             let update = {
                 let mut guard = event_term.lock().unwrap();
                 let _ = guard.handle_event(ev);
+                assert!(
+                    guard.wait_for_pty_writer_idle(std::time::Duration::from_secs(2)),
+                    "test PTY writer thread did not drain"
+                );
                 guard.read_update(Instant::now())
             };
             if let Some(h) = slot_for_cb.lock().unwrap().as_ref() {

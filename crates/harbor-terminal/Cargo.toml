@@ -31,6 +31,9 @@ proptest = { workspace = true }
 pollster = { workspace = true }
 tempfile = { workspace = true }
 
+[target."cfg(windows)".dev-dependencies]
+windows = { workspace = true }
+
 [[example]]
 name = "monospace_prepare"
 required-features = ["renderer"]
@@ -42,3 +45,6 @@ required-features = ["renderer"]
 [[example]]
 name = "hot_path_timing"
 required-features = ["renderer"]
+
+[[example]]
+name = "pty_io_bench"

@@ -100,6 +100,30 @@ pub mod prelude {
     };
 }
 
+/// Internal helpers used by `examples/pty_io_bench.rs` to attach custom
+/// reader/writer endpoints without spawning a real OS PTY.
+#[doc(hidden)]
+pub mod __bench {
+    use std::io::{Read, Write};
+
+    pub fn attach_custom_io<R, W>(
+        terminal: crate::Terminal,
+        reader: R,
+        writer: W,
+    ) -> anyhow::Result<crate::Terminal>
+    where
+        R: Read + Send + 'static,
+        W: Write + Send + 'static,
+    {
+        anyhow::ensure!(
+            !terminal.io.has_session(),
+            "terminal session already attached"
+        );
+        let io = crate::io::TerminalIo::try_new(reader, writer, None, || true)?;
+        Ok(terminal.attach_io(io))
+    }
+}
+
 // Layer 0 core root exports.
 use events::{ClipboardDelivery, CommandStatus, ProgramStatus, ProgressState};
 use harbor_pty::PtyEndpoints;
