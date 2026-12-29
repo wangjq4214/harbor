@@ -734,7 +734,7 @@ impl ColoredInstance {
     }
 }
 
-/// Compact per-cell GPU instance for textured glyph quads (`32 B/cell` vs `48 B/cell`).
+/// Compact per-cell GPU instance for textured glyph quads (`28 B/cell` vs `48 B/cell`).
 ///
 /// Coordinates are stored relative to `viewport.allocation_origin` in physical pixels;
 /// `uv_rect` is packed as `Unorm16x4` (0.03-texel accuracy even at 2048×2048).
@@ -747,13 +747,11 @@ pub struct TexturedInstance {
     pub uv_rect: [u16; 4],
     /// Per-instance RGBA tint packed as `Unorm8x4`.
     pub color: [u8; 4],
-    /// Horizontal top-edge shear in physical pixels (positive leans right for italic).
-    pub shear: f32,
 }
 
 impl TexturedInstance {
-    const ATTRIBUTES: [wgpu::VertexAttribute; 4] =
-        wgpu::vertex_attr_array![0 => Float32x4, 1 => Unorm16x4, 2 => Unorm8x4, 3 => Float32];
+    const ATTRIBUTES: [wgpu::VertexAttribute; 3] =
+        wgpu::vertex_attr_array![0 => Float32x4, 1 => Unorm16x4, 2 => Unorm8x4];
 
     pub fn layout() -> wgpu::VertexBufferLayout<'static> {
         wgpu::VertexBufferLayout {
@@ -772,24 +770,10 @@ impl TexturedInstance {
         uv: [f32; 4],
         color: [f32; 4],
     ) -> Self {
-        Self::from_local_rect_sheared(left, top, right, bottom, uv, color, 0.0)
-    }
-
-    #[inline]
-    pub fn from_local_rect_sheared(
-        left: f32,
-        top: f32,
-        right: f32,
-        bottom: f32,
-        uv: [f32; 4],
-        color: [f32; 4],
-        shear: f32,
-    ) -> Self {
         Self {
             rect: [left, top, right, bottom],
             uv_rect: pack_unorm16x4(uv),
             color: pack_unorm8x4(color),
-            shear,
         }
     }
 }
@@ -1000,7 +984,6 @@ struct InstanceInput {
     @location(0) rect: vec4<f32>,    // x0, y0, x1, y1 (row-relative y, allocation-relative x)
     @location(1) uv_rect: vec4<f32>, // u0, v0, u1, v1 (Unorm16x4)
     @location(2) color: vec4<f32>,   // Unorm8x4
-    @location(3) shear: f32,         // horizontal top-edge italic shear (px)
 }
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -1047,14 +1030,12 @@ fn rounded_clip_alpha(pos: vec2<f32>) -> f32 {
     return clamp(0.5 - dist, 0.0, 1.0);
 }
 fn vs_common(vid: u32, iid: u32, in: InstanceInput, linearize_color: bool) -> VertexOutput {
-    var corners = array<vec2<f32>, 4>(
+    let corners = array<vec2<f32>, 4>(
         vec2<f32>(in.rect.x, in.rect.y),
         vec2<f32>(in.rect.x, in.rect.w),
         vec2<f32>(in.rect.z, in.rect.y),
         vec2<f32>(in.rect.z, in.rect.w),
     );
-    corners[0].x += in.shear;
-    corners[2].x += in.shear;
     let uvs = array<vec2<f32>, 4>(
         vec2<f32>(in.uv_rect.x, in.uv_rect.y),
         vec2<f32>(in.uv_rect.x, in.uv_rect.w),
@@ -1108,7 +1089,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     if vp.flags.w != 0u && raw_alpha > 0.0 && raw_alpha < 1.0 {
         let fg_luma = dot(in.color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
         let perceptual_luma = pow(clamp(fg_luma, 0.0, 1.0), 1.0 / 2.2);
-        let gamma = mix(0.78, 1.12, perceptual_luma);
+        let gamma = mix(0.64, 1.50, perceptual_luma);
         raw_alpha = pow(raw_alpha, gamma);
     }
     let alpha = raw_alpha * clip_alpha;

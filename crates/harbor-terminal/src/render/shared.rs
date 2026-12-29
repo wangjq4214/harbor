@@ -35,7 +35,7 @@ pub(super) struct SharedRenderState {
     pub image_cache: Rc<RefCell<SharedImageCache>>,
     pub colored_instance_staging: Vec<ColoredInstance>,
     pub textured_instance_staging: Vec<TexturedInstance>,
-    pub requested_chars: Vec<char>,
+    pub requested_chars: Vec<(char, harbor_text::FontStyle)>,
 }
 
 /// Window-level render resources shared across all terminal panes on the UI thread.
@@ -79,7 +79,7 @@ impl SharedTerminalRenderResources {
             "terminal colored-instance pipeline",
         ));
         let scrollbar_pipeline = Scrollbar::create_shared_pipeline(gpu.device(), gpu.format());
-        let scalar_atlas = GlyphAtlas::new();
+        let scalar_atlas = GlyphAtlas::for_terminal();
         let scalar_gpu = GpuGlyphAtlas::new(
             gpu.device(),
             gpu.queue(),
@@ -190,7 +190,7 @@ impl SharedTerminalRenderResources {
             "shared terminal font resource preparation failed",
             || {
                 let state = self.inner.borrow();
-                let scalar_atlas = GlyphAtlas::new();
+                let scalar_atlas = GlyphAtlas::for_terminal();
                 let scalar_gpu = GpuGlyphAtlas::new(
                     gpu.device(),
                     gpu.queue(),

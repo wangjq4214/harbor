@@ -109,6 +109,7 @@ pub(super) fn fitted_quad(
 fn usable_scalar(atlas: &GlyphAtlas, ch: char) -> bool {
     atlas
         .glyph_by_char(ch)
+        .or_else(|| atlas.glyph_by_char_styled(ch, harbor_text::FontStyle::ITALIC))
         .is_some_and(|g| g.width > 0 && g.height > 0 && g.has_ink)
 }
 

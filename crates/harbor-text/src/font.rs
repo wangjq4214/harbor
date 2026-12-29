@@ -52,6 +52,10 @@ impl FontBook {
         self.native.rasterize(key)
     }
 
+    pub(crate) fn rasterize_cjk(&self, keys: &[GlyphKey]) -> Vec<(GlyphBitmapBounds, Vec<u8>)> {
+        self.native.rasterize_cjk(keys)
+    }
+
     pub fn resolve<S: Into<FontStyle>>(&self, ch: char, size: f32, style: S) -> GlyphResolution {
         self.native.resolve(ch, size, style.into())
     }
@@ -78,7 +82,7 @@ impl FontBook {
         self.native.sequence_cache_stats()
     }
 
-    /// Lazily opens native offscreen resources; scalar-only loading never does so.
+    /// Lazily opens native offscreen resources, also shared by terminal CJK batches.
     pub fn sequence_capabilities(&self) -> crate::SequenceCapabilities {
         self.native.sequence_capabilities()
     }

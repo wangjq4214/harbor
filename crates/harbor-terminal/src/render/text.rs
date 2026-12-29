@@ -12,7 +12,7 @@ use crate::render::{RenderViewport, layout_preedit};
 use crate::snapshot::{CellAttrs, Color, DirtyRange};
 #[cfg(test)]
 use harbor_config::BACKGROUND;
-use harbor_text::{FontBook, GlyphAtlas, TextMetrics};
+use harbor_text::{FontBook, FontStyle, GlyphAtlas, TextMetrics};
 
 #[path = "text_overlay.rs"]
 mod overlay;
@@ -66,7 +66,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     if vp.flags.w != 0u && raw_alpha > 0.0 && raw_alpha < 1.0 {
         let fg_luma = dot(in.color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
         let perceptual_luma = pow(clamp(fg_luma, 0.0, 1.0), 1.0 / 2.2);
-        let gamma = mix(0.78, 1.12, perceptual_luma);
+        let gamma = mix(0.64, 1.50, perceptual_luma);
         raw_alpha = pow(raw_alpha, gamma);
     }
     let alpha = raw_alpha * clip_alpha;
@@ -274,18 +274,38 @@ fn suffix_paint_chars(suffix: &str) -> impl Iterator<Item = char> + '_ {
 
 /// Scalars needed by both the initial atlas and incremental dirty uploads.
 /// Borrow suffixes and yield directly into the collector without per-cell allocation.
-fn paint_chars(cell: &Cell) -> impl Iterator<Item = char> + '_ {
+fn cell_font_style(cell: &Cell) -> FontStyle {
+    if cell.attrs.contains(CellAttrs::ITALIC) && !super::nerd_icons::contains(cell.ch) {
+        FontStyle::ITALIC
+    } else {
+        FontStyle::REGULAR
+    }
+}
+
+fn paint_styled_chars(cell: &Cell) -> impl Iterator<Item = (char, FontStyle)> + '_ {
     std::iter::once(cell)
         .filter(|cell| !cell.wide_continuation && !cell.attrs.contains(CellAttrs::CONCEAL))
         .flat_map(|cell| {
+            let main_style = if cell.isolated_mark {
+                FontStyle::REGULAR
+            } else {
+                cell_font_style(cell)
+            };
             [
-                cell.isolated_mark.then_some('\u{25cc}'),
-                (cell.ch != ' ' && !super::box_drawing::is_procedural(cell.ch)).then_some(cell.ch),
+                cell.isolated_mark
+                    .then_some(('\u{25cc}', FontStyle::REGULAR)),
+                (cell.ch != ' ' && !super::box_drawing::is_procedural(cell.ch))
+                    .then_some((cell.ch, main_style)),
             ]
             .into_iter()
             .flatten()
-            .chain(suffix_paint_chars(cell.suffix()))
+            .chain(suffix_paint_chars(cell.suffix()).map(|ch| (ch, FontStyle::REGULAR)))
         })
+}
+
+#[cfg(test)]
+fn paint_chars(cell: &Cell) -> impl Iterator<Item = char> + '_ {
+    paint_styled_chars(cell).map(|(ch, _)| ch)
 }
 
 /// Diagnostic resource counters; never part of the retained terminal model.
@@ -484,10 +504,12 @@ impl Text {
             raster_scale,
         };
 
-        let all_chars = Self::collect_all_chars(snap);
+        let all_chars = Self::collect_all_styled_chars(snap);
         let mut state_ref = layer.shared.inner.borrow_mut();
         let state = &mut *state_ref;
-        let result = state.scalar_atlas.rasterize_new(&state.fonts, &all_chars);
+        let result = state
+            .scalar_atlas
+            .rasterize_styled(&state.fonts, &all_chars);
         Self::apply_rasterize_result_with(
             &mut layer.dirty,
             gpu,
@@ -588,18 +610,19 @@ impl Text {
         self.dirty = true;
     }
 
-    fn collect_all_chars(snap: &TerminalSnapshot) -> Vec<char> {
-        let mut chars: Vec<char> = snap.cells.iter().flat_map(paint_chars).collect();
+    fn collect_all_styled_chars(snap: &TerminalSnapshot) -> Vec<(char, FontStyle)> {
+        let mut chars: Vec<(char, FontStyle)> =
+            snap.cells.iter().flat_map(paint_styled_chars).collect();
         chars.sort_unstable();
         chars.dedup();
         chars
     }
 
-    fn collect_uncached_dirty_chars_into(
+    fn collect_uncached_dirty_styled_chars_into(
         snap: &TerminalSnapshot,
         dirty_ranges: &[DirtyRange],
         atlas: &GlyphAtlas,
-        out: &mut Vec<char>,
+        out: &mut Vec<(char, FontStyle)>,
     ) {
         out.clear();
         for range in dirty_ranges {
@@ -612,12 +635,13 @@ impl Text {
                     && cell.suffix().is_empty()
                     && !cell.isolated_mark
                 {
-                    if atlas.glyph_by_char(cell.ch).is_none() {
-                        out.push(cell.ch);
+                    let style = cell_font_style(cell);
+                    if atlas.glyph_by_char_styled(cell.ch, style).is_none() {
+                        out.push((cell.ch, style));
                     }
                     continue;
                 }
-                out.extend(paint_chars(cell));
+                out.extend(paint_styled_chars(cell));
             }
         }
         if out.len() > 1 {
@@ -719,7 +743,12 @@ impl Text {
                 && !cell.isolated_mark
                 && !cell.wide_continuation
                 && !cell.attrs.contains(CellAttrs::CONCEAL)
-                && let Some(glyph) = atlas.glyph_by_char(cell.ch)
+                && let Some(glyph) = {
+                    let style = cell_font_style(cell);
+                    atlas
+                        .glyph_by_char_styled(cell.ch, style)
+                        .or_else(|| atlas.glyph_by_char(cell.ch))
+                }
                 && glyph.width > 0
                 && glyph.height > 0
             {
@@ -777,14 +806,7 @@ impl Text {
                     continue;
                 }
                 let color = effective_glyph_color(palette, cell.fg, cell.bg, cell.attrs, selected);
-                instances.push(ordinary_glyph_instance(
-                    glyph,
-                    local_x,
-                    baseline,
-                    metrics.ascent.ceil(),
-                    cell.attrs.contains(CellAttrs::ITALIC),
-                    color,
-                ));
+                instances.push(ordinary_glyph_instance(glyph, local_x, baseline, color));
                 update_occupancy(col, true);
                 continue;
             }
@@ -1285,9 +1307,9 @@ impl Text {
         let requested = &mut state.requested_chars;
         requested.clear();
         if full_scan {
-            *requested = Self::collect_all_chars(snap);
+            *requested = Self::collect_all_styled_chars(snap);
         } else {
-            Self::collect_uncached_dirty_chars_into(
+            Self::collect_uncached_dirty_styled_chars_into(
                 snap,
                 dirty_ranges,
                 &state.scalar_atlas,
@@ -1295,18 +1317,19 @@ impl Text {
             );
         }
         if let Some(preedit) = preedit {
-            requested.extend(preedit.text.chars());
+            requested.extend(preedit.text.chars().map(|ch| (ch, FontStyle::REGULAR)));
         }
-        let result = state
-            .scalar_atlas
-            .rasterize_new_with_active(&state.fonts, requested, || {
-                // Only pressure recovery needs the whole unchanged projection.
-                let mut active = Self::collect_all_chars(snap);
-                if let Some(preedit) = preedit {
-                    active.extend(preedit.text.chars());
-                }
-                active
-            });
+        let result =
+            state
+                .scalar_atlas
+                .rasterize_styled_with_active(&state.fonts, requested, || {
+                    // Only pressure recovery needs the whole unchanged projection.
+                    let mut active = Self::collect_all_styled_chars(snap);
+                    if let Some(preedit) = preedit {
+                        active.extend(preedit.text.chars().map(|ch| (ch, FontStyle::REGULAR)));
+                    }
+                    active
+                });
         let scalar_changed = scalar_rev_changed || result.evicted || !result.new_keys.is_empty();
         Self::apply_rasterize_result_with(
             dirty,
@@ -1544,7 +1567,7 @@ impl Text {
     ) {
         let mut state = self.shared.inner.borrow_mut();
         let state = &mut *state;
-        let mut fresh = GlyphAtlas::new();
+        let mut fresh = GlyphAtlas::for_terminal();
         let result = fresh.rasterize_new(&state.fonts, chars);
         state
             .scalar_gpu
@@ -1694,14 +1717,7 @@ fn instance_to_quad(
     ];
     let uv = inst.uv_rect.map(|v| f32::from(v) / 65535.0);
     let color = inst.color.map(|c| f32::from(c) / 255.0);
-    let mut verts = TexturedVertex::from_pixel_rect(rect, uv, color, surface);
-    if inst.shear != 0.0 {
-        let dx_ndc = inst.shear / surface.0 * 2.0;
-        verts[0].position[0] += dx_ndc;
-        verts[3].position[0] += dx_ndc;
-        verts[5].position[0] += dx_ndc;
-    }
-    verts
+    TexturedVertex::from_pixel_rect(rect, uv, color, surface)
 }
 
 #[cfg(test)]
@@ -1781,31 +1797,12 @@ fn ordinary_glyph_instance(
     glyph: &harbor_text::AtlasGlyph,
     cell_x: f32,
     baseline: f32,
-    ascent: f32,
-    italic: bool,
     color: [f32; 4],
 ) -> TexturedInstance {
     let glyph_left = cell_x + glyph.bearing_x as f32;
     let glyph_bottom = baseline - glyph.bearing_y as f32;
     let glyph_top = glyph_bottom - glyph.height as f32;
     let glyph_right = glyph_left + glyph.width as f32;
-
-    if italic {
-        // Shear all glyphs on a line around a shared vertical pivot so caps,
-        // descenders, and punctuation share one oblique plane without collisions.
-        let pivot_y = baseline - ascent * 0.35;
-        let bottom_shift = (pivot_y - glyph_bottom) * 0.18;
-        let shear = (glyph_bottom - glyph_top) * 0.18;
-        return TexturedInstance::from_local_rect_sheared(
-            glyph_left + bottom_shift,
-            glyph_top,
-            glyph_right + bottom_shift,
-            glyph_bottom,
-            [glyph.uv.left, glyph.uv.top, glyph.uv.right, glyph.uv.bottom],
-            color,
-            shear,
-        );
-    }
 
     TexturedInstance::from_local_rect(
         glyph_left,
@@ -2060,42 +2057,21 @@ mod tests {
     }
 
     #[test]
-    fn italic_glyph_shears_top_vertices_right_relative_to_bottom() {
-        let glyph = harbor_text::AtlasGlyph {
-            key: GlyphKey::new(
-                FaceId::PRIMARY,
-                GlyphId::new(1),
-                FontSize::new(22.0).expect("valid test font size"),
-                FontStyle::REGULAR,
-            ),
-            uv: harbor_text::AtlasUv {
-                left: 0.1,
-                top: 0.2,
-                right: 0.3,
-                bottom: 0.4,
-            },
-            width: 10,
-            height: 20,
-            bearing_x: 1,
-            bearing_y: 0,
-            advance_width: 12.0,
-            atlas_x: 0,
-            atlas_y: 0,
-            has_ink: true,
-        };
-        let inst = ordinary_glyph_instance(&glyph, 10.0, 24.0, 12.0, true, [1.0; 4]);
-        assert!(
-            inst.shear > 0.0,
-            "italic glyph must emit positive top shear"
-        );
-        let verts = instance_to_quad(&inst, (0.0, 0.0), (200.0, 100.0));
-        assert!(
-            verts[0].position[0] > verts[1].position[0],
-            "top-left must shear right relative to bottom-left"
-        );
-        assert!(
-            verts[5].position[0] > verts[2].position[0],
-            "top-right must shear right relative to bottom-right"
+    fn italic_cells_collect_italic_style_and_keep_marks_regular() {
+        let mut cell = Cell::default();
+        cell.ch = 'L';
+        cell.attrs.set(CellAttrs::ITALIC);
+        let collected: Vec<(char, FontStyle)> = paint_styled_chars(&cell).collect();
+        assert_eq!(collected, vec![('L', FontStyle::ITALIC)]);
+
+        let mut marked = Cell::default();
+        marked.ch = 'e';
+        marked.attrs.set(CellAttrs::ITALIC);
+        marked.isolated_mark = true;
+        let marked_collected: Vec<(char, FontStyle)> = paint_styled_chars(&marked).collect();
+        assert_eq!(
+            marked_collected,
+            vec![('\u{25cc}', FontStyle::REGULAR), ('e', FontStyle::REGULAR),]
         );
     }
 
@@ -2313,7 +2289,8 @@ mod tests {
         let cell_width = 13.0;
         let surface = (200.0, 100.0);
 
-        let inst = ordinary_glyph_instance(&glyph, cell_x, baseline, cell_width, false, [1.0; 4]);
+        let _ = cell_width;
+        let inst = ordinary_glyph_instance(&glyph, cell_x, baseline, [1.0; 4]);
         let verts = instance_to_quad(&inst, (0.0, 0.0), surface);
 
         let mut left = f32::INFINITY;
@@ -2351,7 +2328,7 @@ mod tests {
     #[test]
     fn gpu_instance_and_vertex_struct_sizes_are_compacted() {
         assert_eq!(std::mem::size_of::<gpu::ColoredInstance>(), 20);
-        assert_eq!(std::mem::size_of::<gpu::TexturedInstance>(), 32);
+        assert_eq!(std::mem::size_of::<gpu::TexturedInstance>(), 28);
         assert_eq!(std::mem::size_of::<gpu::PackedColoredVertex>(), 12);
         assert_eq!(std::mem::size_of::<gpu::ViewportUniform>(), 80);
     }

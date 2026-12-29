@@ -567,7 +567,8 @@ fn should_return_positive_metrics_when_size_differs_from_default() {
 fn should_embed_size_and_style_in_key_when_resolving() {
     let state = open_primary();
     let size = harbor_config::FONT_SIZE;
-    let style = 1u8;
+    // Use a non-italic style value since `1` (`FontStyle::ITALIC`) now selects an italic face.
+    let style = 2u8;
     let key = expect_available(state.resolve('A', size, style));
     assert_eq!(key.size.bits(), size.to_bits());
     assert_eq!(key.style.get(), style);
@@ -616,4 +617,29 @@ fn should_keep_distinct_face_ids_for_equal_glyph_indices() {
         ..cjk_key
     };
     assert_ne!(latin, colliding);
+}
+
+#[test]
+fn should_resolve_italic_face_lazily_and_rasterize_distinct_bitmap() {
+    let state = open_primary();
+    let initial_faces = state.face_count();
+
+    let regular =
+        expect_available(state.resolve('a', harbor_config::FONT_SIZE, FontStyle::REGULAR));
+    assert_eq!(regular.face_id, PRIMARY_FACE_ID);
+    assert_eq!(state.face_count(), initial_faces);
+
+    let italic = expect_available(state.resolve('a', harbor_config::FONT_SIZE, FontStyle::ITALIC));
+    assert_ne!(italic.face_id, PRIMARY_FACE_ID);
+    assert_ne!(regular, italic);
+
+    let (reg_bounds, reg_bitmap) = state.rasterize(regular);
+    let (ita_bounds, ita_bitmap) = state.rasterize(italic);
+    assert!(ita_bounds.width > 0 && ita_bounds.height > 0);
+    assert!(
+        reg_bounds.width != ita_bounds.width
+            || reg_bounds.height != ita_bounds.height
+            || reg_bitmap != ita_bitmap,
+        "italic rasterization should differ from regular bitmap"
+    );
 }

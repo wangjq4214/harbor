@@ -393,10 +393,23 @@ impl AtlasStore {
 /// responsibility.
 pub struct GlyphAtlas {
     resolution: HashMap<ResolutionKey, GlyphResolution>,
+    // Repacking only has glyph keys, not the original scalars. Keep the
+    // raster choice alongside resolution, without inventing a font style.
+    terminal_cjk: Option<HashSet<GlyphKey>>,
     store: AtlasStore,
     font_size: FontSize,
     ascii_cache: [Option<AtlasGlyph>; 95],
+    ascii_italic_cache: [Option<AtlasGlyph>; 95],
     revision: u64,
+}
+
+fn is_cjk_script(ch: char) -> bool {
+    use icu_properties::{CodePointMapData, props::Script};
+    !ch.is_ascii()
+        && matches!(
+            CodePointMapData::<Script>::new().get(ch),
+            Script::Han | Script::Hiragana | Script::Katakana | Script::Hangul | Script::Bopomofo
+        )
 }
 
 impl Default for GlyphAtlas {
@@ -409,11 +422,72 @@ impl GlyphAtlas {
     pub fn new() -> Self {
         Self {
             resolution: HashMap::new(),
+            terminal_cjk: None,
             store: AtlasStore::new(),
             font_size: FontSize::new(FONT_SIZE).expect("default font size must be valid"),
             ascii_cache: [None; 95],
+            ascii_italic_cache: [None; 95],
             revision: 0,
         }
+    }
+
+    /// Terminal cells use native grayscale coverage for upright CJK glyphs.
+    /// UI atlases retain the default scalar path.
+    pub fn for_terminal() -> Self {
+        Self {
+            terminal_cjk: Some(HashSet::new()),
+            ..Self::new()
+        }
+    }
+
+    fn resolve_key(&mut self, fonts: &FontBook, request: ResolutionKey) -> Option<GlyphKey> {
+        let resolution = self.resolution.entry(request).or_insert_with(|| {
+            let ResolutionKey {
+                scalar,
+                size,
+                style,
+            } = request;
+            let resolved = fonts.resolve(scalar, size.get(), style);
+            if let Some(cjk) = &mut self.terminal_cjk
+                && style == FontStyle::REGULAR
+                && let GlyphResolution::Available(key) = resolved
+                && is_cjk_script(scalar)
+            {
+                cjk.insert(key);
+            }
+            resolved
+        });
+        match *resolution {
+            GlyphResolution::Available(key) => Some(key),
+            GlyphResolution::Unavailable => None,
+        }
+    }
+
+    fn rasterize_keys(&self, fonts: &FontBook, keys: &[GlyphKey]) -> Vec<RasterizedGlyph> {
+        let mut glyphs = Vec::with_capacity(keys.len());
+        let mut cjk = Vec::new();
+        for &key in keys {
+            if self
+                .terminal_cjk
+                .as_ref()
+                .is_some_and(|set| set.contains(&key))
+            {
+                cjk.push(key);
+            } else {
+                glyphs.push(RasterizedGlyph::rasterize(fonts, key));
+            }
+        }
+        if !cjk.is_empty() {
+            let bitmaps = fonts.rasterize_cjk(&cjk);
+            glyphs.extend(cjk.into_iter().zip(bitmaps).map(|(key, (bounds, bitmap))| {
+                RasterizedGlyph {
+                    key,
+                    bounds,
+                    bitmap,
+                }
+            }));
+        }
+        glyphs
     }
 
     fn set_font_size(&mut self, size: FontSize) {
@@ -426,8 +500,14 @@ impl GlyphAtlas {
     fn refresh_ascii_cache(&mut self) {
         for byte in 0x20_u8..=0x7e_u8 {
             let ch = byte as char;
-            let request = ResolutionKey::new(ch, self.font_size, FontStyle::REGULAR);
-            self.ascii_cache[usize::from(byte - 0x20)] = match self.resolution.get(&request) {
+            let idx = usize::from(byte - 0x20);
+            let regular = ResolutionKey::new(ch, self.font_size, FontStyle::REGULAR);
+            self.ascii_cache[idx] = match self.resolution.get(&regular) {
+                Some(GlyphResolution::Available(key)) => self.store.glyph(*key).copied(),
+                _ => None,
+            };
+            let italic = ResolutionKey::new(ch, self.font_size, FontStyle::ITALIC);
+            self.ascii_italic_cache[idx] = match self.resolution.get(&italic) {
                 Some(GlyphResolution::Available(key)) => self.store.glyph(*key).copied(),
                 _ => None,
             };
@@ -463,15 +543,39 @@ impl GlyphAtlas {
             active()
                 .into_iter()
                 .filter_map(|ch| {
-                    let request = ResolutionKey::new(ch, size, FontStyle::REGULAR);
-                    match *atlas
-                        .resolution
-                        .entry(request)
-                        .or_insert_with(|| fonts.resolve(ch, size.get(), FontStyle::REGULAR))
-                    {
-                        GlyphResolution::Available(key) => Some(key),
-                        GlyphResolution::Unavailable => None,
-                    }
+                    atlas.resolve_key(fonts, ResolutionKey::new(ch, size, FontStyle::REGULAR))
+                })
+                .collect()
+        })
+    }
+
+    /// Rasterizes uncached `(char, FontStyle)` pairs at the configured font size.
+    pub fn rasterize_styled(
+        &mut self,
+        fonts: &FontBook,
+        styled_chars: &[(char, FontStyle)],
+    ) -> RasterizeResult {
+        let size = FontSize::new(fonts.size()).expect("configured font size must be valid");
+        self.set_font_size(size);
+        let retained_keys = self.store.glyph_keys();
+        self.rasterize_styled_at_size_with_retention(fonts, styled_chars, size, |_| retained_keys)
+    }
+
+    /// Adds requested `(char, FontStyle)` glyphs incrementally, collecting the full
+    /// active styled set only when packing fails.
+    pub fn rasterize_styled_with_active(
+        &mut self,
+        fonts: &FontBook,
+        styled_chars: &[(char, FontStyle)],
+        active: impl FnOnce() -> Vec<(char, FontStyle)>,
+    ) -> RasterizeResult {
+        let size = FontSize::new(fonts.size()).expect("configured font size must be valid");
+        self.set_font_size(size);
+        self.rasterize_styled_at_size_with_retention(fonts, styled_chars, size, |atlas| {
+            active()
+                .into_iter()
+                .filter_map(|(ch, style)| {
+                    atlas.resolve_key(fonts, ResolutionKey::new(ch, size, style))
                 })
                 .collect()
         })
@@ -510,7 +614,19 @@ impl GlyphAtlas {
         size: FontSize,
         retained_keys: impl FnOnce(&mut Self) -> Vec<GlyphKey>,
     ) -> RasterizeResult {
-        if chars.is_empty() {
+        let styled: Vec<(char, FontStyle)> =
+            chars.iter().map(|&ch| (ch, FontStyle::REGULAR)).collect();
+        self.rasterize_styled_at_size_with_retention(fonts, &styled, size, retained_keys)
+    }
+
+    fn rasterize_styled_at_size_with_retention(
+        &mut self,
+        fonts: &FontBook,
+        styled_chars: &[(char, FontStyle)],
+        size: FontSize,
+        retained_keys: impl FnOnce(&mut Self) -> Vec<GlyphKey>,
+    ) -> RasterizeResult {
+        if styled_chars.is_empty() {
             return RasterizeResult {
                 new_keys: Vec::new(),
                 evicted: false,
@@ -518,31 +634,25 @@ impl GlyphAtlas {
                 uploads: Vec::new(),
             };
         }
-        let mut chars: Vec<char> = chars.to_vec();
-        chars.sort_unstable();
-        chars.dedup();
-
-        let style = FontStyle::REGULAR;
+        let mut styled_chars: Vec<(char, FontStyle)> = styled_chars.to_vec();
+        styled_chars.sort_unstable();
+        styled_chars.dedup();
 
         // Collect only new available glyphs (not yet cached), deduplicated by GlyphKey.
-        let mut new_glyphs: Vec<RasterizedGlyph> = Vec::new();
+        let mut new_keys = Vec::new();
         let mut queued: HashSet<GlyphKey> = HashSet::new();
-        for ch in &chars {
-            let request = ResolutionKey::new(*ch, size, style);
-            let resolution = *self
-                .resolution
-                .entry(request)
-                .or_insert_with(|| fonts.resolve(*ch, size.get(), style));
-            let GlyphResolution::Available(key) = resolution else {
+        for &(ch, style) in &styled_chars {
+            let request = ResolutionKey::new(ch, size, style);
+            let Some(key) = self.resolve_key(fonts, request) else {
                 continue;
             };
             if self.store.glyph(key).is_some() || !queued.insert(key) {
                 continue;
             }
-            new_glyphs.push(RasterizedGlyph::rasterize(fonts, key));
+            new_keys.push(key);
         }
 
-        if new_glyphs.is_empty() {
+        if new_keys.is_empty() {
             return RasterizeResult {
                 new_keys: Vec::new(),
                 evicted: false,
@@ -551,7 +661,7 @@ impl GlyphAtlas {
             };
         }
 
-        let new_keys: Vec<GlyphKey> = new_glyphs.iter().map(|g| g.key).collect();
+        let new_glyphs = self.rasterize_keys(fonts, &new_keys);
         let old_side = self.store.side();
 
         tracing::debug!(
@@ -633,11 +743,7 @@ impl GlyphAtlas {
         let mut seen: HashSet<GlyphKey> = HashSet::new();
         for ch in chars {
             let request = ResolutionKey::new(*ch, size, style);
-            let resolution = *self
-                .resolution
-                .entry(request)
-                .or_insert_with(|| fonts.resolve(*ch, size.get(), style));
-            if let GlyphResolution::Available(key) = resolution
+            if let Some(key) = self.resolve_key(fonts, request)
                 && seen.insert(key)
             {
                 keys.push(key);
@@ -652,10 +758,7 @@ impl GlyphAtlas {
         unique_keys.sort();
         unique_keys.dedup();
 
-        let glyphs = unique_keys
-            .into_iter()
-            .map(|key| RasterizedGlyph::rasterize(fonts, key))
-            .collect();
+        let glyphs = self.rasterize_keys(fonts, &unique_keys);
         let uploads = self.store.rebuild(glyphs);
         self.revision = self
             .revision
@@ -680,15 +783,36 @@ impl GlyphAtlas {
     /// Looks up a cached glyph by character. Returns `None` if not cached
     /// or if the character resolved as unavailable.
     pub fn glyph_by_char(&self, ch: char) -> Option<&AtlasGlyph> {
+        self.glyph_by_char_styled(ch, FontStyle::REGULAR)
+    }
+
+    /// Looks up a cached glyph by character and style. Returns `None` if not cached
+    /// or if the character resolved as unavailable.
+    pub fn glyph_by_char_styled(&self, ch: char, style: FontStyle) -> Option<&AtlasGlyph> {
         if (0x20..=0x7e).contains(&(ch as u32)) {
-            return self.ascii_cache[ch as usize - 0x20].as_ref();
+            if style == FontStyle::REGULAR {
+                return self.ascii_cache[ch as usize - 0x20].as_ref();
+            }
+            if style == FontStyle::ITALIC {
+                return self.ascii_italic_cache[ch as usize - 0x20].as_ref();
+            }
         }
-        self.glyph_by_char_at_size(ch, self.font_size)
+        self.glyph_by_char_at_size_styled(ch, self.font_size, style)
     }
 
     /// Looks up a cached glyph by character at an explicit physical font size.
     pub fn glyph_by_char_at_size(&self, ch: char, size: FontSize) -> Option<&AtlasGlyph> {
-        let request = ResolutionKey::new(ch, size, FontStyle::REGULAR);
+        self.glyph_by_char_at_size_styled(ch, size, FontStyle::REGULAR)
+    }
+
+    /// Looks up a cached glyph by character, physical font size, and style.
+    pub fn glyph_by_char_at_size_styled(
+        &self,
+        ch: char,
+        size: FontSize,
+        style: FontStyle,
+    ) -> Option<&AtlasGlyph> {
+        let request = ResolutionKey::new(ch, size, style);
         match self.resolution.get(&request)? {
             GlyphResolution::Available(key) => self.store.glyph(*key),
             GlyphResolution::Unavailable => None,

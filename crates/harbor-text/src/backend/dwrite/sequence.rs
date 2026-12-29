@@ -26,6 +26,8 @@ use windows::{
 };
 use windows_numerics::Vector2;
 
+mod cjk;
+
 type NativeResult<T> = windows::core::Result<T>;
 type ShapeResult = Result<Rc<ShapedUnit>, UnsupportedReason>;
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);

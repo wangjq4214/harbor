@@ -130,6 +130,66 @@ fn rejected_shapes_do_not_consume_face_ids() {
 }
 
 #[test]
+fn cjk_batch_matches_single_slots_and_falls_back_without_offscreen() {
+    let s = state();
+    let keys: Vec<_> = "AgW"
+        .chars()
+        .map(|ch| {
+            let crate::GlyphResolution::Available(key) = s.resolve(ch, 24.0, 0) else {
+                panic!("missing test glyph {ch}");
+            };
+            key
+        })
+        .collect();
+    // Force a second tile without depending on installed CJK fallback fonts.
+    let batch: Vec<_> = keys.iter().copied().cycle().take(85).collect();
+    let native = |keys: &[crate::GlyphKey]| {
+        s.sequence
+            .borrow_mut()
+            .raster_cjk(&s.session, keys)
+            .unwrap()
+    };
+    let singles: Vec<_> = keys
+        .iter()
+        .map(|key| native(std::slice::from_ref(key)).pop().unwrap())
+        .collect();
+    let many = native(&batch);
+    assert_eq!(many.len(), batch.len());
+    for (bitmap, single) in many.iter().zip(singles.iter().cycle()) {
+        let (bounds, bitmap) = bitmap.as_ref().unwrap();
+        let (one, pixels) = single.as_ref().unwrap();
+        assert_eq!(
+            (
+                bounds.bearing_x,
+                bounds.bearing_y,
+                bounds.width,
+                bounds.height
+            ),
+            (one.bearing_x, one.bearing_y, one.width, one.height)
+        );
+        assert_eq!(bitmap, pixels);
+    }
+
+    let crate::GlyphResolution::Available(space) = s.resolve(' ', 24.0, 0) else {
+        panic!("missing space");
+    };
+    let mixed = native(&[keys[0], space, keys[1]]);
+    assert_eq!(mixed[0].as_ref().unwrap().1, singles[0].as_ref().unwrap().1);
+    assert!(mixed[1].is_none());
+    assert_eq!(mixed[2].as_ref().unwrap().1, singles[1].as_ref().unwrap().1);
+
+    let unavailable = state();
+    unavailable.sequence.borrow_mut().offscreen_failed = true;
+    let crate::GlyphResolution::Available(key) = unavailable.resolve('A', 24.0, 0) else {
+        panic!("missing Latin test glyph");
+    };
+    assert_eq!(
+        unavailable.rasterize_cjk(&[key])[0].1,
+        unavailable.rasterize(key).1
+    );
+}
+
+#[test]
 fn controlled_native_unavailability_is_cached_then_invalidated() {
     let s = state();
     s.sequence.borrow_mut().offscreen_failed = true;
