@@ -26,6 +26,13 @@ size = 24.0
 # blink = true
 # unfocused = "hidden"
 
+# Startup GPU adapter selection for the harbor.exe client window.
+# preference: "auto" (default, matches the GPU driving the window's display on Windows),
+#             "low-power", or "high-performance".
+# Can also be overridden per launch via HARBOR_GPU_PREFERENCE.
+# [gpu]
+# preference = "auto"
+
 # Per-session primary scrollback, including primary saved behind alternate.
 # Physical rows: 0..16000, default 4000. UTF-8 source bytes: 0..16777216, default 4 MiB.
 # Zero is a zero allowance, never unlimited. Oldest whole rows are evicted first.

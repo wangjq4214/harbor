@@ -124,3 +124,46 @@ fn recovery_waits_for_host_and_fatal_is_delegated_to_shell() {
     };
     assert!(main_frame_policy(&fatal, true).fatal);
 }
+
+#[test]
+fn resolve_gpu_preference_applies_env_over_config_and_falls_back_on_invalid() {
+    use harbor_config::GpuPreference as ConfigPref;
+    use harbor_widget::winit::GpuPreference as HostPref;
+
+    assert_eq!(
+        resolve_gpu_preference(None, ConfigPref::Auto),
+        HostPref::Auto
+    );
+    assert_eq!(
+        resolve_gpu_preference(None, ConfigPref::LowPower),
+        HostPref::LowPower
+    );
+    assert_eq!(
+        resolve_gpu_preference(None, ConfigPref::HighPerformance),
+        HostPref::HighPerformance
+    );
+
+    // Env overrides config regardless of casing or surrounding whitespace.
+    assert_eq!(
+        resolve_gpu_preference(Some("  HIGH-PERFORMANCE "), ConfigPref::LowPower),
+        HostPref::HighPerformance
+    );
+    assert_eq!(
+        resolve_gpu_preference(Some("Low-Power"), ConfigPref::HighPerformance),
+        HostPref::LowPower
+    );
+    assert_eq!(
+        resolve_gpu_preference(Some("AUTO"), ConfigPref::HighPerformance),
+        HostPref::Auto
+    );
+
+    // Empty or invalid env falls back to config preference.
+    assert_eq!(
+        resolve_gpu_preference(Some("   "), ConfigPref::HighPerformance),
+        HostPref::HighPerformance
+    );
+    assert_eq!(
+        resolve_gpu_preference(Some("discrete"), ConfigPref::LowPower),
+        HostPref::LowPower
+    );
+}

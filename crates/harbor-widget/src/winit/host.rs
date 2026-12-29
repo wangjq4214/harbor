@@ -176,6 +176,7 @@ enum HostGpuSource {
 pub struct WinitWindowHostBuilder<P, F> {
     attributes: WindowAttributes,
     gpu_source: HostGpuSource,
+    gpu_preference: super::GpuPreference,
     gpu_wake: Option<super::GpuWake>,
     platform: P,
     root_factory: F,
@@ -189,6 +190,7 @@ impl<F> WinitWindowHostBuilder<NoopWindowPlatformHooks, F> {
         Self {
             attributes,
             gpu_source: HostGpuSource::Bootstrap,
+            gpu_preference: super::GpuPreference::Auto,
             gpu_wake: None,
             platform: NoopWindowPlatformHooks,
             root_factory,
@@ -205,6 +207,13 @@ impl<P, F> WinitWindowHostBuilder<P, F> {
         self.gpu_wake = Some(wake);
         self
     }
+
+    /// Sets the GPU adapter selection preference used when bootstrapping a new `SharedGpu`.
+    pub fn with_gpu_preference(mut self, preference: super::GpuPreference) -> Self {
+        self.gpu_preference = preference;
+        self
+    }
+
     pub fn reuse_gpu(mut self, gpu: Arc<SharedGpu>) -> Self {
         self.gpu_source = HostGpuSource::Reuse(gpu);
         self
@@ -224,6 +233,7 @@ impl<P, F> WinitWindowHostBuilder<P, F> {
         WinitWindowHostBuilder {
             attributes: self.attributes,
             gpu_source: self.gpu_source,
+            gpu_preference: self.gpu_preference,
             gpu_wake: self.gpu_wake,
             platform,
             root_factory: self.root_factory,
@@ -256,6 +266,7 @@ where
         let WinitWindowHostBuilder {
             attributes,
             gpu_source,
+            gpu_preference,
             gpu_wake,
             platform,
             root_factory,
@@ -266,6 +277,7 @@ where
         let (host, ()) = WinitWindowHostBuilder {
             attributes,
             gpu_source,
+            gpu_preference,
             gpu_wake,
             platform,
             root_factory: move |context: HostInitContext<'_>, setup: &P::Setup| {
@@ -312,6 +324,7 @@ where
                             anyhow::anyhow!("GPU bootstrap requires with_gpu_wake"),
                         )
                     })?,
+                    self.gpu_preference,
                 )
                 .await
                 .map_err(|error| HostStartupError::new(HostStartupStage::GpuBootstrap, error))?;

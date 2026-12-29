@@ -6,8 +6,9 @@ use std::path::PathBuf;
 
 use harbor_config::{
     AccessibilityOverride, AgentInvocation, AppearanceMode, AppearanceSettings, Color,
-    CursorSettings, EditorSettings, Palette, ProfileId, ProjectEnvironment, ProjectRecipe,
-    RawKeybinding, RawKeybindings, Rgba, SessionProfile, ShellSettings, UnfocusedCursorStyle,
+    CursorSettings, EditorSettings, GpuPreference, GpuSettings, Palette, ProfileId,
+    ProjectEnvironment, ProjectRecipe, RawKeybinding, RawKeybindings, Rgba, SessionProfile,
+    ShellSettings, UnfocusedCursorStyle,
 };
 use harbor_terminal::events::{CommandStatus, ProgramStatusKind, ProgressState};
 use harbor_terminal::graphics::{
@@ -849,6 +850,16 @@ impl_struct_codec!(CursorSettings {
     shape: CursorShape,
     blink: bool,
     unfocused: UnfocusedCursorStyle,
+});
+
+impl_enum_codec!(GpuPreference, "GpuPreference" {
+    0 => Auto,
+    1 => LowPower,
+    2 => HighPerformance,
+});
+
+impl_struct_codec!(GpuSettings {
+    preference: GpuPreference,
 });
 
 impl_struct_codec!(SessionProfile {

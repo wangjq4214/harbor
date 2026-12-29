@@ -21,7 +21,15 @@ use windows::Win32::Graphics::DirectComposition::{
     target_os = "windows",
     any(feature = "backend-dx12", feature = "wgpu-default")
 ))]
-use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND, IDXGIDevice,
+    IDXGIFactory1,
+};
+#[cfg(all(
+    target_os = "windows",
+    any(feature = "backend-dx12", feature = "wgpu-default")
+))]
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
 #[cfg(all(
     target_os = "windows",
     any(feature = "backend-dx12", feature = "wgpu-default")
@@ -199,6 +207,304 @@ fn create_main_surface(
     ))
 }
 
+/// Startup GPU adapter selection preference for a native window host.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum GpuPreference {
+    /// Prefer the hardware GPU driving the window's monitor, with safe fallbacks.
+    #[default]
+    Auto,
+    /// Prefer an integrated / low-power GPU.
+    LowPower,
+    /// Prefer a discrete / high-performance GPU.
+    HighPerformance,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AdapterSelectionReason {
+    DisplayAffinity,
+    OverrideLowPower,
+    OverrideHighPerformance,
+    FallbackDefault,
+    FallbackSoftware,
+}
+
+impl AdapterSelectionReason {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::DisplayAffinity => "display-affinity",
+            Self::OverrideLowPower => "override-low-power",
+            Self::OverrideHighPerformance => "override-high-performance",
+            Self::FallbackDefault => "fallback-default",
+            Self::FallbackSoftware => "fallback-software",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DisplayAdapterId {
+    vendor_id: u32,
+    device_id: u32,
+    description: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct AdapterCandidate {
+    vendor_id: u32,
+    device_id: u32,
+    name: String,
+    device_type: wgpu::DeviceType,
+    surface_supported: bool,
+}
+
+fn match_display_owner_adapter(
+    candidates: &[AdapterCandidate],
+    owner: &DisplayAdapterId,
+) -> Option<usize> {
+    let mut first_id_match = None;
+    for (idx, candidate) in candidates.iter().enumerate() {
+        if !candidate.surface_supported || candidate.device_type == wgpu::DeviceType::Cpu {
+            continue;
+        }
+        if candidate.vendor_id == owner.vendor_id && candidate.device_id == owner.device_id {
+            if candidate.name == owner.description {
+                return Some(idx);
+            }
+            first_id_match.get_or_insert(idx);
+        }
+    }
+    first_id_match
+}
+
+#[cfg(all(
+    target_os = "windows",
+    any(feature = "backend-dx12", feature = "wgpu-default")
+))]
+fn decode_utf16_nul(wide: &[u16]) -> String {
+    let len = wide.iter().position(|&ch| ch == 0).unwrap_or(wide.len());
+    String::from_utf16_lossy(&wide[..len])
+}
+
+#[cfg(all(
+    target_os = "windows",
+    any(feature = "backend-dx12", feature = "wgpu-default")
+))]
+fn query_window_display_adapter(window: &Window) -> Option<DisplayAdapterId> {
+    let handle = match window.window_handle() {
+        Ok(handle) => handle,
+        Err(error) => {
+            tracing::debug!(?error, "failed to get window handle for display affinity");
+            return None;
+        }
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return None;
+    };
+    let hwnd = HWND(handle.hwnd.get() as *mut _);
+    // SAFETY: `hwnd` is a live Win32 window handle borrowed from `window` for this call.
+    let target_monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    if target_monitor.is_invalid() {
+        tracing::debug!("MonitorFromWindow returned an invalid HMONITOR");
+        return None;
+    }
+
+    // SAFETY: `CreateDXGIFactory1` initializes and returns a COM `IDXGIFactory1` pointer.
+    let factory: IDXGIFactory1 = match unsafe { CreateDXGIFactory1() } {
+        Ok(factory) => factory,
+        Err(error) => {
+            tracing::debug!(?error, "CreateDXGIFactory1 failed for display affinity");
+            return None;
+        }
+    };
+
+    let mut adapter_index = 0u32;
+    loop {
+        // SAFETY: `factory` is valid and `adapter_index` enumerates DXGI adapters sequentially.
+        let adapter = match unsafe { factory.EnumAdapters1(adapter_index) } {
+            Ok(adapter) => adapter,
+            Err(error) if error.code() == DXGI_ERROR_NOT_FOUND => break,
+            Err(error) => {
+                tracing::debug!(
+                    adapter_index,
+                    ?error,
+                    "DXGI EnumAdapters1 failed during display affinity lookup"
+                );
+                break;
+            }
+        };
+        adapter_index += 1;
+
+        // SAFETY: `adapter` is a valid `IDXGIAdapter1`.
+        let desc = match unsafe { adapter.GetDesc1() } {
+            Ok(desc) => desc,
+            Err(error) => {
+                tracing::debug!(?error, "DXGI adapter GetDesc1 failed");
+                continue;
+            }
+        };
+        if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
+            continue;
+        }
+
+        let mut output_index = 0u32;
+        loop {
+            // SAFETY: `adapter` is valid and `output_index` enumerates outputs sequentially.
+            let output = match unsafe { adapter.EnumOutputs(output_index) } {
+                Ok(output) => output,
+                Err(error) if error.code() == DXGI_ERROR_NOT_FOUND => break,
+                Err(error) => {
+                    tracing::debug!(
+                        output_index,
+                        ?error,
+                        "DXGI EnumOutputs failed during display affinity lookup"
+                    );
+                    break;
+                }
+            };
+            output_index += 1;
+
+            // SAFETY: `output` is a valid `IDXGIOutput`.
+            let out_desc = match unsafe { output.GetDesc() } {
+                Ok(out_desc) => out_desc,
+                Err(error) => {
+                    tracing::debug!(?error, "DXGI output GetDesc failed");
+                    continue;
+                }
+            };
+            if out_desc.Monitor == target_monitor {
+                return Some(DisplayAdapterId {
+                    vendor_id: desc.VendorId,
+                    device_id: desc.DeviceId,
+                    description: decode_utf16_nul(&desc.Description),
+                });
+            }
+        }
+    }
+
+    None
+}
+
+async fn request_adapter_with_fallback(
+    instance: &wgpu::Instance,
+    surface: &wgpu::Surface<'_>,
+    preferred: wgpu::PowerPreference,
+    preferred_reason: AdapterSelectionReason,
+) -> Result<(wgpu::Adapter, AdapterSelectionReason)> {
+    let request = |power_preference, force_fallback_adapter| {
+        instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference,
+            compatible_surface: Some(surface),
+            force_fallback_adapter,
+            ..Default::default()
+        })
+    };
+
+    if preferred != wgpu::PowerPreference::None {
+        match request(preferred, false).await {
+            Ok(adapter) => return Ok((adapter, preferred_reason)),
+            Err(error) => {
+                tracing::debug!(
+                    ?preferred,
+                    ?error,
+                    "preferred GPU adapter request failed; falling back"
+                );
+            }
+        }
+    }
+
+    match request(wgpu::PowerPreference::None, false).await {
+        Ok(adapter) => Ok((adapter, AdapterSelectionReason::FallbackDefault)),
+        Err(hardware_err) => {
+            tracing::debug!(
+                ?hardware_err,
+                "default hardware adapter request failed; trying software fallback"
+            );
+            let adapter = request(wgpu::PowerPreference::None, true)
+                .await
+                .context("request adapter")?;
+            Ok((adapter, AdapterSelectionReason::FallbackSoftware))
+        }
+    }
+}
+
+async fn select_adapter(
+    instance: &wgpu::Instance,
+    surface: &wgpu::Surface<'_>,
+    main_window: &Window,
+    backends: wgpu::Backends,
+    preference: GpuPreference,
+) -> Result<(wgpu::Adapter, AdapterSelectionReason)> {
+    match preference {
+        GpuPreference::Auto => {
+            #[cfg(all(
+                target_os = "windows",
+                any(feature = "backend-dx12", feature = "wgpu-default")
+            ))]
+            if backends.contains(wgpu::Backends::DX12)
+                && let Some(owner) = query_window_display_adapter(main_window)
+            {
+                let adapters = instance.enumerate_adapters(backends).await;
+                let candidates: Vec<AdapterCandidate> = adapters
+                    .iter()
+                    .map(|adapter| {
+                        let info = adapter.get_info();
+                        AdapterCandidate {
+                            vendor_id: info.vendor,
+                            device_id: info.device,
+                            name: info.name,
+                            device_type: info.device_type,
+                            surface_supported: adapter.is_surface_supported(surface),
+                        }
+                    })
+                    .collect();
+                if let Some(idx) = match_display_owner_adapter(&candidates, &owner) {
+                    let adapter = adapters
+                        .into_iter()
+                        .nth(idx)
+                        .expect("matched adapter index must be in bounds");
+                    return Ok((adapter, AdapterSelectionReason::DisplayAffinity));
+                }
+                tracing::debug!(
+                    vendor_id = owner.vendor_id,
+                    device_id = owner.device_id,
+                    description = %owner.description,
+                    "display-owning DXGI adapter had no compatible wgpu match; falling back"
+                );
+            }
+            #[cfg(not(all(
+                target_os = "windows",
+                any(feature = "backend-dx12", feature = "wgpu-default")
+            )))]
+            let _ = (main_window, backends);
+
+            request_adapter_with_fallback(
+                instance,
+                surface,
+                wgpu::PowerPreference::None,
+                AdapterSelectionReason::FallbackDefault,
+            )
+            .await
+        }
+        GpuPreference::LowPower => {
+            request_adapter_with_fallback(
+                instance,
+                surface,
+                wgpu::PowerPreference::LowPower,
+                AdapterSelectionReason::OverrideLowPower,
+            )
+            .await
+        }
+        GpuPreference::HighPerformance => {
+            request_adapter_with_fallback(
+                instance,
+                surface,
+                wgpu::PowerPreference::HighPerformance,
+                AdapterSelectionReason::OverrideHighPerformance,
+            )
+            .await
+        }
+    }
+}
+
 /// Reusable native GPU resources shared by all window surfaces.
 pub struct SharedGpu {
     monitor: super::gpu_fault::GpuMonitor,
@@ -213,6 +519,7 @@ impl SharedGpu {
     pub(crate) async fn new(
         main_window: Arc<Window>,
         wake: super::GpuWake,
+        preference: GpuPreference,
     ) -> Result<(Self, WindowSurface)> {
         let size = main_window.inner_size();
         let backends = selected_backends();
@@ -234,21 +541,15 @@ impl SharedGpu {
             .create_surface(Arc::clone(&main_window))
             .context("create main surface")?;
 
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                // Terminal/glass rendering is 2D compositor work; prefer the integrated
-                // GPU so hybrid laptops avoid waking the dGPU and paying cross-adapter copies.
-                power_preference: wgpu::PowerPreference::LowPower,
-                compatible_surface: Some(&surface),
-                ..Default::default()
-            })
-            .await
-            .context("request adapter")?;
+        let (adapter, selection_reason) =
+            select_adapter(&instance, &surface, &main_window, backends, preference).await?;
         let info = adapter.get_info();
         tracing::info!(
             name = %info.name,
             backend = ?info.backend,
             device_type = ?info.device_type,
+            ?preference,
+            selection_reason = selection_reason.as_str(),
             "selected gpu adapter"
         );
         let (device, queue) = adapter
@@ -524,5 +825,142 @@ mod tests {
     #[test]
     fn windows_defaults_to_dx12() {
         assert_eq!(selected_backends(), wgpu::Backends::DX12);
+    }
+
+    fn candidate(
+        vendor_id: u32,
+        device_id: u32,
+        name: &str,
+        device_type: wgpu::DeviceType,
+        surface_supported: bool,
+    ) -> AdapterCandidate {
+        AdapterCandidate {
+            vendor_id,
+            device_id,
+            name: name.to_owned(),
+            device_type,
+            surface_supported,
+        }
+    }
+
+    #[test]
+    fn display_affinity_picks_igpu_or_dgpu_matching_display_owner() {
+        let candidates = vec![
+            candidate(
+                0x8086,
+                0xA7A0,
+                "Intel(R) Iris(R) Xe Graphics",
+                wgpu::DeviceType::IntegratedGpu,
+                true,
+            ),
+            candidate(
+                0x10DE,
+                0x28E0,
+                "NVIDIA GeForce RTX 4060 Laptop GPU",
+                wgpu::DeviceType::DiscreteGpu,
+                true,
+            ),
+            candidate(
+                0x1414,
+                0x008C,
+                "Microsoft Basic Render Driver",
+                wgpu::DeviceType::Cpu,
+                true,
+            ),
+        ];
+
+        let igpu_owner = DisplayAdapterId {
+            vendor_id: 0x8086,
+            device_id: 0xA7A0,
+            description: "Intel(R) Iris(R) Xe Graphics".to_owned(),
+        };
+        assert_eq!(
+            match_display_owner_adapter(&candidates, &igpu_owner),
+            Some(0)
+        );
+
+        let dgpu_owner = DisplayAdapterId {
+            vendor_id: 0x10DE,
+            device_id: 0x28E0,
+            description: "NVIDIA GeForce RTX 4060 Laptop GPU".to_owned(),
+        };
+        assert_eq!(
+            match_display_owner_adapter(&candidates, &dgpu_owner),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn display_affinity_skips_cpu_and_incompatible_candidates_and_tiebreaks_by_name() {
+        let candidates = vec![
+            candidate(
+                0x10DE,
+                0x28E0,
+                "NVIDIA GeForce RTX 4060 Laptop GPU",
+                wgpu::DeviceType::Cpu,
+                true,
+            ),
+            candidate(
+                0x10DE,
+                0x28E0,
+                "NVIDIA GeForce RTX 4060 Laptop GPU (Incompatible)",
+                wgpu::DeviceType::DiscreteGpu,
+                false,
+            ),
+            candidate(
+                0x10DE,
+                0x28E0,
+                "NVIDIA GeForce RTX 4060 Laptop GPU #1",
+                wgpu::DeviceType::DiscreteGpu,
+                true,
+            ),
+            candidate(
+                0x10DE,
+                0x28E0,
+                "NVIDIA GeForce RTX 4060 Laptop GPU #2",
+                wgpu::DeviceType::DiscreteGpu,
+                true,
+            ),
+        ];
+
+        let owner_second = DisplayAdapterId {
+            vendor_id: 0x10DE,
+            device_id: 0x28E0,
+            description: "NVIDIA GeForce RTX 4060 Laptop GPU #2".to_owned(),
+        };
+        assert_eq!(
+            match_display_owner_adapter(&candidates, &owner_second),
+            Some(3)
+        );
+
+        let owner_different_name = DisplayAdapterId {
+            vendor_id: 0x10DE,
+            device_id: 0x28E0,
+            description: "NVIDIA RTX".to_owned(),
+        };
+        assert_eq!(
+            match_display_owner_adapter(&candidates, &owner_different_name),
+            Some(2)
+        );
+
+        let missing_owner = DisplayAdapterId {
+            vendor_id: 0x1002,
+            device_id: 0x1234,
+            description: "AMD Radeon".to_owned(),
+        };
+        assert_eq!(
+            match_display_owner_adapter(&candidates, &missing_owner),
+            None
+        );
+    }
+
+    #[cfg(all(
+        target_os = "windows",
+        any(feature = "backend-dx12", feature = "wgpu-default")
+    ))]
+    #[test]
+    fn utf16_nul_decoder_truncates_at_first_nul() {
+        let wide = [b'G' as u16, b'P' as u16, b'U' as u16, 0, b'X' as u16];
+        assert_eq!(decode_utf16_nul(&wide), "GPU");
     }
 }

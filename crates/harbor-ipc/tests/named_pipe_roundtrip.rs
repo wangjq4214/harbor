@@ -158,6 +158,7 @@ fn named_pipe_full_duplex_roundtrip_for_all_protocol_categories() {
                     ui_font_fallback: Vec::new(),
                     palette: Palette::default(),
                     cursor: harbor_config::CursorSettings::default(),
+                    gpu: harbor_config::GpuSettings::default(),
                     appearance: AppearanceSettings::default(),
                     raw_keybindings: RawKeybindings::default(),
                     profiles: std::collections::BTreeMap::new(),

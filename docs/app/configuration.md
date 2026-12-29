@@ -40,6 +40,7 @@ Harbor watches the selected file by default and coalesces saves before reloading
 | `profiles.<id>.*` | Accepted **named-launch policy only**; updates the shared chooser; no effect on ordinary launches or existing children; Quick Save writes new/updated entries with explicit confirmation |
 | `clipboard.osc52_write` | **Restart required**, including for new tabs in the running process |
 | `clipboard.paste_image_path` | **Live** for future `terminal.paste` invocations |
+| `gpu.preference` | **Client window restart required** (applied when `harbor.exe` creates its window; validated atomically on live reload without restarting `harbor-server`) |
 | `editor.program`, `editor.args` | **Live** for future `shell.open-output-in-editor` invocations |
 | `workspace.restore_session` | Cold-start restoration; enabling live marks the current workspace dirty for persistence, disabling cancels pending saves |
 | Portable marker/path choice | **Restart required**; not a TOML setting |
@@ -83,6 +84,19 @@ Like terminal colors (`OSC 10/11/12`), cursor style uses a baseline-plus-overrid
 - Live reload updates the reset baseline across active and saved/parked primary and alternate buffers: buffers without an active `DECSCUSR 1–6` override adopt the new baseline immediately, while buffers with an active override preserve it until `DECSCUSR 0`, `CSI SP q`, or `RIS`.
 - `DECRQSS` (`DCS $ q SP q ST`) reports the canonical `1–6` code for the currently effective cursor style.
 - `cursor.unfocused = "hollow"` draws a steady (non-blinking) hollow outline rectangle for unfocused panes without scheduling idle blink wakeups; `"hidden"` keeps unfocused cursors hidden.
+
+## GPU options
+
+Top-level `[gpu]` configures startup GPU adapter selection for the `harbor.exe` client window:
+
+| Option | Type / accepted values | Default | Startup invalid-value recovery |
+| --- | --- | --- | --- |
+| `gpu.preference` | `"auto"`, `"low-power"`, or `"high-performance"` | `"auto"` | `"auto"` |
+
+- `"auto"` (default) uses DXGI display-output affinity on Windows DX12: Harbor inspects the monitor currently hosting the window and selects the compatible hardware adapter driving that monitor (keeping iGPU-driven internal laptop displays on the integrated GPU without waking the dGPU, and selecting the discrete GPU on dGPU-connected displays to avoid cross-adapter frame copies). If no compatible hardware output matches (such as virtual/RDP displays), Harbor falls back to default adapter selection and then software rendering (WARP).
+- `"low-power"` and `"high-performance"` pass `PowerPreference::LowPower` / `HighPerformance` explicitly, falling back cleanly if unavailable.
+- The `HARBOR_GPU_PREFERENCE` environment variable (`auto`, `low-power`, `high-performance`, case-insensitive) overrides `config.toml` at startup; invalid environment values warn and fall back to `config.toml`.
+- Unknown keys under `[gpu]` are errors. Startup recovers invalid fields independently; manual and watched live reload validate `[gpu]` atomically and take effect when a new `harbor.exe` window starts (no runtime device hot-swap when dragging across monitors).
 
 ## History limits
 

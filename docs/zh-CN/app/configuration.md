@@ -40,6 +40,7 @@ Harbor 默认监听所选配置文件并对连续保存做防抖合并，未完�
 | `profiles.<id>.*` | 仅更新**命名启动策略**及共享选择器；不影响普通启动或已有会话；Quick Save 通过显式确认写入或更新条目 |
 | `clipboard.osc52_write` | **需要重启**（对运行中进程的新建标签页亦如此） |
 | `clipboard.paste_image_path` | **即时热生效**，作用于后续 `terminal.paste` 操作 |
+| `gpu.preference` | **需要重启客户端窗口**（在 `harbor.exe` 创建窗口时生效；热重载时原子校验，无需重启 `harbor-server`） |
 | `editor.program`、`editor.args` | **即时热生效**，作用于后续 `shell.open-output-in-editor` 操作 |
 | `workspace.restore_session` | 冷启动恢复；运行中热切换为开启时会标记当前布局待持久化，切换为关闭会取消待写入任务 |
 | 便携标记 `harbor.portable` 变更 | **需要重启**（非 TOML 配置项） |
@@ -83,6 +84,19 @@ Harbor 默认监听所选配置文件并对连续保存做防抖合并，未完�
 - 热重载会更新活动缓冲区及已暂存/停靠的主、备用缓冲区的重置基线：未处于 `DECSCUSR 1–6` 覆盖中的缓冲区立即采用新基线；存在显式覆盖的缓冲区保持当前样式，直到收到 `DECSCUSR 0`、`CSI SP q` 或 `RIS`。
 - `DECRQSS`（`DCS $ q SP q ST`）报告当前实际生效光标样式对应的规范 `1–6` 编号。
 - `cursor.unfocused = "hollow"` 在非聚焦窗格中绘制常亮（不闪烁）的空心轮廓框，且不调度空闲闪烁唤醒；`"hidden"` 保持非聚焦时隐藏光标。
+
+## 显卡选项
+
+顶层 `[gpu]` 用于配置 `harbor.exe` 客户端窗口启动时的 GPU 适配器选择策略：
+
+| 选项 | 类型与允许范围 | 默认值 | 启动无效值恢复 |
+| --- | --- | --- | --- |
+| `gpu.preference` | `"auto"`、`"low-power"` 或 `"high-performance"` | `"auto"` | `"auto"` |
+
+- `"auto"`（默认）在 Windows DX12 下优先采用 DXGI 显示器输出归属匹配：检查窗口所在显示器并选用直接驱动该显示器的兼容硬件适配器（在核显驱动的内屏上保持使用核显以避免唤醒独显，在独显直连显示器上直接选用独显以消除跨卡拷贝）。若无匹配的硬件输出（例如虚拟显示器或 RDP），则按顺序回退至系统默认硬件选择与软件渲染（WARP）。
+- `"low-power"` 与 `"high-performance"` 显式请求低功耗核显或高性能独显，并在不可用时安全回退。
+- 环境变量 `HARBOR_GPU_PREFERENCE`（支持 `auto`、`low-power`、`high-performance`，不区分大小写）优先级高于 `config.toml`；若环境变量值无效，则记录警告并回退到 `config.toml`。
+- `[gpu]` 下的未知字段视为错误。启动阶段按字段独立恢复默认；热重载阶段整份原子校验，并在下次创建 `harbor.exe` 窗口时生效（不支持运行中跨屏拖拽热切换 GPU）。
 
 ## 历史记录上限
 

@@ -647,6 +647,41 @@ impl ActiveSession {
     }
 }
 
+fn map_config_gpu_preference(
+    preference: harbor_config::GpuPreference,
+) -> harbor_widget::winit::GpuPreference {
+    match preference {
+        harbor_config::GpuPreference::Auto => harbor_widget::winit::GpuPreference::Auto,
+        harbor_config::GpuPreference::LowPower => harbor_widget::winit::GpuPreference::LowPower,
+        harbor_config::GpuPreference::HighPerformance => {
+            harbor_widget::winit::GpuPreference::HighPerformance
+        }
+    }
+}
+
+pub(crate) fn resolve_gpu_preference(
+    env_value: Option<&str>,
+    config_preference: harbor_config::GpuPreference,
+) -> harbor_widget::winit::GpuPreference {
+    if let Some(raw) = env_value {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            match trimmed.to_ascii_lowercase().as_str() {
+                "auto" => return harbor_widget::winit::GpuPreference::Auto,
+                "low-power" => return harbor_widget::winit::GpuPreference::LowPower,
+                "high-performance" => return harbor_widget::winit::GpuPreference::HighPerformance,
+                _ => {
+                    tracing::warn!(
+                        value = %trimmed,
+                        "ignoring invalid HARBOR_GPU_PREFERENCE; expected auto, low-power, or high-performance"
+                    );
+                }
+            }
+        }
+    }
+    map_config_gpu_preference(config_preference)
+}
+
 impl Shell {
     pub(crate) fn new(
         event_proxy: EventLoopProxy<AppEvent>,
@@ -723,6 +758,11 @@ impl Shell {
         #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
         let bootstrap_hmr_inputs = Rc::clone(&hmr_root_inputs);
 
+        let gpu_preference = resolve_gpu_preference(
+            std::env::var("HARBOR_GPU_PREFERENCE").ok().as_deref(),
+            pending.initial_gpu_preference(),
+        );
+
         let builder = WinitWindowHostBuilder::new(
             Window::default_attributes(),
             move |context: HostInitContext<'_>, _platform_state: &MainWindowPlatformState| {
@@ -770,6 +810,7 @@ impl Shell {
             },
         )
         .with_gpu_wake(harbor_widget::winit::GpuWake::new(self.event_proxy.clone()))
+        .with_gpu_preference(gpu_preference)
         .with_platform_hooks(platform);
         #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
         let builder = builder.with_hmr(hmr);

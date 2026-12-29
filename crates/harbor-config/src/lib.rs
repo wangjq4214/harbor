@@ -59,6 +59,7 @@ use paths::{PORTABLE_CONFIG, PORTABLE_MARKER, config_path, default_launch_direct
 pub struct Settings {
     pub font: FontSettings,
     pub cursor: CursorSettings,
+    pub gpu: GpuSettings,
     pub history: HistoryLimits,
     /// Reusable shell catalog (`[shells.<id>]`), keyed by persistent TOML identity.
     pub shells: BTreeMap<ShellId, ShellDefinition>,
@@ -107,6 +108,21 @@ impl Default for CursorSettings {
             unfocused: UnfocusedCursorStyle::Hidden,
         }
     }
+}
+
+/// Startup GPU adapter selection preference (`[gpu].preference`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum GpuPreference {
+    #[default]
+    Auto,
+    LowPower,
+    HighPerformance,
+}
+
+/// Startup GPU adapter selection settings (`[gpu]`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct GpuSettings {
+    pub preference: GpuPreference,
 }
 
 /// External editor launch settings (`[editor]`).
