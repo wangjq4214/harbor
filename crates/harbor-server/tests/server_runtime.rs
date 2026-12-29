@@ -558,8 +558,9 @@ fn osc7_split_inheritance_vs_new_tab_and_ipc_v4_shell_workflows() {
     // Stale SessionIdDto CopyCommandOutput must produce no clipboard effect.
     write_message(
         &mut writer,
-        &ClientMessage::CopyCommandOutput {
+        &ClientMessage::SessionAction {
             session_id: SessionIdDto(999_999),
+            action: harbor_ipc::protocol::SessionActionDto::CopyCommandOutput,
         },
     )
     .expect("send stale copy");
@@ -567,7 +568,10 @@ fn osc7_split_inheritance_vs_new_tab_and_ipc_v4_shell_workflows() {
     // Live SessionIdDto CopyCommandOutput highlights selection and sends SetClipboard.
     write_message(
         &mut writer,
-        &ClientMessage::CopyCommandOutput { session_id },
+        &ClientMessage::SessionAction {
+            session_id,
+            action: harbor_ipc::protocol::SessionActionDto::CopyCommandOutput,
+        },
     )
     .expect("send live copy");
     let mut copied_text = None;
@@ -810,11 +814,28 @@ fn cmd_exe_conpty_fallback_keeps_command_status_none_and_degrades_cleanly() {
         "expected CMD_FALLBACK_OK from cmd.exe ConPTY session"
     );
 
-    write_message(&mut writer, &ClientMessage::PreviousPrompt { session_id }).expect("prev prompt");
-    write_message(&mut writer, &ClientMessage::NextPrompt { session_id }).expect("next prompt");
     write_message(
         &mut writer,
-        &ClientMessage::CopyCommandOutput { session_id },
+        &ClientMessage::SessionAction {
+            session_id,
+            action: harbor_ipc::protocol::SessionActionDto::PreviousPrompt,
+        },
+    )
+    .expect("prev prompt");
+    write_message(
+        &mut writer,
+        &ClientMessage::SessionAction {
+            session_id,
+            action: harbor_ipc::protocol::SessionActionDto::NextPrompt,
+        },
+    )
+    .expect("next prompt");
+    write_message(
+        &mut writer,
+        &ClientMessage::SessionAction {
+            session_id,
+            action: harbor_ipc::protocol::SessionActionDto::CopyCommandOutput,
+        },
     )
     .expect("copy output");
     send_line(&mut writer, session_id, "echo CMD_AFTER_WORKFLOWS");
@@ -984,7 +1005,14 @@ fn shell_directory_override_and_prompt_navigation_across_resize_and_alt_screen()
     // prompts (e.g. Starship) may emit an extra OSC 133;A marker after SECOND_OUT.
     let mut revealed_wrap = false;
     for _ in 0..4 {
-        write_message(&mut writer, &ClientMessage::PreviousPrompt { session_id }).expect("prev");
+        write_message(
+            &mut writer,
+            &ClientMessage::SessionAction {
+                session_id,
+                action: harbor_ipc::protocol::SessionActionDto::PreviousPrompt,
+            },
+        )
+        .expect("prev");
         if wait_for_text(
             &rx,
             &mut writer,
@@ -1002,7 +1030,14 @@ fn shell_directory_override_and_prompt_navigation_across_resize_and_alt_screen()
         "PreviousPrompt across ConPTY scrollback + width resize must reveal earlier command, got:\n{}",
         snapshot_text(&proj)
     );
-    write_message(&mut writer, &ClientMessage::NextPrompt { session_id }).expect("next");
+    write_message(
+        &mut writer,
+        &ClientMessage::SessionAction {
+            session_id,
+            action: harbor_ipc::protocol::SessionActionDto::NextPrompt,
+        },
+    )
+    .expect("next");
     assert!(
         wait_for_text(
             &rx,
@@ -1036,7 +1071,10 @@ fn shell_directory_override_and_prompt_navigation_across_resize_and_alt_screen()
     );
     write_message(
         &mut writer,
-        &ClientMessage::CopyCommandOutput { session_id },
+        &ClientMessage::SessionAction {
+            session_id,
+            action: harbor_ipc::protocol::SessionActionDto::CopyCommandOutput,
+        },
     )
     .expect("copy primary output after alt screen");
     let mut copied_after_alt = None;

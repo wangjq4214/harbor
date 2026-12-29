@@ -744,7 +744,13 @@ impl Terminal {
             // Preserve the review position while applying local pointer intent; queued
             // output must not snap it before hit testing.
             self.io.set_suppress_scroll_snap(true);
-        } else if !self.pointer.has_active_pointer() && self.screen.view_offset() == 0 {
+        } else {
+            self.sync_scroll_snap_after_pointer();
+        }
+    }
+
+    fn sync_scroll_snap_after_pointer(&mut self) {
+        if !self.pointer.has_active_pointer() && self.screen.view_offset() == 0 {
             self.io.set_suppress_scroll_snap(false);
         }
     }
@@ -756,13 +762,13 @@ impl Terminal {
     ) -> anyhow::Result<TerminalEventOutcome> {
         self.sync_scroll_snap_for_pointer();
         self.ingest_screen(|io, screen, pointer| io.drain(screen, pointer));
-        self.sync_scroll_snap_for_pointer();
         let modes = self.screen.input_modes();
         match self
             .pointer
             .route_sample(&mut self.screen, pointer, Instant::now())
         {
             pointer::PointerAction::ForwardMouse { outcome, reported } => {
+                self.sync_scroll_snap_after_pointer();
                 let wrote = if let Some(reported) = reported {
                     self.io.write_mouse_event(reported, modes)?
                 } else {
@@ -772,9 +778,7 @@ impl Terminal {
                 Ok(outcome)
             }
             pointer::PointerAction::Local(outcome) => {
-                if !self.pointer.has_active_pointer() && self.screen.view_offset() == 0 {
-                    self.io.set_suppress_scroll_snap(false);
-                }
+                self.sync_scroll_snap_after_pointer();
                 self.maybe_reset_blink(before, false);
                 Ok(outcome)
             }
@@ -992,9 +996,8 @@ impl Terminal {
         self.screen.program_status()
     }
 
-    /// Navigates focus to the previous retained primary-buffer prompt and scrolls to reveal it.
-    pub fn previous_prompt(&mut self) -> bool {
-        let changed = self.screen.previous_prompt();
+    fn navigate_command(&mut self, nav: impl FnOnce(&mut Screen) -> bool) -> bool {
+        let changed = nav(&mut self.screen);
         if changed {
             self.io
                 .set_suppress_scroll_snap(self.screen.view_offset() > 0);
@@ -1002,39 +1005,9 @@ impl Terminal {
         changed
     }
 
-    /// Navigates focus to the next retained primary-buffer prompt and scrolls to reveal it.
-    pub fn next_prompt(&mut self) -> bool {
-        let changed = self.screen.next_prompt();
-        if changed {
-            self.io
-                .set_suppress_scroll_snap(self.screen.view_offset() > 0);
-        }
-        changed
-    }
-
-    /// Navigates focus to the previous failed primary-buffer command and scrolls to reveal it.
-    pub fn previous_failed_command(&mut self) -> bool {
-        let changed = self.screen.previous_failed_command();
-        if changed {
-            self.io
-                .set_suppress_scroll_snap(self.screen.view_offset() > 0);
-        }
-        changed
-    }
-
-    /// Navigates focus to the next failed primary-buffer command and scrolls to reveal it.
-    pub fn next_failed_command(&mut self) -> bool {
-        let changed = self.screen.next_failed_command();
-        if changed {
-            self.io
-                .set_suppress_scroll_snap(self.screen.view_offset() > 0);
-        }
-        changed
-    }
-
-    /// Resolves the target command's output (navigated/selected first, else latest),
-    /// selects/highlights it in the viewport, and returns its reflow-normalized text.
-    pub fn select_and_extract_command_output(&mut self) -> Option<String> {
+    fn resolve_command_output_text(
+        &self,
+    ) -> Option<(selection_model::GenPos, selection_model::GenPos, String)> {
         let user_selection = (!self.pointer.is_command_output_selection())
             .then(|| self.pointer.bounds())
             .flatten();
@@ -1044,16 +1017,39 @@ impl Terminal {
         } else {
             (end, start)
         };
-        let bounds = SelectionBounds {
+        let text = self.screen.selected_text(SelectionBounds {
             start_row: start_pos.generation,
             start_col: start_pos.col,
             end_row: end_pos.generation,
             end_col: end_pos.col,
-        };
-        let text = self.screen.selected_text(bounds);
-        if text.is_empty() {
-            return None;
-        }
+        });
+        (!text.is_empty()).then_some((start_pos, end_pos, text))
+    }
+
+    /// Navigates focus to the previous retained primary-buffer prompt and scrolls to reveal it.
+    pub fn previous_prompt(&mut self) -> bool {
+        self.navigate_command(Screen::previous_prompt)
+    }
+
+    /// Navigates focus to the next retained primary-buffer prompt and scrolls to reveal it.
+    pub fn next_prompt(&mut self) -> bool {
+        self.navigate_command(Screen::next_prompt)
+    }
+
+    /// Navigates focus to the previous failed primary-buffer command and scrolls to reveal it.
+    pub fn previous_failed_command(&mut self) -> bool {
+        self.navigate_command(Screen::previous_failed_command)
+    }
+
+    /// Navigates focus to the next failed primary-buffer command and scrolls to reveal it.
+    pub fn next_failed_command(&mut self) -> bool {
+        self.navigate_command(Screen::next_failed_command)
+    }
+
+    /// Resolves the target command's output (navigated/selected first, else latest),
+    /// selects/highlights it in the viewport, and returns its reflow-normalized text.
+    pub fn select_and_extract_command_output(&mut self) -> Option<String> {
+        let (start_pos, end_pos, text) = self.resolve_command_output_text()?;
         if !self.pointer.select_range(&self.screen, start_pos, end_pos) {
             return None;
         }
@@ -1082,26 +1078,10 @@ impl Terminal {
     /// to the current visible viewport when no tracked command output is available, output
     /// is empty/evicted, or the alternate screen is active. Returns `None` when empty.
     pub fn capture_command_output_or_screen(&self) -> Option<String> {
-        if !self.screen.is_alt() {
-            let user_selection = (!self.pointer.is_command_output_selection())
-                .then(|| self.pointer.bounds())
-                .flatten();
-            if let Some((start, end)) = self.screen.resolve_command_output_range(user_selection) {
-                let (start_pos, end_pos) = if start <= end {
-                    (start, end)
-                } else {
-                    (end, start)
-                };
-                let text = self.screen.selected_text(SelectionBounds {
-                    start_row: start_pos.generation,
-                    start_col: start_pos.col,
-                    end_row: end_pos.generation,
-                    end_col: end_pos.col,
-                });
-                if !text.is_empty() {
-                    return Some(text);
-                }
-            }
+        if !self.screen.is_alt()
+            && let Some((_, _, text)) = self.resolve_command_output_text()
+        {
+            return Some(text);
         }
         let visible = self.screen.capture_visible_text();
         let trimmed = trim_trailing_blank_lines(&visible);

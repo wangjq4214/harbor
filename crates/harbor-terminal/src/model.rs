@@ -575,7 +575,9 @@ pub(crate) fn apply_scalar_sgr(
 
 // ── CursorShape ───────────────────────────────────────────────────────────────
 
-pub use harbor_config::{CursorShape, UnfocusedCursorStyle};
+pub use harbor_config::CursorShape;
+#[cfg(feature = "render-pipeline")]
+pub use harbor_config::UnfocusedCursorStyle;
 
 /// Parameter for DECSCUSR (CSI Ps SP q) — cursor style.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

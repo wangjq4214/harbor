@@ -121,6 +121,16 @@ impl crate::popups::Popup for ConfirmationOverlayState {
     fn blocks_shortcuts(&self) -> bool {
         true
     }
+
+    fn admits_command(&self, request: crate::command::AppCommandRequest) -> bool {
+        use crate::command::{AppCommand, CommandSource};
+        (matches!(request.source, CommandSource::Popup { .. })
+            && matches!(
+                request.command,
+                AppCommand::ConfirmConfirmation | AppCommand::CancelConfirmation
+            ))
+            || matches!(request.source, CommandSource::Palette { .. })
+    }
 }
 
 impl crate::workspace::WorkspaceUiController {

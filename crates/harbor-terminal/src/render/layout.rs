@@ -178,6 +178,7 @@ pub struct PreeditSpan {
     pub end_col: usize,
 }
 
+#[cfg(any(test, feature = "render-pipeline"))]
 pub(crate) fn preedit_spans_cover_cell(
     spans: &[PreeditSpan],
     row: usize,
@@ -190,6 +191,7 @@ pub(crate) fn preedit_spans_cover_cell(
         .any(|span| span.row == row && span.start_col < end && col < span.end_col)
 }
 
+#[cfg(any(test, feature = "render-pipeline"))]
 pub(crate) fn push_preedit_delta_dirty_ranges(
     old: &[PreeditSpan],
     new: &[PreeditSpan],

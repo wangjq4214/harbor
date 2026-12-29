@@ -312,12 +312,13 @@ fn client_and_server_messages_round_trip_all_variants() {
             source_session: Some(SessionIdDto(1)),
             target_group: Some(GroupIdDto(10)),
         },
-        ClientMessage::CopySelection {
+        ClientMessage::SessionAction {
             session_id: SessionIdDto(1),
+            action: SessionActionDto::CopySelection,
         },
-        ClientMessage::ScrollAction {
+        ClientMessage::SessionAction {
             session_id: SessionIdDto(1),
-            action: ScrollActionDto::PageUp,
+            action: SessionActionDto::Scroll(ScrollActionDto::PageUp),
         },
         ClientMessage::SearchQuery {
             session_id: SessionIdDto(1),
@@ -337,17 +338,21 @@ fn client_and_server_messages_round_trip_all_variants() {
             image_id: 7,
             image_revision: 3,
         },
-        ClientMessage::PreviousPrompt {
+        ClientMessage::SessionAction {
             session_id: SessionIdDto(1),
+            action: SessionActionDto::PreviousPrompt,
         },
-        ClientMessage::NextPrompt {
+        ClientMessage::SessionAction {
             session_id: SessionIdDto(1),
+            action: SessionActionDto::NextPrompt,
         },
-        ClientMessage::CopyCommandOutput {
+        ClientMessage::SessionAction {
             session_id: SessionIdDto(1),
+            action: SessionActionDto::CopyCommandOutput,
         },
-        ClientMessage::OpenOutputInEditor {
+        ClientMessage::SessionAction {
             session_id: SessionIdDto(1),
+            action: SessionActionDto::OpenOutputInEditor,
         },
         ClientMessage::CaptureQuickSave {
             session_id: SessionIdDto(2),
@@ -397,11 +402,13 @@ fn client_and_server_messages_round_trip_all_variants() {
             dragged_tab: TabIdDto(1),
             target_tab: TabIdDto(2),
         }),
-        ClientMessage::ClearScrollback {
+        ClientMessage::SessionAction {
             session_id: SessionIdDto(1),
+            action: SessionActionDto::ClearScrollback,
         },
-        ClientMessage::ResetTerminal {
+        ClientMessage::SessionAction {
             session_id: SessionIdDto(1),
+            action: SessionActionDto::ResetTerminal,
         },
         ClientMessage::SetWindowFocused(true),
         ClientMessage::SetWindowFocused(false),
@@ -549,7 +556,7 @@ fn client_and_server_messages_round_trip_all_variants() {
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::input::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 26);
+    assert_eq!(crate::PROTOCOL_VERSION, 27);
 
     for progress in [
         ProgressState::Hidden,

@@ -993,6 +993,33 @@ pub fn reach(recipe: &GlassRecipe, scale: f32) -> f32 {
         .min(128.0)
 }
 
+/// Computes the extra visual outset (in logical dp) required by `melt` and `soft` SDF effects.
+pub fn extra_outset_for_effects(melt: f32, soft: f32) -> f32 {
+    let m = if melt.is_finite() { melt.max(0.0) } else { 0.0 };
+    let s = if soft.is_finite() { soft.max(0.0) } else { 0.0 };
+    (m * 0.25 + s * 0.5).min(64.0)
+}
+
+/// Computes the visual outset and backdrop sampling reach including `melt`/`soft` expansion.
+pub fn expanded_outset(
+    recipe: &GlassRecipe,
+    melt: f32,
+    soft: f32,
+    scale: f32,
+) -> (GlassOutset, f32) {
+    let mut out = outset(recipe, scale);
+    let mut reach_dp = reach(recipe, scale);
+    let extra = extra_outset_for_effects(melt, soft);
+    if extra > 0.0 {
+        out.top += extra;
+        out.right += extra;
+        out.bottom += extra;
+        out.left += extra;
+        reach_dp = (reach_dp + extra).min(128.0);
+    }
+    (out, reach_dp)
+}
+
 /// Effective backdrop pyramid density multiplier for a given DPI `scale`.
 pub fn backdrop_density(scale: f32) -> f32 {
     if scale.is_finite() && scale > 0.0 {

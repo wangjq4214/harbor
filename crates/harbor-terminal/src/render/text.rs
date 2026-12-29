@@ -525,6 +525,7 @@ impl Text {
         let state = self.shared.inner.borrow();
         if self.last_font_revision != state.font_revision {
             self.metrics = state.metrics;
+            self.last_font_revision = state.font_revision;
             self.dirty = true;
         }
     }
@@ -598,7 +599,6 @@ impl Text {
         viewport: &RenderViewport,
     ) -> Vec<TexturedVertex> {
         let state = self.shared.inner.borrow();
-        let mut verts = Vec::with_capacity((range.end_col - range.start_col) * 6);
         let ctx = TextPassContext {
             metrics: &self.metrics,
             palette: &self.palette,
@@ -609,8 +609,17 @@ impl Text {
             snap,
             viewport,
         };
-        Self::append_range_vertices_with_atlas(&ctx, range, &mut verts);
-        verts
+        let mut instances = Vec::with_capacity(range.end_col - range.start_col);
+        let mut cell_non_empty = vec![false; snap.rows * snap.cols];
+        let mut row_glyph_counts = vec![0u16; snap.rows];
+        Self::append_range_instances_with_atlas(
+            &ctx,
+            range,
+            &mut instances,
+            &mut cell_non_empty,
+            &mut row_glyph_counts,
+        );
+        instances_to_vertices(&instances, viewport)
     }
 
     fn append_range_instances_with_atlas(
@@ -765,141 +774,12 @@ impl Text {
     }
 
     #[cfg(test)]
-    fn append_range_vertices_with_atlas(
-        ctx: &TextPassContext<'_>,
-        range: &DirtyRange,
-        verts: &mut Vec<TexturedVertex>,
-    ) {
-        let TextPassContext {
-            metrics,
-            palette,
-            selection,
-            sequences,
-            preedit_spans,
-            atlas,
-            snap,
-            viewport,
-        } = *ctx;
-        let (surf_w, surf_h) = viewport.surface_dimensions();
-        verts.reserve((range.end_col - range.start_col) * 6);
-        let row_cells = snap.row(range.row);
-        let has_tiles = sequences.has_tiles();
-        let has_emojis = sequences.has_emojis();
-        let row_base = range.row * snap.cols;
-        for (offset, cell) in row_cells[range.start_col..range.end_col].iter().enumerate() {
-            let col = range.start_col + offset;
-            let idx = row_base + col;
-            let selected = selection.is_some_and(|selection| selection.contains(range.row, col));
-            if (has_tiles && sequences.is_suppressed(idx))
-                || crate::layout::preedit_spans_cover_cell(
-                    preedit_spans,
-                    range.row,
-                    col,
-                    cell.grid_width(),
-                )
-            {
-                push_transparent_quad(verts);
-                continue;
-            }
-            let is_ascii_ordinary =
-                (0x21..=0x7e).contains(&(cell.ch as u32)) && cell.suffix().is_empty();
-            if cell.ch != ' '
-                && (is_ascii_ordinary || !super::box_drawing::is_procedural(cell.ch))
-                && !cell.isolated_mark
-                && !cell.wide_continuation
-                && !cell.attrs.contains(CellAttrs::CONCEAL)
-                && let Some(glyph) = atlas.glyph_by_char(cell.ch)
-                && glyph.width > 0
-                && glyph.height > 0
-            {
-                let (cell_x, cell_y) = viewport.cell_pos(range.row, col);
-                let baseline = cell_y + metrics.ascent.ceil();
-                let is_emoji = has_emojis && sequences.is_emoji_cell(idx);
-                let is_icon =
-                    !is_ascii_ordinary && !is_emoji && super::nerd_icons::contains(cell.ch);
-                if is_emoji || is_icon {
-                    let bounds = harbor_text::TileBounds {
-                        left: glyph.bearing_x,
-                        top: metrics.ascent.ceil() as i32 - glyph.bearing_y - glyph.height as i32,
-                        width: glyph.width,
-                        height: glyph.height,
-                    };
-                    let uv = [glyph.uv.left, glyph.uv.top, glyph.uv.right, glyph.uv.bottom];
-                    let color =
-                        effective_glyph_color(palette, cell.fg, cell.bg, cell.attrs, selected);
-                    let quad = if is_icon {
-                        super::nerd_icons::natural_quad(
-                            bounds,
-                            uv,
-                            [cell_x, cell_y],
-                            (surf_w, surf_h),
-                            color,
-                        )
-                    } else {
-                        super::sequence::fitted_quad(
-                            bounds,
-                            uv,
-                            [
-                                cell_x,
-                                cell_y,
-                                viewport.cell_width
-                                    * usize::from(cell.grid_width()).min(snap.cols - col) as f32,
-                                viewport.line_height,
-                            ],
-                            (surf_w, surf_h),
-                            color,
-                        )
-                    }
-                    .unwrap_or(
-                        [TexturedVertex {
-                            color: [0.0; 4],
-                            ..Default::default()
-                        }; 6],
-                    );
-                    verts.extend(quad);
-                    continue;
-                }
-                let color = effective_glyph_color(palette, cell.fg, cell.bg, cell.attrs, selected);
-
-                verts.extend_from_slice(&ordinary_glyph_quad(
-                    glyph,
-                    cell_x,
-                    baseline,
-                    metrics.cell_width,
-                    cell.attrs.contains(CellAttrs::ITALIC),
-                    color,
-                    (surf_w, surf_h),
-                ));
-                continue;
-            }
-            push_transparent_quad(verts);
-        }
-    }
-
-    #[cfg(test)]
-    fn append_all_vertices_with_atlas(ctx: &TextPassContext<'_>, verts: &mut Vec<TexturedVertex>) {
-        verts.reserve(ctx.snap.rows * ctx.snap.cols * 6);
-        for row in 0..ctx.snap.rows {
-            Self::append_range_vertices_with_atlas(
-                ctx,
-                &DirtyRange {
-                    row,
-                    start_col: 0,
-                    end_col: ctx.snap.cols,
-                },
-                verts,
-            );
-        }
-    }
-
-    #[cfg(test)]
     fn build_all_vertices(
         &self,
         snap: &TerminalSnapshot,
         viewport: &RenderViewport,
     ) -> Vec<TexturedVertex> {
         let state = self.shared.inner.borrow();
-        let mut verts = Vec::with_capacity(snap.rows * snap.cols * 6);
         let ctx = TextPassContext {
             metrics: &self.metrics,
             palette: &self.palette,
@@ -910,8 +790,16 @@ impl Text {
             snap,
             viewport,
         };
-        Self::append_all_vertices_with_atlas(&ctx, &mut verts);
-        verts
+        let mut instances = Vec::with_capacity(snap.rows * snap.cols);
+        let mut cell_non_empty = vec![false; snap.rows * snap.cols];
+        let mut row_glyph_counts = vec![0u16; snap.rows];
+        Self::append_all_instances_with_atlas(
+            &ctx,
+            &mut instances,
+            &mut cell_non_empty,
+            &mut row_glyph_counts,
+        );
+        instances_to_vertices(&instances, viewport)
     }
 
     pub(super) fn create_pipeline(
@@ -966,24 +854,23 @@ impl Text {
         viewport: &RenderViewport,
         preedit: Option<&Preedit>,
     ) {
+        self.prepare_with_preedit_layout(gpu, snap, dirty_ranges, viewport, preedit, None);
+    }
+
+    pub(super) fn prepare_with_preedit_layout(
+        &mut self,
+        gpu: TerminalGpuAccess<'_>,
+        snap: &TerminalSnapshot,
+        dirty_ranges: &[DirtyRange],
+        viewport: &RenderViewport,
+        preedit: Option<&Preedit>,
+        preedit_layout: Option<&crate::layout::PreeditLayout>,
+    ) {
         #[cfg(test)]
         {
             super::observations::reset_text();
         }
-        self.viewport_uniform.sync(gpu, viewport);
-        let metrics_key = (
-            viewport.cell_width.to_bits(),
-            viewport.line_height.to_bits(),
-            viewport.padding.to_bits(),
-        );
-        if metrics_key != self.last_cell_metrics {
-            self.last_cell_metrics = metrics_key;
-            self.dirty = true;
-        }
-        let resized = snap.rows != self.rows || snap.cols != self.cols;
-        if resized {
-            self.combined_damage = Vec::new();
-        }
+        let resized = self.sync_viewport_and_metrics(gpu, snap, viewport);
         let bytes_per_cell = std::mem::size_of::<TexturedInstance>();
 
         let mut state_ref = self.shared.inner.borrow_mut();
@@ -1000,45 +887,23 @@ impl Text {
             self.dirty = true;
         }
 
-        let requested = &mut state.requested_chars;
-        requested.clear();
-        if resized || font_changed || scalar_rev_changed {
-            *requested = Self::collect_all_chars(snap);
-        } else {
-            Self::collect_uncached_dirty_chars_into(
-                snap,
-                dirty_ranges,
-                &state.scalar_atlas,
-                requested,
-            );
-        }
-        if let Some(preedit) = preedit {
-            requested.extend(preedit.text.chars());
-        }
-        let result = state
-            .scalar_atlas
-            .rasterize_new_with_active(&state.fonts, requested, || {
-                // Only pressure recovery needs the whole unchanged projection.
-                let mut active = Self::collect_all_chars(snap);
-                if let Some(preedit) = preedit {
-                    active.extend(preedit.text.chars());
-                }
-                active
-            });
-        let scalar_changed = scalar_rev_changed || result.evicted || !result.new_keys.is_empty();
         let projection_dirty = self.dirty || resized;
-        Self::apply_rasterize_result_with(
+        let scalar_changed = Self::rasterize_frame_chars(
             &mut self.dirty,
+            &mut self.last_scalar_revision,
             gpu,
-            &state.scalar_atlas,
-            &mut state.scalar_gpu,
-            result,
+            state,
+            snap,
+            dirty_ranges,
+            preedit,
+            resized || font_changed || scalar_rev_changed,
+            scalar_rev_changed,
         );
-        self.last_scalar_revision = state.scalar_atlas.revision();
-        self.ime_overlay.prepare(
+        self.ime_overlay.prepare_with_layout(
             gpu,
             snap,
             preedit,
+            preedit_layout,
             OverlayView {
                 atlas: &state.scalar_atlas,
                 metrics: &self.metrics,
@@ -1046,42 +911,13 @@ impl Text {
                 viewport,
             },
         );
-        let next_spans = self.ime_overlay.spans();
-        let mut preedit_delta = Vec::new();
-        if self.preedit_spans.as_slice() != next_spans {
-            crate::layout::push_preedit_delta_dirty_ranges(
-                &self.preedit_spans,
-                next_spans,
-                snap.rows,
-                snap.cols,
-                &mut preedit_delta,
-            );
-            // Skip GPU buffer uploads when preedit only enters/leaves blank cells.
-            preedit_delta.retain(|r| {
-                snap.row(r.row)[r.start_col..r.end_col].iter().any(|cell| {
-                    cell.ch != ' '
-                        || cell.isolated_mark
-                        || !cell.suffix().is_empty()
-                        || cell.wide_continuation
-                })
-            });
-            self.preedit_spans.clear();
-            self.preedit_spans.extend_from_slice(next_spans);
-        }
-        let has_preedit_delta = !preedit_delta.is_empty();
-        if has_preedit_delta {
-            let combined = &mut self.combined_damage;
-            combined.clear();
-            combined.extend_from_slice(dirty_ranges);
-            for range in preedit_delta {
-                if let Some(existing) = combined.iter_mut().find(|r| r.row == range.row) {
-                    existing.start_col = existing.start_col.min(range.start_col);
-                    existing.end_col = existing.end_col.max(range.end_col);
-                } else {
-                    combined.push(range);
-                }
-            }
-        }
+        let has_preedit_delta = Self::update_preedit_damage(
+            &mut self.preedit_spans,
+            &mut self.combined_damage,
+            self.ime_overlay.spans(),
+            snap,
+            dirty_ranges,
+        );
         let extra = self.sequences.prepare_with_dirty(
             gpu,
             SequenceView {
@@ -1103,20 +939,12 @@ impl Text {
                 scalar_changed,
             },
         );
-        let dirty_ranges = if has_preedit_delta || !extra.is_empty() {
-            if !has_preedit_delta {
-                self.combined_damage.clear();
-                self.combined_damage.extend_from_slice(dirty_ranges);
-            }
-            let combined = &mut self.combined_damage;
-            for range in extra {
-                if let Some(existing) = combined.iter_mut().find(|r| r.row == range.row) {
-                    existing.start_col = existing.start_col.min(range.start_col);
-                    existing.end_col = existing.end_col.max(range.end_col);
-                } else {
-                    combined.push(range);
-                }
-            }
+        let dirty_ranges = if Self::merge_combined_damage(
+            &mut self.combined_damage,
+            dirty_ranges,
+            has_preedit_delta,
+            extra,
+        ) {
             self.combined_damage.as_slice()
         } else {
             dirty_ranges
@@ -1141,23 +969,13 @@ impl Text {
         );
 
         if resized {
-            tracing::trace!(rows = snap.rows, cols = snap.cols, "text layer resize");
-            let new_cap = snap
-                .rows
-                .checked_mul(snap.cols)
-                .expect("text instance count overflow");
-            let old_cap = self
-                .rows
-                .checked_mul(self.cols)
-                .expect("text instance count overflow");
-            if new_cap > old_cap {
-                let placeholder =
-                    gpu::create_sized_instance_buffer::<TexturedInstance>(gpu.device(), 0);
-                let old_buffer = std::mem::replace(&mut self.instance_buffer, placeholder);
-                drop(old_buffer);
-                self.instance_buffer =
-                    gpu::create_sized_instance_buffer::<TexturedInstance>(gpu.device(), new_cap);
-            }
+            Self::ensure_instance_buffer_capacity(
+                &mut self.instance_buffer,
+                self.rows,
+                self.cols,
+                gpu,
+                snap,
+            );
         }
 
         let plan = gpu.upload_plan(
@@ -1183,29 +1001,210 @@ impl Text {
             snap,
             viewport,
         };
+        Self::upload_text_instances(
+            gpu,
+            &self.instance_buffer,
+            &text_ctx,
+            instances,
+            &mut self.cell_non_empty,
+            &mut self.row_glyph_counts,
+            dirty_ranges,
+            resized,
+            plan,
+        );
+        if resized && plan.mode == UploadMode::Full {
+            self.rows = snap.rows;
+            self.cols = snap.cols;
+        }
+        self.dirty = false;
+    }
+
+    fn sync_viewport_and_metrics(
+        &mut self,
+        gpu: TerminalGpuAccess<'_>,
+        snap: &TerminalSnapshot,
+        viewport: &RenderViewport,
+    ) -> bool {
+        self.viewport_uniform.sync(gpu, viewport);
+        let metrics_key = (
+            viewport.cell_width.to_bits(),
+            viewport.line_height.to_bits(),
+            viewport.padding.to_bits(),
+        );
+        if metrics_key != self.last_cell_metrics {
+            self.last_cell_metrics = metrics_key;
+            self.dirty = true;
+        }
+        let resized = snap.rows != self.rows || snap.cols != self.cols;
+        if resized {
+            self.combined_damage = Vec::new();
+        }
+        resized
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rasterize_frame_chars(
+        dirty: &mut bool,
+        last_scalar_revision: &mut u64,
+        gpu: TerminalGpuAccess<'_>,
+        state: &mut super::shared::SharedRenderState,
+        snap: &TerminalSnapshot,
+        dirty_ranges: &[DirtyRange],
+        preedit: Option<&Preedit>,
+        full_scan: bool,
+        scalar_rev_changed: bool,
+    ) -> bool {
+        let requested = &mut state.requested_chars;
+        requested.clear();
+        if full_scan {
+            *requested = Self::collect_all_chars(snap);
+        } else {
+            Self::collect_uncached_dirty_chars_into(
+                snap,
+                dirty_ranges,
+                &state.scalar_atlas,
+                requested,
+            );
+        }
+        if let Some(preedit) = preedit {
+            requested.extend(preedit.text.chars());
+        }
+        let result = state
+            .scalar_atlas
+            .rasterize_new_with_active(&state.fonts, requested, || {
+                // Only pressure recovery needs the whole unchanged projection.
+                let mut active = Self::collect_all_chars(snap);
+                if let Some(preedit) = preedit {
+                    active.extend(preedit.text.chars());
+                }
+                active
+            });
+        let scalar_changed = scalar_rev_changed || result.evicted || !result.new_keys.is_empty();
+        Self::apply_rasterize_result_with(
+            dirty,
+            gpu,
+            &state.scalar_atlas,
+            &mut state.scalar_gpu,
+            result,
+        );
+        *last_scalar_revision = state.scalar_atlas.revision();
+        scalar_changed
+    }
+
+    fn update_preedit_damage(
+        preedit_spans: &mut Vec<crate::layout::PreeditSpan>,
+        combined_damage: &mut Vec<DirtyRange>,
+        next_spans: &[crate::layout::PreeditSpan],
+        snap: &TerminalSnapshot,
+        dirty_ranges: &[DirtyRange],
+    ) -> bool {
+        let mut preedit_delta = Vec::new();
+        if preedit_spans.as_slice() != next_spans {
+            crate::layout::push_preedit_delta_dirty_ranges(
+                preedit_spans,
+                next_spans,
+                snap.rows,
+                snap.cols,
+                &mut preedit_delta,
+            );
+            // Skip GPU buffer uploads when preedit only enters/leaves blank cells.
+            preedit_delta.retain(|r| {
+                snap.row(r.row)[r.start_col..r.end_col].iter().any(|cell| {
+                    cell.ch != ' '
+                        || cell.isolated_mark
+                        || !cell.suffix().is_empty()
+                        || cell.wide_continuation
+                })
+            });
+            preedit_spans.clear();
+            preedit_spans.extend_from_slice(next_spans);
+        }
+        let has_preedit_delta = !preedit_delta.is_empty();
+        if has_preedit_delta {
+            merge_dirty_ranges(combined_damage, dirty_ranges, preedit_delta);
+        }
+        has_preedit_delta
+    }
+
+    fn merge_combined_damage(
+        combined_damage: &mut Vec<DirtyRange>,
+        dirty_ranges: &[DirtyRange],
+        has_preedit_delta: bool,
+        extra: Vec<DirtyRange>,
+    ) -> bool {
+        if has_preedit_delta || !extra.is_empty() {
+            if !has_preedit_delta {
+                combined_damage.clear();
+                combined_damage.extend_from_slice(dirty_ranges);
+            }
+            extend_merged_dirty_ranges(combined_damage, extra);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn ensure_instance_buffer_capacity(
+        instance_buffer: &mut wgpu::Buffer,
+        rows: usize,
+        cols: usize,
+        gpu: TerminalGpuAccess<'_>,
+        snap: &TerminalSnapshot,
+    ) {
+        tracing::trace!(rows = snap.rows, cols = snap.cols, "text layer resize");
+        let new_cap = snap
+            .rows
+            .checked_mul(snap.cols)
+            .expect("text instance count overflow");
+        let old_cap = rows
+            .checked_mul(cols)
+            .expect("text instance count overflow");
+        if new_cap > old_cap {
+            let placeholder =
+                gpu::create_sized_instance_buffer::<TexturedInstance>(gpu.device(), 0);
+            let old_buffer = std::mem::replace(instance_buffer, placeholder);
+            drop(old_buffer);
+            *instance_buffer =
+                gpu::create_sized_instance_buffer::<TexturedInstance>(gpu.device(), new_cap);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn upload_text_instances(
+        gpu: TerminalGpuAccess<'_>,
+        instance_buffer: &wgpu::Buffer,
+        text_ctx: &TextPassContext<'_>,
+        instances: &mut Vec<TexturedInstance>,
+        cell_non_empty: &mut Vec<bool>,
+        row_glyph_counts: &mut Vec<u16>,
+        dirty_ranges: &[DirtyRange],
+        resized: bool,
+        plan: gpu::UploadPlan,
+    ) {
+        let snap = text_ctx.snap;
         if resized || plan.mode == UploadMode::Full {
             if !resized {
                 tracing::trace!("rebuilding text draw batch (full)");
             }
             let total_cells = snap.rows * snap.cols;
-            if self.cell_non_empty.len() != total_cells {
-                self.cell_non_empty.resize(total_cells, false);
+            if cell_non_empty.len() != total_cells {
+                cell_non_empty.resize(total_cells, false);
             }
-            self.cell_non_empty.fill(false);
-            if self.row_glyph_counts.len() != snap.rows {
-                self.row_glyph_counts.resize(snap.rows, 0);
+            cell_non_empty.fill(false);
+            if row_glyph_counts.len() != snap.rows {
+                row_glyph_counts.resize(snap.rows, 0);
             }
-            self.row_glyph_counts.fill(0);
+            row_glyph_counts.fill(0);
             Self::append_all_instances_with_atlas(
-                &text_ctx,
+                text_ctx,
                 instances,
-                &mut self.cell_non_empty,
-                &mut self.row_glyph_counts,
+                cell_non_empty,
+                row_glyph_counts,
             );
             if resized {
                 debug_assert_eq!(plan.mode, UploadMode::Full);
             }
-            gpu.write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(instances));
+            gpu.write_buffer(instance_buffer, 0, bytemuck::cast_slice(instances));
             #[cfg(test)]
             {
                 super::observations::record_text_upload(
@@ -1213,25 +1212,21 @@ impl Text {
                     std::mem::size_of_val(instances.as_slice()),
                 );
             }
-            if resized {
-                self.rows = snap.rows;
-                self.cols = snap.cols;
-            }
         } else {
             tracing::trace!("rebuilding text draw batch (incremental)");
             for range in dirty_ranges {
                 instances.clear();
                 Self::append_range_instances_with_atlas(
-                    &text_ctx,
+                    text_ctx,
                     range,
                     instances,
-                    &mut self.cell_non_empty,
-                    &mut self.row_glyph_counts,
+                    cell_non_empty,
+                    row_glyph_counts,
                 );
                 let offset = (range.row * snap.cols + range.start_col)
                     * std::mem::size_of::<TexturedInstance>();
                 gpu.write_buffer(
-                    &self.instance_buffer,
+                    instance_buffer,
                     offset as u64,
                     bytemuck::cast_slice(instances),
                 );
@@ -1244,7 +1239,6 @@ impl Text {
                 }
             }
         }
-        self.dirty = false;
     }
 
     pub fn prepare(
@@ -1441,14 +1435,57 @@ fn append_overlay_glyph(
 }
 
 #[cfg(test)]
-fn push_transparent_quad(verts: &mut Vec<TexturedVertex>) {
-    verts.extend(std::iter::repeat_n(
-        TexturedVertex {
+fn instance_to_quad(
+    inst: &TexturedInstance,
+    origin: (f32, f32),
+    surface: (f32, f32),
+) -> [TexturedVertex; 6] {
+    if inst.color == [0; 4] {
+        return [TexturedVertex {
             color: [0.0; 4],
             ..Default::default()
-        },
-        6,
-    ));
+        }; 6];
+    }
+    let rect = [
+        inst.rect[0] + origin.0,
+        inst.rect[1] + origin.1,
+        inst.rect[2] + origin.0,
+        inst.rect[3] + origin.1,
+    ];
+    let uv = inst.uv_rect.map(|v| f32::from(v) / 65535.0);
+    let color = inst.color.map(|c| f32::from(c) / 255.0);
+    TexturedVertex::from_pixel_rect(rect, uv, color, surface)
+}
+
+#[cfg(test)]
+fn instances_to_vertices(
+    instances: &[TexturedInstance],
+    viewport: &RenderViewport,
+) -> Vec<TexturedVertex> {
+    let surface = viewport.surface_dimensions();
+    let origin = viewport.allocation_origin;
+    let mut verts = Vec::with_capacity(instances.len() * 6);
+    for inst in instances {
+        verts.extend_from_slice(&instance_to_quad(inst, origin, surface));
+    }
+    verts
+}
+
+fn extend_merged_dirty_ranges(combined: &mut Vec<DirtyRange>, extra: Vec<DirtyRange>) {
+    for range in extra {
+        if let Some(existing) = combined.iter_mut().find(|r| r.row == range.row) {
+            existing.start_col = existing.start_col.min(range.start_col);
+            existing.end_col = existing.end_col.max(range.end_col);
+        } else {
+            combined.push(range);
+        }
+    }
+}
+
+fn merge_dirty_ranges(combined: &mut Vec<DirtyRange>, base: &[DirtyRange], extra: Vec<DirtyRange>) {
+    combined.clear();
+    combined.extend_from_slice(base);
+    extend_merged_dirty_ranges(combined, extra);
 }
 
 /// Merges occupied rows into draw bands, skipping leading/trailing blank rows
@@ -1515,35 +1552,6 @@ fn ordinary_glyph_instance(
         glyph_bottom,
         [glyph.uv.left, glyph.uv.top, glyph.uv.right, glyph.uv.bottom],
         color,
-    )
-}
-
-#[cfg(test)]
-fn ordinary_glyph_quad(
-    glyph: &harbor_text::AtlasGlyph,
-    cell_x: f32,
-    baseline: f32,
-    cell_width: f32,
-    italic: bool,
-    color: [f32; 4],
-    surface: (f32, f32),
-) -> [TexturedVertex; 6] {
-    let mut glyph_left = cell_x + glyph.bearing_x as f32;
-    let glyph_bottom = baseline - glyph.bearing_y as f32;
-    let glyph_top = glyph_bottom - glyph.height as f32;
-    let mut glyph_right = glyph_left + glyph.width as f32;
-
-    if italic {
-        let offset = cell_width * 0.15;
-        glyph_left += offset;
-        glyph_right += offset;
-    }
-
-    TexturedVertex::from_pixel_rect(
-        [glyph_left, glyph_top, glyph_right, glyph_bottom],
-        [glyph.uv.left, glyph.uv.top, glyph.uv.right, glyph.uv.bottom],
-        color,
-        surface,
     )
 }
 
@@ -1987,9 +1995,8 @@ mod tests {
         let cell_width = 13.0;
         let surface = (200.0, 100.0);
 
-        let verts = ordinary_glyph_quad(
-            &glyph, cell_x, baseline, cell_width, false, [1.0; 4], surface,
-        );
+        let inst = ordinary_glyph_instance(&glyph, cell_x, baseline, cell_width, false, [1.0; 4]);
+        let verts = instance_to_quad(&inst, (0.0, 0.0), surface);
 
         let mut left = f32::INFINITY;
         let mut top = f32::INFINITY;
@@ -2007,8 +2014,11 @@ mod tests {
         assert!((left - (cell_x + glyph.bearing_x as f32)).abs() < 0.001);
         assert!(((right - left) - glyph.width as f32).abs() < 0.001);
         assert!(((bottom - top) - glyph.height as f32).abs() < 0.001);
-        assert_eq!(verts[0].tex_coords, [glyph.uv.left, glyph.uv.top]);
-        assert_eq!(verts[2].tex_coords, [glyph.uv.right, glyph.uv.bottom]);
+        let expected_uv =
+            gpu::pack_unorm16x4([glyph.uv.left, glyph.uv.top, glyph.uv.right, glyph.uv.bottom])
+                .map(|v| f32::from(v) / 65535.0);
+        assert_eq!(verts[0].tex_coords, [expected_uv[0], expected_uv[1]]);
+        assert_eq!(verts[2].tex_coords, [expected_uv[2], expected_uv[3]]);
     }
 
     #[test]

@@ -1,6 +1,63 @@
 pub(crate) mod backdrop;
 pub(crate) mod external_composite;
 
+/// Creates the shared unit-quad vertex and index buffers (`[-0.5, 0.5]^2`).
+pub(crate) fn create_unit_quad_buffers(
+    device: &wgpu::Device,
+    label_prefix: &str,
+) -> (wgpu::Buffer, wgpu::Buffer) {
+    use wgpu::util::DeviceExt;
+    const VERTICES: [[f32; 2]; 4] = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
+    const INDICES: [u16; 6] = [0, 1, 2, 0, 2, 3];
+    let vertex_label = format!("{label_prefix}-vertex");
+    let index_label = format!("{label_prefix}-index");
+    let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some(&vertex_label),
+        contents: bytemuck::cast_slice(&VERTICES),
+        usage: wgpu::BufferUsages::VERTEX,
+    });
+    let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some(&index_label),
+        contents: bytemuck::cast_slice(&INDICES),
+        usage: wgpu::BufferUsages::INDEX,
+    });
+    (vertex_buffer, index_buffer)
+}
+
+/// Copies `copy_bytes` from `old` into a newly grown `new` storage buffer and submits.
+pub(crate) fn grow_storage_buffer(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    old: &wgpu::Buffer,
+    new: &wgpu::Buffer,
+    copy_bytes: u64,
+    encoder_label: &'static str,
+) {
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some(encoder_label),
+    });
+    encoder.copy_buffer_to_buffer(old, 0, new, 0, copy_bytes);
+    queue.submit(Some(encoder.finish()));
+}
+
+/// Returns a new target size when `current` must grow or shrink (>4x area hysteresis).
+pub(crate) fn retained_target_size(
+    current: Option<(u32, u32)>,
+    required: (u32, u32),
+) -> Option<(u32, u32)> {
+    match current {
+        None => Some(required),
+        Some(cur) if required.0 > cur.0 || required.1 > cur.1 => {
+            Some((cur.0.max(required.0), cur.1.max(required.1)))
+        }
+        Some(cur) => {
+            let cur_area = u64::from(cur.0) * u64::from(cur.1);
+            let req_area = u64::from(required.0) * u64::from(required.1);
+            (cur_area > req_area.saturating_mul(4)).then_some(required)
+        }
+    }
+}
+
 pub(crate) const ROUNDED_CLIP_WGSL: &str = r#"
 fn rounded_box_distance(point: vec2<f32>, size: vec2<f32>, radii: vec4<f32>) -> f32 {
     // Select the radius by the point's quadrant, then use the standard
@@ -261,17 +318,14 @@ impl ClipBuffer {
             if slot >= self.capacity {
                 let new_cap = self.capacity.saturating_mul(2).max(slot + 1);
                 let new_buf = Self::create_buffer(device, label, new_cap);
-                let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("widget-clip-buffer-grow"),
-                });
-                encoder.copy_buffer_to_buffer(
+                grow_storage_buffer(
+                    device,
+                    queue,
                     &self.buffer,
-                    0,
                     &new_buf,
-                    0,
                     u64::from(self.capacity) * std::mem::size_of::<GpuClip>() as u64,
+                    "widget-clip-buffer-grow",
                 );
-                queue.submit(Some(encoder.finish()));
                 self.buffer = new_buf;
                 self.capacity = new_cap;
                 recreated = true;

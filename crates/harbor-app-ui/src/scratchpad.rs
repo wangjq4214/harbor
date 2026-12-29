@@ -2,9 +2,12 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use crate::appearance::{GlassAppearance, design_system::ProductTokens, popup_icon_button_style};
+use crate::appearance::{
+    GHOST_TRANSITION, GlassAppearance, design_system::ProductTokens, ghost_pill_button_style,
+    popup_icon_button_style, terminal_overlay_appearance,
+};
 use crate::search_bar::{SearchBarDispatch, SearchBarKeys, SearchBarPanelProps, search_bar_panel};
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource, ResolvedKeybindings},
@@ -18,14 +21,11 @@ use harbor_app::{
 };
 use harbor_widget::{
     Align, Alignment2D, Border, BorderRadius, BoxDecoration, BuildCx, ClipBehavior, Color, Column,
-    ComponentExt as _, CrossAxisAlignment, CursorShape, Curve, DecoratedBox, DragRecognizer,
+    Component, ComponentExt as _, CrossAxisAlignment, CursorShape, DecoratedBox, DragRecognizer,
     EventHandled, Expanded, FlexOptions, Icon, IconButton, Insets, InteractiveRegion, LucideIcon,
     ModalBarrier, MouseRegion, Padding, Point, PointerListener, Portal, Row, Separator, Signal,
-    Size, SizedBox, Stack, TextLabel, Tooltip, TransitionSpec, View, ext::PointerPhase,
+    Size, SizedBox, Stack, TextLabel, Tooltip, View, ext::PointerPhase,
 };
-
-const SCRATCHPAD_GHOST_TRANSITION: TransitionSpec =
-    TransitionSpec::tween(Duration::from_millis(220), Curve::EaseInOut);
 
 const PILL_WIDTH_DP: f32 = 32.0;
 const PILL_BADGE_WIDTH_DP: f32 = 44.0;
@@ -38,7 +38,52 @@ const SCRATCHPAD_INNER_RADIUS_DP: f32 = 6.0;
 type DragAnchor = Rc<Cell<Option<(Point, ScratchpadRect)>>>;
 type ResizeAnchor = Rc<Cell<Option<(ScratchpadResizeEdge, Point, ScratchpadRect)>>>;
 
-pub(crate) fn scratchpad_portal(
+/// Dedicated `Component` fiber isolating scratchpad drag/resize, idle-ghost,
+/// and animation ticks so they never rebuild the main workspace root or panes.
+#[derive(Clone)]
+pub(crate) struct ScratchpadPortalView {
+    pub(crate) controller: WorkspaceUiController,
+    pub(crate) bindings: ResolvedKeybindings,
+    pub(crate) appearance: ResolvedAppearance,
+}
+
+impl Component for ScratchpadPortalView {
+    fn build(&self, cx: &mut BuildCx) -> View {
+        let sp = self.controller.scratchpad();
+        cx.track(sp.state());
+        cx.track(sp.idle_signal());
+        let effective_appearance = terminal_overlay_appearance(
+            self.appearance,
+            self.controller.terminal_palette().background,
+        );
+        let portal = scratchpad_portal(cx, &self.controller, &self.bindings, effective_appearance);
+        // Wrap in a zero-overhead Stack so the returned Portal keeps its own keyed
+        // child Fiber (deferred Component fibers retain the Component's key, not
+        // the returned root node's key).
+        harbor_widget::view! {
+            Stack::new() => portal;
+        }
+    }
+}
+
+fn consume_bubble_clicks(key: &'static str, child: impl harbor_widget::IntoChildView) -> View {
+    harbor_widget::view! {
+        PointerListener::new()
+            .on_pointer(|pointer, ctx, _| {
+                if !ctx.is_capture_phase()
+                    && matches!(pointer.phase, PointerPhase::Down | PointerPhase::Up)
+                {
+                    EventHandled::Handled
+                } else {
+                    EventHandled::Ignored
+                }
+            })
+            .keyed(key)
+            => child;
+    }
+}
+
+fn scratchpad_portal(
     cx: &mut BuildCx,
     controller: &WorkspaceUiController,
     bindings: &ResolvedKeybindings,
@@ -76,7 +121,7 @@ pub(crate) fn scratchpad_portal(
         0.0
     };
     let ghost_progress = cx
-        .use_animated_f32_immediate(ghost_target, ghost_snap, SCRATCHPAD_GHOST_TRANSITION)
+        .use_animated_f32_immediate(ghost_target, ghost_snap, GHOST_TRANSITION)
         .value()
         .clamp(0.0, 1.0);
 
@@ -152,13 +197,7 @@ fn minimized_corner_pill(
     bindings: &ResolvedKeybindings,
 ) -> View {
     let tokens = ProductTokens::resolve(appearance);
-    let mut btn_style = popup_icon_button_style(cx, appearance);
-    btn_style.min_height = PILL_HEIGHT_DP;
-    btn_style.icon_size = 16.0;
-    btn_style.horizontal_padding = 0.0;
-    btn_style.radius = 8.0;
-    let btn_alpha_scale = 1.0 - ghost_progress.clamp(0.0, 1.0) * 0.35;
-    btn_style.normal.foreground.a *= btn_alpha_scale;
+    let btn_style = ghost_pill_button_style(cx, appearance, ghost_progress);
 
     let fg_style = btn_style.clone();
     let accent = tokens.accent;
@@ -175,6 +214,7 @@ fn minimized_corner_pill(
 
     let button_inner = harbor_widget::view! {
         Tooltip::new(tooltip_text)
+            .style(GlassAppearance::tooltip_for(appearance))
             => InteractiveRegion::new()
                 .style(btn_style)
                 .expect("valid scratchpad pill button style")
@@ -219,7 +259,7 @@ fn minimized_corner_pill(
                 .keyed("scratchpad-corner-pill-button");
     };
 
-    let pill_surface = GlassAppearance::hidden_rail_button_for(appearance, ghost_progress);
+    let pill_surface = GlassAppearance::ghost_pill_for(appearance, ghost_progress);
     let sp_enter = controller.scratchpad().clone();
     let sp_exit = controller.scratchpad().clone();
 
@@ -480,19 +520,10 @@ fn expanded_floating_window(
         },
     };
 
-    let window_contents = harbor_widget::view! {
-        PointerListener::new()
-            .on_pointer(|pointer, ctx, _| {
-                if !ctx.is_capture_phase()
-                    && matches!(pointer.phase, PointerPhase::Down | PointerPhase::Up)
-                {
-                    EventHandled::Handled
-                } else {
-                    EventHandled::Ignored
-                }
-            })
-            .keyed("scratchpad-window-click-guard")
-            => Column::with_options(FlexOptions {
+    let window_contents = consume_bubble_clicks(
+        "scratchpad-window-click-guard",
+        harbor_widget::view! {
+            Column::with_options(FlexOptions {
                 cross_axis_alignment: CrossAxisAlignment::Stretch,
                 ..Default::default()
             }) => {
@@ -502,7 +533,8 @@ fn expanded_floating_window(
                     .expect("valid scratchpad divider color");
                 Expanded::new() => terminal_body;
             }
-    };
+        },
+    );
 
     let handles = resize_handles(sp, portal_viewport.clone(), rect, resize_anchor);
 
@@ -586,18 +618,7 @@ fn scratchpad_search_overlay(
             .loose()
             .insets(Insets::trbl(43.0, 14.0, 0.0, 14.0))
             .expect("valid scratchpad search bar insets")
-            => PointerListener::new()
-                .on_pointer(|pointer, ctx, _| {
-                    if !ctx.is_capture_phase()
-                        && matches!(pointer.phase, PointerPhase::Down | PointerPhase::Up)
-                    {
-                        EventHandled::Handled
-                    } else {
-                        EventHandled::Ignored
-                    }
-                })
-                .keyed("scratchpad-search-click-guard")
-            => panel;
+            => consume_bubble_clicks("scratchpad-search-click-guard", panel);
     }
 }
 

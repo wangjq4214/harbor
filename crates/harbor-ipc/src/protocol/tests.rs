@@ -6,7 +6,7 @@ use harbor_terminal::events::{CommandStatus, ProgramStatusKind, ProgressState};
 
 #[test]
 fn ipc_v18_resume_and_targeted_pane_messages_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 26);
+    assert_eq!(crate::PROTOCOL_VERSION, 27);
     let targeted = [
         ClientMessage::PaneAction(PaneActionDto::ApplyLayoutPreset {
             preset: PaneLayoutPresetDto::MainStack,
@@ -89,11 +89,13 @@ fn ipc_v18_resume_and_targeted_pane_messages_round_trip() {
     assert_eq!(decoded, editor_effect);
 
     for failed_nav in [
-        ClientMessage::PreviousFailedCommand {
+        ClientMessage::SessionAction {
             session_id: SessionIdDto(5),
+            action: SessionActionDto::PreviousFailedCommand,
         },
-        ClientMessage::NextFailedCommand {
+        ClientMessage::SessionAction {
             session_id: SessionIdDto(5),
+            action: SessionActionDto::NextFailedCommand,
         },
     ] {
         let mut buf = Vec::new();
@@ -105,7 +107,7 @@ fn ipc_v18_resume_and_targeted_pane_messages_round_trip() {
 
 #[test]
 fn ipc_v17_scratchpad_messages_and_topology_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 26);
+    assert_eq!(crate::PROTOCOL_VERSION, 27);
     for action in [
         ScratchpadActionDto::EnsureOpen,
         ScratchpadActionDto::Close,
@@ -144,7 +146,7 @@ fn ipc_v17_scratchpad_messages_and_topology_round_trip() {
 
 #[test]
 fn ipc_v19_control_messages_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 26);
+    assert_eq!(crate::PROTOCOL_VERSION, 27);
     let hello = ClientHello {
         protocol_version: crate::PROTOCOL_VERSION,
         client_pid: 1234,

@@ -1,7 +1,4 @@
-use super::{
-    CachedFilterOutput, FilterEntryAccess, MipDownsampleStep, cached_output_geometry,
-    clip_destination,
-};
+use super::{cached_output_geometry, clip_destination};
 use crate::renderer::{Viewport, pack_active_clips};
 use crate::scene::{
     SceneItem,
@@ -143,46 +140,5 @@ impl ProgressiveBlurRegion {
                 ],
             },
         })
-    }
-}
-
-pub(super) struct ProgressiveBlurEntry {
-    pub(super) params: wgpu::Buffer,
-    pub(super) pyramid_generation: u64,
-    pub(super) mip_steps: Vec<MipDownsampleStep>,
-    pub(super) composite_group: wgpu::BindGroup,
-    pub(super) cached_output: Option<CachedFilterOutput>,
-    pub(super) cache_valid: std::cell::Cell<bool>,
-    pub(super) region: ProgressiveBlurRegion,
-}
-
-impl FilterEntryAccess for ProgressiveBlurEntry {
-    fn destination(&self) -> ScissorRect {
-        self.region.destination
-    }
-    fn params_buffer(&self) -> &wgpu::Buffer {
-        &self.params
-    }
-    fn mip_steps_mut(&mut self) -> &mut [MipDownsampleStep] {
-        &mut self.mip_steps
-    }
-    fn composite_group(&self) -> &wgpu::BindGroup {
-        &self.composite_group
-    }
-    fn cached_output(&self) -> Option<&CachedFilterOutput> {
-        self.cached_output.as_ref()
-    }
-    fn set_cached_output(&mut self, output: Option<CachedFilterOutput>) {
-        self.cached_output = output;
-    }
-    fn cache_valid(&self) -> &std::cell::Cell<bool> {
-        &self.cache_valid
-    }
-    fn params_bytes(&self) -> &[u8] {
-        bytemuck::bytes_of(&self.region.params)
-    }
-    fn set_cached_flag(&mut self, flag: u32) {
-        self.region.params.clip_meta[3] =
-            (self.region.params.clip_meta[3] & !super::CACHED_OUTPUT_FLAG) | flag;
     }
 }

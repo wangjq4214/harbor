@@ -61,8 +61,6 @@ pub fn main_window_root(inputs: MainWindowRootInputs) -> impl Component {
 fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View {
     let state = props.controller.watch_state(cx);
     cx.track(props.controller.tabs().state());
-    cx.track(props.controller.scratchpad().state());
-    cx.track(props.controller.scratchpad().idle_signal());
     let tab_state = props.controller.tabs().state().read().clone();
     let resolved_appearance = state.resolved_appearance();
     let tokens = ProductTokens::resolve(resolved_appearance);
@@ -95,21 +93,19 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
     } else {
         shortcuts(bindings)
     };
-    let search_open = if props.controller.scratchpad().is_expanded() {
-        props.controller.scratchpad().is_search_open()
-    } else {
-        matches!(state.popups.active_ref(), Some(ActivePopupRef::Search(_)))
-    };
-    let command_bridge = if props.controller.scratchpad().is_expanded() {
-        props
-            .controller
-            .scratchpad()
-            .bridge()
-            .or_else(|| active_bridge.clone())
-    } else {
-        active_bridge.clone()
-    };
+    let main_search_open = matches!(state.popups.active_ref(), Some(ActivePopupRef::Search(_)));
+    let action_controller = props.controller.clone();
+    let action_bridge = active_bridge.clone();
     let actions = ActionHandler::new(move |command| {
+        let sp = action_controller.scratchpad();
+        let (search_open, command_bridge) = if sp.is_expanded() {
+            (
+                sp.is_search_open(),
+                sp.bridge().or_else(|| action_bridge.clone()),
+            )
+        } else {
+            (main_search_open, action_bridge.clone())
+        };
         let outcome = command_bridge
             .as_ref()
             .map_or(ActionOutcome::Consumed, |bridge| {
@@ -556,7 +552,11 @@ fn terminal_panel(
                 }
                 .keyed("pane-drag-ghost-overlay");
             }
-            crate::scratchpad::scratchpad_portal(cx, controller, bindings, appearance);
+            crate::scratchpad::ScratchpadPortalView {
+                controller: controller.clone(),
+                bindings: bindings.clone(),
+                appearance,
+            };
             if let Some(popup) = popups.active_ref() {
                 render_popup_with_appearance(
                     cx,

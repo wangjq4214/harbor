@@ -209,14 +209,12 @@ fn scene_item_bounds(item: &crate::scene::SceneItem, viewport: &Viewport) -> Sci
             let scale_s = if is_identity { 1.0 } else { t.min_scale() };
             let side = eff_rect.size().width.min(eff_rect.size().height);
             let recipe = spec.inner().resolve_recipe(side);
-            let mut out = crate::glass::outset(&recipe, viewport.scale_factor);
-            let extra = ((melt.max(0.0) * 0.25 + soft.max(0.0) * 0.5) * scale_s).min(64.0);
-            if extra.is_finite() && extra > 0.0 {
-                out.top += extra;
-                out.right += extra;
-                out.bottom += extra;
-                out.left += extra;
-            }
+            let (out, _) = crate::glass::expanded_outset(
+                &recipe,
+                *melt * scale_s,
+                *soft * scale_s,
+                viewport.scale_factor,
+            );
             out.expand_rect(eff_rect)
         }
         Primitive::Text { origin, text, .. } => {
@@ -244,6 +242,167 @@ fn scene_item_bounds(item: &crate::scene::SceneItem, viewport: &Viewport) -> Sci
     scissor
 }
 
+#[derive(Default)]
+struct BackdropDamageTracker {
+    prev_item_bounds: HashMap<u64, ScissorRect>,
+    prev_clear_bits: Option<[u64; 4]>,
+    removed_rects: Vec<ScissorRect>,
+    dirty_ids: hashbrown::HashSet<u64>,
+    damage_below: Vec<(usize, ScissorRect)>,
+    backdrop_indices: HashMap<u64, usize>,
+    lens_by_scope: HashMap<u64, u64>,
+}
+
+impl BackdropDamageTracker {
+    fn snapshot_delta(
+        &mut self,
+        viewport: &Viewport,
+        encoded_viewport: Option<&Viewport>,
+        clear_color: wgpu::Color,
+        pending_delta: Option<&SceneDelta>,
+    ) -> bool {
+        let clear_bits = [
+            clear_color.r.to_bits(),
+            clear_color.g.to_bits(),
+            clear_color.b.to_bits(),
+            clear_color.a.to_bits(),
+        ];
+        let full_invalidate = encoded_viewport != Some(viewport)
+            || self.prev_clear_bits != Some(clear_bits)
+            || self.prev_item_bounds.is_empty();
+        self.prev_clear_bits = Some(clear_bits);
+
+        self.removed_rects.clear();
+        self.dirty_ids.clear();
+        if let Some(delta) = pending_delta {
+            for id in &delta.removed {
+                if let Some(&bounds) = self.prev_item_bounds.get(id) {
+                    self.removed_rects.push(bounds);
+                }
+            }
+            for item in &delta.added {
+                if !item.primitive.is_backdrop() {
+                    self.dirty_ids.insert(item.id);
+                }
+            }
+            for item in &delta.modified {
+                if !item.primitive.is_backdrop() {
+                    self.dirty_ids.insert(item.id);
+                    if let Some(&old_bounds) = self.prev_item_bounds.get(&item.id) {
+                        self.removed_rects.push(old_bounds);
+                    }
+                }
+            }
+        }
+        full_invalidate
+    }
+
+    fn collect_damage_and_indices(
+        &mut self,
+        items: &[crate::scene::SceneItem],
+        viewport: &Viewport,
+        full_invalidate: bool,
+        plan: &HashMap<u64, ExternalDrawInvocation>,
+        external_damage: &HashMap<ExternalDrawId, Arc<ExternalDamageFn>>,
+    ) {
+        self.damage_below.clear();
+        self.backdrop_indices.clear();
+        if !full_invalidate {
+            for (idx, item) in items.iter().enumerate() {
+                if !item.primitive.is_backdrop() && self.dirty_ids.contains(&item.id) {
+                    self.damage_below
+                        .push((idx, scene_item_bounds(item, viewport)));
+                }
+                if let Primitive::External { draw, .. } = &item.primitive
+                    && let Some(inv) = plan.get(&item.id)
+                {
+                    let ext_dmg = match external_damage.get(draw) {
+                        Some(cb) => cb(inv.id, &inv.context),
+                        None => Some(inv.scissor),
+                    };
+                    if let Some(r) = ext_dmg
+                        && !r.is_empty()
+                    {
+                        self.damage_below.push((idx, r));
+                    }
+                }
+            }
+        }
+        for (idx, item) in items.iter().enumerate() {
+            if item.primitive.is_backdrop() {
+                self.backdrop_indices.insert(item.id, idx);
+            }
+        }
+    }
+
+    fn is_crop_damaged(&self, full_invalidate: bool, filter_id: u64, crop: ScissorRect) -> bool {
+        if full_invalidate {
+            return true;
+        }
+        let Some(&filter_idx) = self.backdrop_indices.get(&filter_id) else {
+            return true;
+        };
+        if self.removed_rects.iter().any(|r| r.intersects(&crop)) {
+            return true;
+        }
+        self.damage_below
+            .iter()
+            .any(|&(idx, r)| idx < filter_idx && r.intersects(&crop))
+    }
+
+    fn update_item_bounds(&mut self, items: &[crate::scene::SceneItem], viewport: &Viewport) {
+        self.prev_item_bounds.clear();
+        if items.iter().any(|i| i.primitive.is_backdrop()) {
+            for item in items {
+                if !item.primitive.is_backdrop() {
+                    self.prev_item_bounds
+                        .insert(item.id, scene_item_bounds(item, viewport));
+                }
+            }
+        }
+    }
+
+    fn collect_lens_scopes(
+        &mut self,
+        items: &[crate::scene::SceneItem],
+        backdrop: Option<&BackdropRenderer>,
+    ) {
+        self.lens_by_scope.clear();
+        let Some(backdrop) = backdrop else {
+            return;
+        };
+        for item in items {
+            if let Some(LensCaptureMarker::Lens { scope_id }) = item.lens_capture
+                && backdrop.has_lens_content(item.id)
+            {
+                self.lens_by_scope.insert(scope_id, item.id);
+            }
+        }
+    }
+}
+
+struct FramePassState {
+    start: usize,
+    load: wgpu::LoadOp<wgpu::Color>,
+    pending_composites: Vec<(ScissorRect, u32)>,
+    dirty_backdrop_dests: Vec<ScissorRect>,
+    completed_batched_filters: hashbrown::HashSet<u64>,
+    captured_lens_scopes: hashbrown::HashSet<u64>,
+}
+
+impl FramePassState {
+    fn new(clear_color: wgpu::Color) -> Self {
+        Self {
+            start: 0,
+            load: wgpu::LoadOp::Clear(clear_color),
+            pending_composites: Vec::new(),
+            dirty_backdrop_dests: Vec::new(),
+            completed_batched_filters: hashbrown::HashSet::new(),
+            captured_lens_scopes: hashbrown::HashSet::new(),
+        }
+    }
+}
+
 /// Owns GPU renderers and encodes a paint-ordered scene into a render pass.
 ///
 /// Lifecycle: created empty with the Runtime; renderers are initialized once a
@@ -261,8 +420,7 @@ pub(crate) struct FrameEncoder {
     text_scene_dirty: bool,
     text_instances_dirty: bool,
     encoded_viewport: Option<Viewport>,
-    prev_item_bounds: HashMap<u64, ScissorRect>,
-    prev_clear_bits: Option<[u64; 4]>,
+    damage: BackdropDamageTracker,
 }
 
 struct FrameSliceInputs<'a, 'scene> {
@@ -288,8 +446,7 @@ impl FrameEncoder {
             text_scene_dirty: true,
             text_instances_dirty: false,
             encoded_viewport: None,
-            prev_item_bounds: HashMap::new(),
-            prev_clear_bits: None,
+            damage: BackdropDamageTracker::default(),
         }
     }
 
@@ -566,7 +723,7 @@ impl FrameEncoder {
         if let Some(composite) = &mut self.external_composite {
             composite.release_scratch();
         }
-        self.prev_item_bounds.clear();
+        self.damage.prev_item_bounds.clear();
     }
 
     /// Initiates non-blocking `map_async` on any staged lowest-mip luminance readbacks
@@ -617,6 +774,227 @@ impl FrameEncoder {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn encode_lens_content_capture(
+        &self,
+        slice_inputs: &FrameSliceInputs<'_, '_>,
+        encoder: &mut wgpu::CommandEncoder,
+        items: &[crate::scene::SceneItem],
+        index: usize,
+        scope_id: u64,
+        lens_item_id: u64,
+        copy_source: Option<&wgpu::Texture>,
+        state: &mut FramePassState,
+    ) {
+        // Flush pure background behind the control before capturing the lens pyramid
+        // and rasterizing foreground labels/icons into the pooled `uContent` scratch texture.
+        self.flush_frame_slice(
+            slice_inputs,
+            encoder,
+            &mut state.load,
+            &items[state.start..index],
+            &mut state.pending_composites,
+        );
+        if let Some(backdrop) = &self.backdrop
+            && let Some(content_view) = backdrop.lens_content_view()
+            && let Some((crop, _, _)) = backdrop.filter_region(lens_item_id)
+        {
+            backdrop.capture_glass_pyramid(encoder, lens_item_id, copy_source);
+            let content_items: Vec<crate::scene::SceneItem> = items
+                .iter()
+                .filter(|cand| cand.lens_capture == Some(LensCaptureMarker::Content { scope_id }))
+                .cloned()
+                .collect();
+            let mut content_pass = begin_pass(
+                encoder,
+                content_view,
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            );
+            content_pass.set_scissor_rect(crop.x, crop.y, crop.width, crop.height);
+            self.encode_items(
+                slice_inputs.gpu,
+                &mut content_pass,
+                slice_inputs.viewport,
+                slice_inputs.scene,
+                &content_items,
+                slice_inputs.plan,
+            );
+            state.captured_lens_scopes.insert(scope_id);
+        }
+        state.start = index;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_lens_glass(
+        &self,
+        slice_inputs: &FrameSliceInputs<'_, '_>,
+        encoder: &mut wgpu::CommandEncoder,
+        items: &[crate::scene::SceneItem],
+        index: usize,
+        item_id: u64,
+        scope_id: u64,
+        target: &FrameTarget<'_>,
+        state: &mut FramePassState,
+    ) {
+        self.flush_frame_slice(
+            slice_inputs,
+            encoder,
+            &mut state.load,
+            &items[state.start..index],
+            &mut state.pending_composites,
+        );
+        if let Some(backdrop) = &self.backdrop {
+            if !state.captured_lens_scopes.contains(&scope_id) {
+                if let Some(content_view) = backdrop.lens_content_view() {
+                    let _clear_pass = begin_pass(
+                        encoder,
+                        content_view,
+                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    );
+                }
+                backdrop.capture_glass_pyramid(encoder, item_id, target.copy_source);
+            }
+            backdrop.composite_glass_with_prepared_pyramid(
+                slice_inputs.gpu.device(),
+                encoder,
+                item_id,
+                target.view,
+            );
+            if let Some((_, dest, _)) = backdrop.filter_region(item_id) {
+                state.dirty_backdrop_dests.push(dest);
+            }
+        }
+        state.start = index + 1;
+    }
+
+    fn encode_dirty_backdrop_batch(
+        &self,
+        slice_inputs: &FrameSliceInputs<'_, '_>,
+        encoder: &mut wgpu::CommandEncoder,
+        items: &[crate::scene::SceneItem],
+        index: usize,
+        target: &FrameTarget<'_>,
+        state: &mut FramePassState,
+    ) {
+        // Cache miss or damaged: flush the open main pass once, then batch any following
+        // independent dirty backdrop filters before resuming the main pass.
+        self.flush_frame_slice(
+            slice_inputs,
+            encoder,
+            &mut state.load,
+            &items[state.start..index],
+            &mut state.pending_composites,
+        );
+        let mut deferred_items_bounds: Vec<ScissorRect> = Vec::new();
+        let mut batch_dests: Vec<ScissorRect> = Vec::new();
+        if let Some(backdrop) = &self.backdrop {
+            let mut scan = index;
+            while scan < items.len() {
+                let cand = &items[scan];
+                if cand.primitive.is_backdrop() {
+                    let Some((crop, dest, _)) = backdrop.filter_region(cand.id) else {
+                        scan += 1;
+                        continue;
+                    };
+                    let cand_cached = backdrop.has_cached_output(cand.id)
+                        && !state
+                            .dirty_backdrop_dests
+                            .iter()
+                            .any(|d| d.intersects(&crop))
+                        && !batch_dests.iter().any(|d| d.intersects(&crop));
+                    if cand_cached {
+                        deferred_items_bounds.push(dest);
+                        scan += 1;
+                        continue;
+                    }
+                    if scan > index
+                        && (deferred_items_bounds.iter().any(|b| b.intersects(&crop))
+                            || batch_dests.iter().any(|d| d.intersects(&crop)))
+                    {
+                        break;
+                    }
+                    backdrop.filter(
+                        slice_inputs.gpu.device(),
+                        encoder,
+                        cand.id,
+                        target.copy_source,
+                        target.view,
+                    );
+                    if backdrop.wants_cache_populate(cand.id) {
+                        backdrop.mark_cache_populated(cand.id);
+                    }
+                    batch_dests.push(dest);
+                    state.dirty_backdrop_dests.push(dest);
+                    state.completed_batched_filters.insert(cand.id);
+                } else {
+                    deferred_items_bounds.push(scene_item_bounds(cand, slice_inputs.viewport));
+                }
+                scan += 1;
+            }
+        }
+        state.start = index;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_masked_external(
+        &self,
+        slice_inputs: &FrameSliceInputs<'_, '_>,
+        encoder: &mut wgpu::CommandEncoder,
+        items: &[crate::scene::SceneItem],
+        index: usize,
+        invocation: &ExternalDrawInvocation,
+        cb: &ExternalDrawFn<'static>,
+        scratch_view: &wgpu::TextureView,
+        state: &mut FramePassState,
+    ) {
+        let overlaps_pending = state
+            .pending_composites
+            .iter()
+            .any(|(prev_s, _)| prev_s.intersects(&invocation.scissor));
+        if state.start < index || overlaps_pending {
+            self.flush_frame_slice(
+                slice_inputs,
+                encoder,
+                &mut state.load,
+                &items[state.start..index],
+                &mut state.pending_composites,
+            );
+        }
+        let scratch_load = if state.pending_composites.is_empty() {
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        } else {
+            wgpu::LoadOp::Load
+        };
+        {
+            let mut ext_pass = begin_pass(encoder, scratch_view, scratch_load);
+            ext_pass.set_viewport(
+                0.0,
+                0.0,
+                slice_inputs.viewport.physical_size.0 as f32,
+                slice_inputs.viewport.physical_size.1 as f32,
+                0.0,
+                1.0,
+            );
+            ext_pass.set_scissor_rect(
+                invocation.scissor.x,
+                invocation.scissor.y,
+                invocation.scissor.width,
+                invocation.scissor.height,
+            );
+            cb(
+                invocation.id,
+                &invocation.context,
+                slice_inputs.gpu,
+                &mut ext_pass,
+                invocation.mode,
+            );
+        }
+        state
+            .pending_composites
+            .push((invocation.scissor, invocation.mask_slot));
+        state.start = index + 1;
+    }
+
     pub(crate) fn encode_frame(
         &mut self,
         gpu: ExternalDrawGpu<'_>,
@@ -628,40 +1006,12 @@ impl FrameEncoder {
         if !viewport.is_drawable() {
             return;
         }
-        let clear_bits = [
-            target.clear_color.r.to_bits(),
-            target.clear_color.g.to_bits(),
-            target.clear_color.b.to_bits(),
-            target.clear_color.a.to_bits(),
-        ];
-        let full_invalidate = self.encoded_viewport.as_ref() != Some(&viewport)
-            || self.prev_clear_bits != Some(clear_bits)
-            || self.prev_item_bounds.is_empty();
-        self.prev_clear_bits = Some(clear_bits);
-
-        let delta_damage_snapshot = scene.pending_delta.as_ref().map(|delta| {
-            let mut removed_rects = Vec::with_capacity(delta.removed.len());
-            for id in &delta.removed {
-                if let Some(&bounds) = self.prev_item_bounds.get(id) {
-                    removed_rects.push(bounds);
-                }
-            }
-            let mut dirty_ids: hashbrown::HashSet<u64> = hashbrown::HashSet::new();
-            for item in &delta.added {
-                if !item.primitive.is_backdrop() {
-                    dirty_ids.insert(item.id);
-                }
-            }
-            for item in &delta.modified {
-                if !item.primitive.is_backdrop() {
-                    dirty_ids.insert(item.id);
-                    if let Some(&old_bounds) = self.prev_item_bounds.get(&item.id) {
-                        removed_rects.push(old_bounds);
-                    }
-                }
-            }
-            (removed_rects, dirty_ids)
-        });
+        let full_invalidate = self.damage.snapshot_delta(
+            &viewport,
+            self.encoded_viewport.as_ref(),
+            target.clear_color,
+            scene.pending_delta.as_ref(),
+        );
 
         let plan = self.prepare(gpu, &viewport, &mut scene, true);
         let items = scene.scene_graph.items();
@@ -669,39 +1019,14 @@ impl FrameEncoder {
             self.backdrop = Some(BackdropRenderer::new(gpu.device(), gpu.target_format()));
         }
         if let Some(backdrop) = &mut self.backdrop {
-            let mut damage_below: Vec<(usize, ScissorRect)> = Vec::new();
-            let mut removed_rects: Vec<ScissorRect> = Vec::new();
-            if !full_invalidate {
-                if let Some((removed, dirty_ids)) = delta_damage_snapshot {
-                    removed_rects = removed;
-                    for (idx, item) in items.iter().enumerate() {
-                        if !item.primitive.is_backdrop() && dirty_ids.contains(&item.id) {
-                            damage_below.push((idx, scene_item_bounds(item, &viewport)));
-                        }
-                    }
-                }
-                for (idx, item) in items.iter().enumerate() {
-                    if let Primitive::External { draw, .. } = &item.primitive
-                        && let Some(inv) = plan.get(&item.id)
-                    {
-                        let ext_dmg = match scene.external_damage.get(draw) {
-                            Some(cb) => cb(inv.id, &inv.context),
-                            None => Some(inv.scissor),
-                        };
-                        if let Some(r) = ext_dmg
-                            && !r.is_empty()
-                        {
-                            damage_below.push((idx, r));
-                        }
-                    }
-                }
-            }
-            let mut backdrop_indices: HashMap<u64, usize> = HashMap::new();
-            for (idx, item) in items.iter().enumerate() {
-                if item.primitive.is_backdrop() {
-                    backdrop_indices.insert(item.id, idx);
-                }
-            }
+            self.damage.collect_damage_and_indices(
+                items,
+                &viewport,
+                full_invalidate,
+                &plan,
+                scene.external_damage,
+            );
+            let damage = &self.damage;
             backdrop.prepare(
                 gpu.device(),
                 gpu.queue(),
@@ -709,63 +1034,19 @@ impl FrameEncoder {
                 items,
                 target.copy_source.is_some(),
                 scene.auto_tone_darkness,
-                |filter_id, crop| {
-                    if full_invalidate {
-                        return true;
-                    }
-                    let Some(&filter_idx) = backdrop_indices.get(&filter_id) else {
-                        return true;
-                    };
-                    if removed_rects.iter().any(|r| r.intersects(&crop)) {
-                        return true;
-                    }
-                    // Also check if any prior backdrop filter's destination was damaged or overlaps crop.
-                    damage_below
-                        .iter()
-                        .any(|&(idx, r)| idx < filter_idx && r.intersects(&crop))
-                },
+                |filter_id, crop| damage.is_crop_damaged(full_invalidate, filter_id, crop),
             );
-            // If an earlier backdrop filter is dirty and its destination overlaps a later
-            // backdrop filter's crop, mark the later one dirty too by clearing its cache.
-            // (Conservatively handled by tracking dirty destinations in the encode loop below.)
         }
-
-        // Update tracked item bounds for next frame's delta damage checks.
-        if items.iter().any(|i| i.primitive.is_backdrop()) {
-            self.prev_item_bounds.clear();
-            for item in items {
-                if !item.primitive.is_backdrop() {
-                    self.prev_item_bounds
-                        .insert(item.id, scene_item_bounds(item, &viewport));
-                }
-            }
-        } else {
-            self.prev_item_bounds.clear();
-        }
+        self.damage.update_item_bounds(items, &viewport);
+        self.damage
+            .collect_lens_scopes(items, self.backdrop.as_ref());
 
         let view = self
             .backdrop
             .as_ref()
             .and_then(BackdropRenderer::view)
             .unwrap_or(target.view);
-        let mut start = 0;
-        let mut load = wgpu::LoadOp::Clear(target.clear_color);
-        let mut pending_composites: Vec<(ScissorRect, u32)> = Vec::new();
-        let mut dirty_backdrop_dests: Vec<ScissorRect> = Vec::new();
-        let mut completed_batched_filters: hashbrown::HashSet<u64> = hashbrown::HashSet::new();
-        let mut lens_by_scope: HashMap<u64, u64> = HashMap::new();
-        for item in items {
-            if let Some(LensCaptureMarker::Lens { scope_id }) = item.lens_capture
-                && self
-                    .backdrop
-                    .as_ref()
-                    .is_some_and(|b| b.has_lens_content(item.id))
-            {
-                lens_by_scope.insert(scope_id, item.id);
-            }
-        }
-        let mut captured_lens_scopes: hashbrown::HashSet<u64> = hashbrown::HashSet::new();
-        let mut index = 0usize;
+        let mut state = FramePassState::new(target.clear_color);
         let slice_inputs = FrameSliceInputs {
             gpu,
             view,
@@ -773,50 +1054,23 @@ impl FrameEncoder {
             scene: &scene,
             plan: &plan,
         };
+        let mut index = 0usize;
         while index < items.len() {
             let item = &items[index];
             if let Some(LensCaptureMarker::Content { scope_id }) = item.lens_capture
-                && let Some(&lens_item_id) = lens_by_scope.get(&scope_id)
-                && !captured_lens_scopes.contains(&scope_id)
+                && let Some(&lens_item_id) = self.damage.lens_by_scope.get(&scope_id)
+                && !state.captured_lens_scopes.contains(&scope_id)
             {
-                // Flush pure background behind the control before capturing the lens pyramid
-                // and rasterizing foreground labels/icons into the pooled `uContent` scratch texture.
-                self.flush_frame_slice(
+                self.encode_lens_content_capture(
                     &slice_inputs,
                     encoder,
-                    &mut load,
-                    &items[start..index],
-                    &mut pending_composites,
+                    items,
+                    index,
+                    scope_id,
+                    lens_item_id,
+                    target.copy_source,
+                    &mut state,
                 );
-                if let Some(backdrop) = &self.backdrop
-                    && let Some(content_view) = backdrop.lens_content_view()
-                    && let Some((crop, _, _)) = backdrop.filter_region(lens_item_id)
-                {
-                    backdrop.capture_glass_pyramid(encoder, lens_item_id, target.copy_source);
-                    let content_items: Vec<crate::scene::SceneItem> = items
-                        .iter()
-                        .filter(|cand| {
-                            cand.lens_capture == Some(LensCaptureMarker::Content { scope_id })
-                        })
-                        .cloned()
-                        .collect();
-                    let mut content_pass = begin_pass(
-                        encoder,
-                        content_view,
-                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    );
-                    content_pass.set_scissor_rect(crop.x, crop.y, crop.width, crop.height);
-                    self.encode_items(
-                        gpu,
-                        &mut content_pass,
-                        &viewport,
-                        &scene,
-                        &content_items,
-                        &plan,
-                    );
-                    captured_lens_scopes.insert(scope_id);
-                }
-                start = index;
                 index += 1;
                 continue;
             }
@@ -827,39 +1081,20 @@ impl FrameEncoder {
                         .as_ref()
                         .is_some_and(|b| b.has_lens_content(item.id))
                 {
-                    self.flush_frame_slice(
+                    self.encode_lens_glass(
                         &slice_inputs,
                         encoder,
-                        &mut load,
-                        &items[start..index],
-                        &mut pending_composites,
+                        items,
+                        index,
+                        item.id,
+                        scope_id,
+                        &target,
+                        &mut state,
                     );
-                    if let Some(backdrop) = &self.backdrop {
-                        if !captured_lens_scopes.contains(&scope_id) {
-                            if let Some(content_view) = backdrop.lens_content_view() {
-                                let _clear_pass = begin_pass(
-                                    encoder,
-                                    content_view,
-                                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                                );
-                            }
-                            backdrop.capture_glass_pyramid(encoder, item.id, target.copy_source);
-                        }
-                        backdrop.composite_glass_with_prepared_pyramid(
-                            gpu.device(),
-                            encoder,
-                            item.id,
-                            target.view,
-                        );
-                        if let Some((_, dest, _)) = backdrop.filter_region(item.id) {
-                            dirty_backdrop_dests.push(dest);
-                        }
-                    }
-                    start = index + 1;
                     index += 1;
                     continue;
                 }
-                if completed_batched_filters.contains(&item.id) {
+                if state.completed_batched_filters.contains(&item.id) {
                     index += 1;
                     continue;
                 }
@@ -872,68 +1107,24 @@ impl FrameEncoder {
                     .as_ref()
                     .and_then(|b| b.filter_region(item.id))
                     .is_some_and(|(crop, _, _)| {
-                        dirty_backdrop_dests.iter().any(|d| d.intersects(&crop))
+                        state
+                            .dirty_backdrop_dests
+                            .iter()
+                            .any(|d| d.intersects(&crop))
                     });
                 if is_cached && !dest_overlaps_dirty {
                     // Cache hit: keep the active main RenderPass open and blit inside encode_items!
                     index += 1;
                     continue;
                 }
-
-                // Cache miss or damaged: flush the open main pass once, then batch any following
-                // independent dirty backdrop filters before resuming the main pass.
-                self.flush_frame_slice(
+                self.encode_dirty_backdrop_batch(
                     &slice_inputs,
                     encoder,
-                    &mut load,
-                    &items[start..index],
-                    &mut pending_composites,
+                    items,
+                    index,
+                    &target,
+                    &mut state,
                 );
-                let mut deferred_items_bounds: Vec<ScissorRect> = Vec::new();
-                let mut batch_dests: Vec<ScissorRect> = Vec::new();
-                if let Some(backdrop) = &self.backdrop {
-                    let mut scan = index;
-                    while scan < items.len() {
-                        let cand = &items[scan];
-                        if cand.primitive.is_backdrop() {
-                            let Some((crop, dest, _)) = backdrop.filter_region(cand.id) else {
-                                scan += 1;
-                                continue;
-                            };
-                            let cand_cached = backdrop.has_cached_output(cand.id)
-                                && !dirty_backdrop_dests.iter().any(|d| d.intersects(&crop))
-                                && !batch_dests.iter().any(|d| d.intersects(&crop));
-                            if cand_cached {
-                                deferred_items_bounds.push(dest);
-                                scan += 1;
-                                continue;
-                            }
-                            if scan > index
-                                && (deferred_items_bounds.iter().any(|b| b.intersects(&crop))
-                                    || batch_dests.iter().any(|d| d.intersects(&crop)))
-                            {
-                                break;
-                            }
-                            backdrop.filter(
-                                gpu.device(),
-                                encoder,
-                                cand.id,
-                                target.copy_source,
-                                target.view,
-                            );
-                            if backdrop.wants_cache_populate(cand.id) {
-                                backdrop.mark_cache_populated(cand.id);
-                            }
-                            batch_dests.push(dest);
-                            dirty_backdrop_dests.push(dest);
-                            completed_batched_filters.insert(cand.id);
-                        } else {
-                            deferred_items_bounds.push(scene_item_bounds(cand, &viewport));
-                        }
-                        scan += 1;
-                    }
-                }
-                start = index;
                 index += 1;
                 continue;
             } else if let Primitive::External { draw, .. } = &item.primitive
@@ -945,58 +1136,25 @@ impl FrameEncoder {
                     .as_ref()
                     .and_then(ExternalComposite::scratch_view)
             {
-                let overlaps_pending = pending_composites
-                    .iter()
-                    .any(|(prev_s, _)| prev_s.intersects(&invocation.scissor));
-                if start < index || overlaps_pending {
-                    self.flush_frame_slice(
-                        &slice_inputs,
-                        encoder,
-                        &mut load,
-                        &items[start..index],
-                        &mut pending_composites,
-                    );
-                }
-                let scratch_load = if pending_composites.is_empty() {
-                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-                } else {
-                    wgpu::LoadOp::Load
-                };
-                {
-                    let mut ext_pass = begin_pass(encoder, scratch_view, scratch_load);
-                    ext_pass.set_viewport(
-                        0.0,
-                        0.0,
-                        viewport.physical_size.0 as f32,
-                        viewport.physical_size.1 as f32,
-                        0.0,
-                        1.0,
-                    );
-                    ext_pass.set_scissor_rect(
-                        invocation.scissor.x,
-                        invocation.scissor.y,
-                        invocation.scissor.width,
-                        invocation.scissor.height,
-                    );
-                    cb(
-                        invocation.id,
-                        &invocation.context,
-                        gpu,
-                        &mut ext_pass,
-                        invocation.mode,
-                    );
-                }
-                pending_composites.push((invocation.scissor, invocation.mask_slot));
-                start = index + 1;
+                self.encode_masked_external(
+                    &slice_inputs,
+                    encoder,
+                    items,
+                    index,
+                    invocation,
+                    cb.as_ref(),
+                    scratch_view,
+                    &mut state,
+                );
             }
             index += 1;
         }
         self.flush_frame_slice(
             &slice_inputs,
             encoder,
-            &mut load,
-            &items[start..],
-            &mut pending_composites,
+            &mut state.load,
+            &items[state.start..],
+            &mut state.pending_composites,
         );
         if let Some(backdrop) = &self.backdrop {
             backdrop.present(encoder, target.view);

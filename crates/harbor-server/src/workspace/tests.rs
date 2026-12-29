@@ -158,18 +158,11 @@ fn resize_panes_emits_full_projection_after_acknowledged_snapshot() {
     let (mut current_proj, _) = initial.projection.into_projection(None, now).unwrap();
 
     for cols in [12, 30, 20] {
-        let immediate = ws.resize_panes(
-            vec![PaneResizeDto {
-                session_id: sid,
-                rows: 8,
-                cols,
-            }],
-            now,
-        );
-        assert!(
-            immediate.is_empty(),
-            "resize_panes must only queue intent without synchronously committing"
-        );
+        ws.resize_panes(vec![PaneResizeDto {
+            session_id: sid,
+            rows: 8,
+            cols,
+        }]);
         assert_eq!(
             ws.sessions.get(&sid).unwrap().size.cols,
             current_proj.snapshot.cols
@@ -375,25 +368,38 @@ fn command_workflows_sync_status_across_reattach_and_reject_stale_sessions() {
     );
 
     // Prompt navigation + CopyCommandOutput target navigated command.
-    assert!(ws.previous_prompt(sid, now).is_some());
-    assert!(ws.previous_prompt(sid, now).is_some());
-    let (update, effects) = ws.copy_command_output(sid, now);
-    assert!(update.is_some());
+    use harbor_ipc::protocol::SessionActionDto;
+    assert!(
+        ws.execute_session_action(sid, SessionActionDto::PreviousPrompt, now)
+            .update
+            .is_some()
+    );
+    assert!(
+        ws.execute_session_action(sid, SessionActionDto::PreviousPrompt, now)
+            .update
+            .is_some()
+    );
+    let copied = ws.execute_session_action(sid, SessionActionDto::CopyCommandOutput, now);
+    assert!(copied.update.is_some());
     assert_eq!(
-        effects,
+        copied.effects,
         vec![HostEffectDto::SetClipboard("first-out".to_owned())]
     );
 
     // Stale / unknown session IDs are rejected cleanly without side effects.
     let stale = SessionIdDto(999);
-    assert!(ws.previous_prompt(stale, now).is_none());
-    assert!(ws.next_prompt(stale, now).is_none());
-    assert!(ws.previous_failed_command(stale, now).is_none());
-    assert!(ws.next_failed_command(stale, now).is_none());
-    let (stale_update, stale_effects) = ws.copy_command_output(stale, now);
-    assert!(stale_update.is_none());
-    assert!(stale_effects.is_empty());
-    assert!(ws.open_output_in_editor(stale).is_empty());
+    for action in [
+        SessionActionDto::PreviousPrompt,
+        SessionActionDto::NextPrompt,
+        SessionActionDto::PreviousFailedCommand,
+        SessionActionDto::NextFailedCommand,
+        SessionActionDto::CopyCommandOutput,
+        SessionActionDto::OpenOutputInEditor,
+    ] {
+        let res = ws.execute_session_action(stale, action, now);
+        assert!(res.update.is_none());
+        assert!(res.effects.is_empty());
+    }
 }
 
 #[test]
@@ -433,19 +439,40 @@ fn scrollbar_marks_and_failed_navigation_sync_across_reattach_and_scratchpad() {
     );
 
     // Bidirectional failed-command navigation targets the two failures and clamps.
-    assert!(ws.previous_failed_command(sid, now).is_some());
-    assert!(ws.previous_failed_command(sid, now).is_some());
-    assert!(ws.previous_failed_command(sid, now).is_none());
-    let (_, effects) = ws.copy_command_output(sid, now);
+    use harbor_ipc::protocol::SessionActionDto;
+    assert!(
+        ws.execute_session_action(sid, SessionActionDto::PreviousFailedCommand, now)
+            .update
+            .is_some()
+    );
+    assert!(
+        ws.execute_session_action(sid, SessionActionDto::PreviousFailedCommand, now)
+            .update
+            .is_some()
+    );
+    assert!(
+        ws.execute_session_action(sid, SessionActionDto::PreviousFailedCommand, now)
+            .update
+            .is_none()
+    );
+    let copied = ws.execute_session_action(sid, SessionActionDto::CopyCommandOutput, now);
     assert_eq!(
-        effects,
+        copied.effects,
         vec![HostEffectDto::SetClipboard("out-5".to_owned())]
     );
-    assert!(ws.next_failed_command(sid, now).is_some());
-    assert!(ws.next_failed_command(sid, now).is_none());
-    let (_, effects) = ws.copy_command_output(sid, now);
+    assert!(
+        ws.execute_session_action(sid, SessionActionDto::NextFailedCommand, now)
+            .update
+            .is_some()
+    );
+    assert!(
+        ws.execute_session_action(sid, SessionActionDto::NextFailedCommand, now)
+            .update
+            .is_none()
+    );
+    let copied = ws.execute_session_action(sid, SessionActionDto::CopyCommandOutput, now);
     assert_eq!(
-        effects,
+        copied.effects,
         vec![HostEffectDto::SetClipboard("out-15".to_owned())]
     );
 
@@ -462,11 +489,13 @@ fn scrollbar_marks_and_failed_navigation_sync_across_reattach_and_scratchpad() {
         }
     }
     ws.topology.scratchpad_session = Some(sp_sid);
-    let sp_update = ws.previous_failed_command(sp_sid, now);
+    let sp_update = ws
+        .execute_session_action(sp_sid, SessionActionDto::PreviousFailedCommand, now)
+        .update;
     assert!(sp_update.is_some());
-    let (_, sp_effects) = ws.copy_command_output(sp_sid, now);
+    let sp_copied = ws.execute_session_action(sp_sid, SessionActionDto::CopyCommandOutput, now);
     assert_eq!(
-        sp_effects,
+        sp_copied.effects,
         vec![HostEffectDto::SetClipboard("sp-out-2".to_owned())]
     );
     let ServerMessage::WorkspaceSnapshot { sessions, .. } = ws.build_workspace_snapshot(now) else {
@@ -542,9 +571,12 @@ fn sticky_prompt_header_syncs_across_reattach_and_scratchpad() {
 #[test]
 fn open_output_in_editor_extracts_osc133_fallback_notice_and_config_dto() {
     // Empty session emits a non-error Notice rather than launching an empty snapshot.
+    use harbor_ipc::protocol::SessionActionDto;
     let (mut ws, sid) = test_workspace_with_headless_session();
+    let now = Instant::now();
     assert_eq!(
-        ws.open_output_in_editor(sid),
+        ws.execute_session_action(sid, SessionActionDto::OpenOutputInEditor, now)
+            .effects,
         vec![HostEffectDto::Notice {
             is_error: false,
             message: "No command output or screen text available to open in editor.".to_owned(),
@@ -557,7 +589,9 @@ fn open_output_in_editor_extracts_osc133_fallback_notice_and_config_dto() {
         .unwrap()
         .terminal
         .put_str("plain visible output\r\n");
-    let fallback_effects = ws.open_output_in_editor(sid);
+    let fallback_effects = ws
+        .execute_session_action(sid, SessionActionDto::OpenOutputInEditor, now)
+        .effects;
     assert!(matches!(
         fallback_effects.as_slice(),
         [HostEffectDto::OpenInExternalEditor { text }] if text.contains("plain visible output")
@@ -568,14 +602,19 @@ fn open_output_in_editor_extracts_osc133_fallback_notice_and_config_dto() {
         "\x1b]133;A\x07$ \x1b]133;B\x07echo ok\x1b]133;C\x07\r\nosc-out\r\n\x1b]133;D;0\x07",
     );
     assert_eq!(
-        ws.open_output_in_editor(sid),
+        ws.execute_session_action(sid, SessionActionDto::OpenOutputInEditor, now)
+            .effects,
         vec![HostEffectDto::OpenInExternalEditor {
             text: "osc-out".to_owned(),
         }]
     );
 
     // Stale SessionId produces no effect.
-    assert!(ws.open_output_in_editor(SessionIdDto(999)).is_empty());
+    assert!(
+        ws.execute_session_action(SessionIdDto(999), SessionActionDto::OpenOutputInEditor, now)
+            .effects
+            .is_empty()
+    );
 
     // ConfigUpdateDto propagates [editor] across reload.
     let mut next = ws.settings.clone();
@@ -1757,7 +1796,12 @@ fn clear_scrollback_and_reset_terminal_preserve_working_directory_and_reset_sess
     let (mut ws, sid) = test_workspace_with_headless_session();
     let now = Instant::now();
 
-    assert!(ws.clear_scrollback(sid, now).is_none());
+    use harbor_ipc::protocol::SessionActionDto;
+    assert!(
+        ws.execute_session_action(sid, SessionActionDto::ClearScrollback, now)
+            .update
+            .is_none()
+    );
 
     {
         let session = ws.sessions.get_mut(&sid).unwrap();
@@ -1768,7 +1812,11 @@ fn clear_scrollback_and_reset_terminal_preserve_working_directory_and_reset_sess
         assert!(session.terminal.screen().scroll_count() > 0);
     }
 
-    assert!(ws.clear_scrollback(sid, now).is_some());
+    assert!(
+        ws.execute_session_action(sid, SessionActionDto::ClearScrollback, now)
+            .update
+            .is_some()
+    );
     assert_eq!(
         ws.sessions
             .get(&sid)
@@ -1826,9 +1874,10 @@ fn clear_scrollback_and_reset_terminal_preserve_working_directory_and_reset_sess
         }
     ));
 
-    let (update, _images, topology_changed) = ws.reset_terminal(sid, now);
-    assert!(update.is_some());
-    assert!(topology_changed);
+    let reset = ws.execute_session_action(sid, SessionActionDto::ResetTerminal, now);
+    assert!(reset.update.is_some());
+    assert!(reset.topology_changed);
+    assert_eq!(reset.clear_search_session, Some(sid));
 
     let session = ws.sessions.get(&sid).unwrap();
     assert!(!session.terminal.is_alt_screen());
@@ -5058,24 +5107,7 @@ fn control_ls_excludes_scratchpad_and_reports_preorder_panes_and_focus_expands_g
             project_recognition: Default::default(),
         },
     );
-    ws.topology.tabs[0].panes.push(ServerPane {
-        id: pane2,
-        session_id: sid2,
-    });
-    ws.topology.tabs[0].tree = PaneNodeDto::Split {
-        axis: SplitAxisDto::Horizontal,
-        ratio: 0.5,
-        first: Box::new(PaneNodeDto::Leaf {
-            pane_id: pane1,
-            session_id: sid1,
-            is_remote_ssh: false,
-        }),
-        second: Box::new(PaneNodeDto::Leaf {
-            pane_id: pane2,
-            session_id: sid2,
-            is_remote_ssh: false,
-        }),
-    };
+    ws.topology.tabs[0].split_pane(pane1, pane2, sid2, SplitAxisDto::Horizontal);
     ws.topology.tabs[0].maximized_pane = Some(pane1);
     ws.topology.tabs[0].broadcast_input = true;
 
@@ -5375,37 +5407,33 @@ fn resize_panes_queues_intent_and_poll_commits_at_most_one_in_priority_order() {
 
     let now = Instant::now();
     // Request in reverse priority order to prove scheduling does not follow request or HashMap order.
-    let immediate = ws.resize_panes(
-        vec![
-            PaneResizeDto {
-                session_id: bg2_sid,
-                rows: 30,
-                cols: 100,
-            },
-            PaneResizeDto {
-                session_id: bg1_sid,
-                rows: 30,
-                cols: 100,
-            },
-            PaneResizeDto {
-                session_id: secondary_sid,
-                rows: 30,
-                cols: 100,
-            },
-            PaneResizeDto {
-                session_id: focused_sid,
-                rows: 30,
-                cols: 100,
-            },
-            PaneResizeDto {
-                session_id: scratchpad_sid,
-                rows: 30,
-                cols: 100,
-            },
-        ],
-        now,
-    );
-    assert!(immediate.is_empty());
+    ws.resize_panes(vec![
+        PaneResizeDto {
+            session_id: bg2_sid,
+            rows: 30,
+            cols: 100,
+        },
+        PaneResizeDto {
+            session_id: bg1_sid,
+            rows: 30,
+            cols: 100,
+        },
+        PaneResizeDto {
+            session_id: secondary_sid,
+            rows: 30,
+            cols: 100,
+        },
+        PaneResizeDto {
+            session_id: focused_sid,
+            rows: 30,
+            cols: 100,
+        },
+        PaneResizeDto {
+            session_id: scratchpad_sid,
+            rows: 30,
+            cols: 100,
+        },
+    ]);
     assert!(ws.has_ready_resize());
     let deadline = ws
         .earliest_deadline()
@@ -5457,40 +5485,34 @@ fn background_resize_scheduling_rotates_fairly_round_robin() {
 
     let now = Instant::now();
     // Repeated bursts on all background tabs must not starve bg2 or bg3.
-    let _ = ws.resize_panes(
-        vec![
-            PaneResizeDto {
-                session_id: bg1_sid,
-                rows: 24,
-                cols: 90,
-            },
-            PaneResizeDto {
-                session_id: bg2_sid,
-                rows: 24,
-                cols: 90,
-            },
-            PaneResizeDto {
-                session_id: bg3_sid,
-                rows: 24,
-                cols: 90,
-            },
-        ],
-        now,
-    );
+    ws.resize_panes(vec![
+        PaneResizeDto {
+            session_id: bg1_sid,
+            rows: 24,
+            cols: 90,
+        },
+        PaneResizeDto {
+            session_id: bg2_sid,
+            rows: 24,
+            cols: 90,
+        },
+        PaneResizeDto {
+            session_id: bg3_sid,
+            rows: 24,
+            cols: 90,
+        },
+    ]);
     assert_eq!(
         update_session_ids(ws.poll_pending_resizes(true, now)),
         vec![bg1_sid]
     );
 
     // Re-request bg1 before next poll; cursor should still move to bg2.
-    let _ = ws.resize_panes(
-        vec![PaneResizeDto {
-            session_id: bg1_sid,
-            rows: 24,
-            cols: 95,
-        }],
-        now,
-    );
+    ws.resize_panes(vec![PaneResizeDto {
+        session_id: bg1_sid,
+        rows: 24,
+        cols: 95,
+    }]);
     assert_eq!(
         update_session_ids(ws.poll_pending_resizes(true, now)),
         vec![bg2_sid]
@@ -5532,17 +5554,11 @@ fn resize_intent_separation_cancel_and_configuration_barrier_precedence() {
     let now = Instant::now();
     // Overlapping shrink -> grow -> return to original cancels pending resize cleanly.
     for cols in [50, 110, 80] {
-        assert!(
-            ws.resize_panes(
-                vec![PaneResizeDto {
-                    session_id: sid_a,
-                    rows: 24,
-                    cols,
-                }],
-                now,
-            )
-            .is_empty()
-        );
+        ws.resize_panes(vec![PaneResizeDto {
+            session_id: sid_a,
+            rows: 24,
+            cols,
+        }]);
     }
     assert!(!ws.has_ready_resize());
     assert!(ws.poll_pending_resizes(true, now).is_empty());
@@ -5559,17 +5575,11 @@ fn resize_intent_separation_cancel_and_configuration_barrier_precedence() {
         rows: live_initial_size.rows + 4,
         cols: live_initial_size.cols + 12,
     };
-    assert!(
-        ws.resize_panes(
-            vec![PaneResizeDto {
-                session_id: live_sid,
-                rows: live_target.rows,
-                cols: live_target.cols,
-            }],
-            now,
-        )
-        .is_empty()
-    );
+    ws.resize_panes(vec![PaneResizeDto {
+        session_id: live_sid,
+        rows: live_target.rows,
+        cols: live_target.cols,
+    }]);
     assert_eq!(ws.sessions[&live_sid].committed_size(), live_initial_size);
     assert!(ws.sessions[&live_sid].terminal.resize_pending());
     ws.sessions
@@ -5585,21 +5595,18 @@ fn resize_intent_separation_cancel_and_configuration_barrier_precedence() {
         .terminal
         .begin_configuration_resize()
         .expect("begin configuration barrier");
-    let _ = ws.resize_panes(
-        vec![
-            PaneResizeDto {
-                session_id: live_sid,
-                rows: live_target.rows,
-                cols: live_target.cols,
-            },
-            PaneResizeDto {
-                session_id: sid_b,
-                rows: 30,
-                cols: 120,
-            },
-        ],
-        now,
-    );
+    ws.resize_panes(vec![
+        PaneResizeDto {
+            session_id: live_sid,
+            rows: live_target.rows,
+            cols: live_target.cols,
+        },
+        PaneResizeDto {
+            session_id: sid_b,
+            rows: 30,
+            cols: 120,
+        },
+    ]);
     assert_eq!(
         ws.sessions[&live_sid].terminal.resize_status(),
         harbor_terminal::host::ResizeStatus::ConfigurationOwned
@@ -6086,4 +6093,120 @@ fn apply_settings_propagates_cursor_baseline_while_preserving_decscusr_override(
     assert_eq!(reset_snap.cursor_shape, harbor_config::CursorShape::Bar);
     assert!(!reset_snap.cursor_blink);
     ws.retire_all();
+}
+
+#[test]
+fn reset_terminal_cancels_only_matching_search_slot() {
+    use harbor_ipc::protocol::{SearchOptionsDto, SearchScopeDto};
+
+    let mut ws = ServerWorkspace::new(
+        None,
+        harbor_config::SettingsLoad {
+            settings: harbor_config::Settings::default(),
+            diagnostics: Vec::new(),
+        },
+    );
+    let main_sid = SessionIdDto(1);
+    let sp_sid = SessionIdDto(2);
+    let tab1 = TabIdDto(1);
+
+    insert_io_session(&mut ws, main_sid, SharedWriter::default());
+    insert_io_session(&mut ws, sp_sid, SharedWriter::default());
+    ws.topology
+        .tabs
+        .push(ServerTab::single(tab1, None, PaneIdDto(1), main_sid));
+    ws.topology.rail_order.push(RailItemDto::Tab(tab1));
+    ws.topology.active_tab = Some(tab1);
+    ws.topology.scratchpad_session = Some(sp_sid);
+
+    ws.sessions
+        .get_mut(&main_sid)
+        .unwrap()
+        .terminal
+        .put_str("main needle");
+    ws.sessions
+        .get_mut(&sp_sid)
+        .unwrap()
+        .terminal
+        .put_str("pad needle");
+
+    let now = Instant::now();
+    let _ = ws.search_query(
+        main_sid,
+        Some("needle"),
+        SearchOptionsDto::default(),
+        SearchScopeDto::CurrentPane,
+        None,
+        now,
+    );
+    let _ = ws.search_query(
+        sp_sid,
+        Some("needle"),
+        SearchOptionsDto::default(),
+        SearchScopeDto::CurrentPane,
+        None,
+        now,
+    );
+    assert!(ws.has_pending_search());
+
+    // Resetting the scratchpad cancels only scratchpad search; main search stays pending.
+    use harbor_ipc::protocol::SessionActionDto;
+    let _ = ws.execute_session_action(sp_sid, SessionActionDto::ResetTerminal, now);
+    assert!(!ws.scratchpad_search.has_pending());
+    assert!(ws.search.has_pending());
+
+    // Re-arm scratchpad search, then reset main: only main search is cancelled.
+    let _ = ws.search_query(
+        sp_sid,
+        Some("needle"),
+        SearchOptionsDto::default(),
+        SearchScopeDto::CurrentPane,
+        None,
+        now,
+    );
+    let _ = ws.execute_session_action(main_sid, SessionActionDto::ResetTerminal, now);
+    assert!(!ws.search.has_pending());
+    assert!(ws.scratchpad_search.has_pending());
+
+    // retire_all cancels both slots.
+    ws.retire_all();
+    assert!(!ws.has_pending_search());
+}
+
+#[test]
+fn server_tab_split_and_rearrange_keep_panes_in_tree_preorder() {
+    let mut tab = ServerTab::single(TabIdDto(1), None, PaneIdDto(1), SessionIdDto(10));
+    // Split pane 1 into (1, 2), then split pane 1 again into ((1, 3), 2).
+    // Insertion order would be [1, 2, 3], whereas tree pre-order is [1, 3, 2].
+    assert!(tab.split_pane(
+        PaneIdDto(1),
+        PaneIdDto(2),
+        SessionIdDto(20),
+        SplitAxisDto::Horizontal
+    ));
+    assert!(tab.split_pane(
+        PaneIdDto(1),
+        PaneIdDto(3),
+        SessionIdDto(30),
+        SplitAxisDto::Vertical
+    ));
+    assert_eq!(
+        tab.panes().iter().map(|p| p.id).collect::<Vec<_>>(),
+        vec![PaneIdDto(1), PaneIdDto(3), PaneIdDto(2)]
+    );
+
+    assert!(tab.swap_panes(PaneIdDto(3), PaneIdDto(2)));
+    assert_eq!(
+        tab.panes().iter().map(|p| p.id).collect::<Vec<_>>(),
+        vec![PaneIdDto(1), PaneIdDto(2), PaneIdDto(3)]
+    );
+
+    // Removing the focused pane keeps panes synced and clamps focus inside bounds.
+    tab.focused_pane = PaneIdDto(3);
+    assert!(tab.remove_pane(PaneIdDto(3)).is_some());
+    assert_eq!(
+        tab.panes().iter().map(|p| p.id).collect::<Vec<_>>(),
+        vec![PaneIdDto(1), PaneIdDto(2)]
+    );
+    assert_eq!(tab.focused_pane, PaneIdDto(2));
 }

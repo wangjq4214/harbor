@@ -70,11 +70,9 @@ pub(super) fn tab_row(
         });
     let is_dragged = drag_visual.is_some_and(|v| v.dragged_tab == id);
     let mut style = super::rail_style(cx, compact, tokens);
-    if rctx.highlight.is_some() {
-        style.radius = super::EXPANDED_RAIL_SELECTION_RADIUS;
-        style.selected.background = Color::TRANSPARENT;
-        style.selected.border = Color::TRANSPARENT;
-    }
+    style.radius = super::EXPANDED_RAIL_SELECTION_RADIUS;
+    style.selected.background = Color::TRANSPARENT;
+    style.selected.border = Color::TRANSPARENT;
     if is_merge_target {
         style.border_width = 2.0;
         style.normal.background = Color {
@@ -208,9 +206,7 @@ pub(super) fn tab_row(
                 if write_drag_rects.should_write() {
                     drag_for_obs.set_tab_rect(id, rect);
                 }
-                if let Some(hl) = &highlight_for_obs {
-                    hl.set_row_rect(super::HighlightTarget::Tab(id), rect);
-                }
+                highlight_for_obs.set_row_rect(super::HighlightTarget::Tab(id), rect);
             })
             .child(region),
         )
@@ -315,11 +311,9 @@ fn group_header_row(
         )
     });
     let mut style = group_header_style(cx, compact, tokens);
-    if rctx.highlight.is_some() {
-        style.radius = super::EXPANDED_RAIL_SELECTION_RADIUS;
-        style.selected.background = Color::TRANSPARENT;
-        style.selected.border = Color::TRANSPARENT;
-    }
+    style.radius = super::EXPANDED_RAIL_SELECTION_RADIUS;
+    style.selected.background = Color::TRANSPARENT;
+    style.selected.border = Color::TRANSPARENT;
     if is_drop_target {
         style.border_width = 1.5;
         style.normal.background = Color {
@@ -459,9 +453,7 @@ fn group_header_row(
                 if write_drag_rects.should_write() {
                     drag_for_obs.set_group_header_rect(gid, rect);
                 }
-                if let Some(hl) = &highlight_for_obs {
-                    hl.set_row_rect(super::HighlightTarget::Group(gid), rect);
-                }
+                highlight_for_obs.set_row_rect(super::HighlightTarget::Group(gid), rect);
             })
             .child(region),
         )

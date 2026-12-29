@@ -1,5 +1,33 @@
 use super::*;
 
+/// Preserve the full native ink rectangle, including negative bearings and UVs.
+/// Cell/row bounds and neighboring occupancy do not constrain icon artwork;
+/// the host's overall viewport clipping still applies when this quad is drawn.
+fn natural_quad(
+    bounds: harbor_text::TileBounds,
+    uv: [f32; 4],
+    origin: [f32; 2],
+    surface: (f32, f32),
+    color: [f32; 4],
+) -> Option<[super::super::gpu::TexturedVertex; 6]> {
+    if bounds.width == 0 || bounds.height == 0 {
+        return None;
+    }
+    let left = origin[0] + bounds.left as f32;
+    let top = origin[1] + bounds.top as f32;
+    Some(super::super::gpu::TexturedVertex::from_pixel_rect(
+        [
+            left,
+            top,
+            left + bounds.width as f32,
+            top + bounds.height as f32,
+        ],
+        uv,
+        color,
+        surface,
+    ))
+}
+
 #[test]
 fn natural_icon_geometry_preserves_all_ink_bearings_and_uvs() {
     let surface = (256.0, 128.0);

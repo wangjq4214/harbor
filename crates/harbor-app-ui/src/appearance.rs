@@ -2,13 +2,19 @@
 pub(crate) mod design_system;
 use design_system::ProductTokens;
 use harbor_app::workspace::{ResolvedAppearance, ResolvedAppearancePreset};
+use std::time::Duration;
+
 use harbor_widget::{
     BackdropFilter, Border, BorderRadius, BoxDecoration, BoxShadow, BuildCx,
     ChildConstructionError, Children, ClipBehavior, Color, Component, ComponentExt as _,
-    ControlBackdrop, ControlStyle, DecoratedBox, GlassStyle, GradientStop, Insets,
+    ControlBackdrop, ControlStyle, Curve, DecoratedBox, GlassStyle, GradientStop, Insets,
     InteractionState, LinearGradient, ModalOverlay, Padding, Paint, Point, SingleChild,
-    TooltipStyle, View, WithChildren,
+    TooltipStyle, TransitionSpec, View, WithChildren,
 };
+
+/// Shared idle-ghost fade transition for collapsed corner pills (hidden rail, scratchpad).
+pub(crate) const GHOST_TRANSITION: TransitionSpec =
+    TransitionSpec::tween(Duration::from_millis(220), Curve::EaseInOut);
 
 fn scale_paint_alpha(paint: Paint, scale: f32) -> Paint {
     let s = scale.clamp(0.0, 1.0);
@@ -90,8 +96,17 @@ pub(crate) fn popup_icon_button_style(
     appearance: ResolvedAppearance,
 ) -> ControlStyle {
     let tokens = ProductTokens::resolve(appearance);
-    let mut style = glass_icon_button_style(cx);
+    let mut style = cx.theme().icon_button.clone();
+    style.min_height = 32.0;
+    style.icon_size = 18.0;
+    style.horizontal_padding = 7.0;
+    style.border_width = 0.0;
     style.radius = 12.0;
+    style.normal.background = Color::TRANSPARENT;
+    style.hovered.background = Color::TRANSPARENT;
+    style.pressed.background = Color::TRANSPARENT;
+    style.selected.background = Color::TRANSPARENT;
+    style.disabled.background = Color::TRANSPARENT;
     style.normal.foreground = Color {
         a: tokens.foreground.a * 0.78,
         ..tokens.foreground
@@ -113,18 +128,14 @@ pub(crate) fn popup_icon_button_style(
     style.pressed_backdrop = None;
 
     let apply_state = |interaction: InteractionState| {
-        GlassAppearance::command_palette_row_for(
-            appearance,
+        design_system::overlay_row_fill(
+            &tokens,
             style.normal.foreground,
             InteractionState {
                 selected: true,
                 ..interaction
             },
         )
-        .map(|row| match row.panel_fill {
-            Paint::Solid(color) => color,
-            _ => Color::TRANSPARENT,
-        })
     };
 
     if let Some(fill) = apply_state(InteractionState {
@@ -147,6 +158,21 @@ pub(crate) fn popup_icon_button_style(
         style.pressed.background = fill;
     }
     style
+}
+
+/// Shared corner-pill button style (hidden tab rail restore button, minimized scratchpad pill).
+pub(crate) fn ghost_pill_button_style(
+    cx: &BuildCx,
+    appearance: ResolvedAppearance,
+    ghost_progress: f32,
+) -> ControlStyle {
+    let mut btn_style = popup_icon_button_style(cx, appearance);
+    btn_style.min_height = 28.0;
+    btn_style.icon_size = 16.0;
+    btn_style.horizontal_padding = 0.0;
+    btn_style.radius = 8.0;
+    btn_style.normal.foreground.a *= 1.0 - ghost_progress.clamp(0.0, 1.0) * 0.35;
+    btn_style
 }
 
 /// Compact icon-button style dedicated to the session search bar.
@@ -320,13 +346,13 @@ impl GlassAppearance {
 
     /// Subtle resting translucent top-center glass bar shown on panes in multi-pane tabs.
     pub fn pane_indicator_bar_for(appearance: ResolvedAppearance) -> Self {
-        let mut surface = Self::hidden_rail_button_for(appearance, 0.85);
+        let mut surface = Self::ghost_pill_for(appearance, 0.85);
         surface.radius = BorderRadius::all(3.5).unwrap();
         surface
     }
 
-    /// Floating `Hidden` rail button interpolating between active glass and idle ghost.
-    pub fn hidden_rail_button_for(appearance: ResolvedAppearance, ghost_progress: f32) -> Self {
+    /// Floating corner-pill surface interpolating between active glass and idle ghost.
+    pub fn ghost_pill_for(appearance: ResolvedAppearance, ghost_progress: f32) -> Self {
         let mut surface = Self::for_appearance(appearance, false);
         let ghost = ghost_progress.clamp(0.0, 1.0);
         if appearance.opaque_surfaces() {
@@ -347,120 +373,6 @@ impl GlassAppearance {
             });
         }
         surface
-    }
-
-    /// Row-local glass, lighter than the panel and absent on idle suggestions.
-    #[cfg(test)]
-    pub fn command_palette_row(foreground: Color, state: InteractionState) -> Option<Self> {
-        Self::command_palette_row_for(ResolvedAppearance::default(), foreground, state)
-    }
-
-    /// Row-local surface treatment for both translucent glass and opaque/high-contrast modes.
-    pub fn command_palette_row_for(
-        appearance: ResolvedAppearance,
-        foreground: Color,
-        state: InteractionState,
-    ) -> Option<Self> {
-        let tokens = ProductTokens::resolve(appearance);
-        if appearance.opaque_surfaces() {
-            let is_hc = appearance.preset == ResolvedAppearancePreset::HighContrast;
-            let (fill, border) = if !state.disabled && state.pressed {
-                (
-                    if is_hc {
-                        Color {
-                            r: 0.08,
-                            g: 0.38,
-                            b: 0.78,
-                            a: 1.0,
-                        }
-                    } else {
-                        Color {
-                            a: 0.18,
-                            ..tokens.accent
-                        }
-                    },
-                    tokens.border_strong,
-                )
-            } else if state.selected {
-                (
-                    if is_hc {
-                        tokens.accent
-                    } else {
-                        Color {
-                            a: if !state.disabled && state.hovered {
-                                0.22
-                            } else {
-                                0.16
-                            },
-                            ..tokens.accent
-                        }
-                    },
-                    tokens.border_strong,
-                )
-            } else if !state.disabled && state.hovered {
-                (
-                    if is_hc {
-                        Color {
-                            r: 0.06,
-                            g: 0.06,
-                            b: 0.06,
-                            a: 1.0,
-                        }
-                    } else {
-                        Color {
-                            a: 0.10,
-                            ..foreground
-                        }
-                    },
-                    tokens.border_subtle,
-                )
-            } else {
-                return None;
-            };
-            return Some(Self {
-                glass_style: None,
-                radius: BorderRadius::all(design_system::PANEL_RADIUS).unwrap(),
-                content_clip: ClipBehavior::None,
-                panel_fill: Paint::Solid(fill),
-                panel_border: Border::all(border, if is_hc { 1.5 } else { 1.0 }).unwrap(),
-                ..Self::for_appearance(appearance, true)
-            });
-        }
-
-        let is_light = appearance.preset == ResolvedAppearancePreset::Light;
-        let alpha = if !state.disabled && state.pressed {
-            if is_light { 0.18 } else { 0.14 }
-        } else if state.selected {
-            if !state.disabled && state.hovered {
-                if is_light { 0.15 } else { 0.12 }
-            } else if is_light {
-                0.12
-            } else {
-                0.10
-            }
-        } else if !state.disabled && state.hovered {
-            if is_light { 0.09 } else { 0.06 }
-        } else {
-            return None;
-        };
-        let row_tint = if is_light && state.selected {
-            tokens.accent
-        } else {
-            foreground
-        };
-        Some(Self {
-            glass_style: None,
-            radius: BorderRadius::all(design_system::PANEL_RADIUS).unwrap(),
-            // Row content is inset and already scroll-clipped. Another rounded
-            // child mask would consume a third exact clip slot and cut keycaps.
-            content_clip: ClipBehavior::None,
-            panel_fill: Paint::Solid(Color {
-                a: alpha,
-                ..row_tint
-            }),
-            panel_border: Border::all(Color::TRANSPARENT, 0.0).unwrap(),
-            ..Self::for_appearance(appearance, true)
-        })
     }
 
     /// Shared Liquid Glass / opaque fallback recipe for hover tooltips.
@@ -695,6 +607,7 @@ mod tests {
         assert_eq!(shared.glass_style, Some(GlassStyle::regular().dark(true)));
         let palette = GlassAppearance::for_appearance(ResolvedAppearance::default(), true);
         assert_eq!(palette.glass_style, Some(GlassStyle::regular().dark(true)));
+        let default_tokens = ProductTokens::resolve(ResolvedAppearance::default());
         for state in [
             InteractionState {
                 hovered: true,
@@ -709,14 +622,18 @@ mod tests {
                 ..Default::default()
             },
         ] {
-            let row = GlassAppearance::command_palette_row(Color::WHITE, state).unwrap();
-            assert!(row.glass_style.is_none());
-            assert!(matches!(
-                row.panel_fill,
-                Paint::Solid(color) if color.a > 0.0 && color.a < 0.25
-            ));
+            let fill = design_system::overlay_row_fill(&default_tokens, Color::WHITE, state)
+                .expect("interactive row fill");
+            assert!(fill.a > 0.0 && fill.a < 0.25);
+            assert!(
+                design_system::overlay_row_decoration(&default_tokens, Color::WHITE, state)
+                    .is_some()
+            );
         }
-        assert!(GlassAppearance::command_palette_row(Color::WHITE, Default::default()).is_none());
+        assert!(
+            design_system::overlay_row_fill(&default_tokens, Color::WHITE, Default::default())
+                .is_none()
+        );
     }
 
     #[test]
@@ -884,7 +801,7 @@ mod tests {
                 );
 
                 let bar = GlassAppearance::pane_indicator_bar_for(appearance);
-                let expected_bar = GlassAppearance::hidden_rail_button_for(appearance, 0.85);
+                let expected_bar = GlassAppearance::ghost_pill_for(appearance, 0.85);
                 assert_eq!(
                     bar,
                     GlassAppearance {

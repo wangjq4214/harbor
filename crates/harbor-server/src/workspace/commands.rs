@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result, anyhow};
 use harbor_config::{SessionProfile, SettingsLoad};
 use harbor_ipc::protocol::{
     ConfigUpdateDto, HostEffectDto, PaneGeometryDto, PaneResizeDto, QuickSaveDraftDto,
-    ScrollActionDto, ServerMessage, SessionIdDto,
+    ScrollActionDto, ServerMessage, SessionActionDto, SessionIdDto,
 };
 use harbor_terminal::TerminalSize;
 use harbor_terminal::host::ResizeOutcome;
@@ -17,6 +17,16 @@ use harbor_terminal::render::{RenderTarget, TextMetrics};
 use super::ServerWorkspace;
 
 const READY_RESIZE_WAKE_INTERVAL: Duration = Duration::from_millis(1);
+
+/// Result of executing a single-session terminal action on `ServerWorkspace`.
+#[derive(Default)]
+pub struct SessionActionOutcome {
+    pub clear_search_session: Option<SessionIdDto>,
+    pub image_messages: Vec<ServerMessage>,
+    pub update: Option<ServerMessage>,
+    pub effects: Vec<HostEffectDto>,
+    pub topology_changed: bool,
+}
 
 fn effective_session_flavor(session: &super::ServerSession) -> super::path_escape::ShellPathFlavor {
     let live = session.terminal.live_job_process_names();
@@ -180,11 +190,7 @@ impl ServerWorkspace {
         }
     }
 
-    pub fn resize_panes(
-        &mut self,
-        resizes: Vec<PaneResizeDto>,
-        _now: Instant,
-    ) -> Vec<ServerMessage> {
+    pub fn resize_panes(&mut self, resizes: Vec<PaneResizeDto>) {
         for resize in resizes {
             if let Some(session) = self.sessions.get_mut(&resize.session_id) {
                 let target = TerminalSize {
@@ -203,146 +209,88 @@ impl ServerWorkspace {
                 }
             }
         }
-        Vec::new()
     }
 
-    pub fn copy_selection(
+    pub fn execute_session_action(
         &mut self,
         session_id: SessionIdDto,
+        action: SessionActionDto,
         now: Instant,
-    ) -> (Option<ServerMessage>, Vec<HostEffectDto>) {
+    ) -> SessionActionOutcome {
+        let mut out = SessionActionOutcome::default();
         let Some(session) = self.sessions.get_mut(&session_id) else {
-            return (None, Vec::new());
+            return out;
         };
-        let outcome = session.terminal.command_copy_selection();
-        let mut effects = Vec::new();
-        if let Some(text) = outcome.clipboard_text {
-            effects.push(HostEffectDto::SetClipboard(text));
+        match action {
+            SessionActionDto::CopySelection => {
+                let outcome = session.terminal.command_copy_selection();
+                if let Some(text) = outcome.clipboard_text {
+                    out.effects.push(HostEffectDto::SetClipboard(text));
+                }
+                if outcome.redraw {
+                    out.update = Some(session.capture_terminal_update(now, false));
+                }
+            }
+            SessionActionDto::Scroll(scroll) => {
+                let outcome = match scroll {
+                    ScrollActionDto::PageUp => session.terminal.command_page_up(),
+                    ScrollActionDto::PageDown => session.terminal.command_page_down(),
+                    ScrollActionDto::Top => session.terminal.command_scroll_to_top(),
+                    ScrollActionDto::Bottom => session.terminal.command_scroll_to_bottom(),
+                };
+                if outcome.redraw {
+                    out.update = Some(session.capture_terminal_update(now, false));
+                }
+            }
+            SessionActionDto::PreviousPrompt
+            | SessionActionDto::NextPrompt
+            | SessionActionDto::PreviousFailedCommand
+            | SessionActionDto::NextFailedCommand => {
+                let moved = match action {
+                    SessionActionDto::PreviousPrompt => session.terminal.previous_prompt(),
+                    SessionActionDto::NextPrompt => session.terminal.next_prompt(),
+                    SessionActionDto::PreviousFailedCommand => {
+                        session.terminal.previous_failed_command()
+                    }
+                    SessionActionDto::NextFailedCommand => session.terminal.next_failed_command(),
+                    _ => unreachable!(),
+                };
+                if moved {
+                    out.update = Some(session.capture_terminal_update(now, false));
+                }
+            }
+            SessionActionDto::CopyCommandOutput => {
+                if let Some(text) = session.terminal.select_and_extract_command_output() {
+                    out.update = Some(session.capture_terminal_update(now, false));
+                    out.effects.push(HostEffectDto::SetClipboard(text));
+                }
+            }
+            SessionActionDto::OpenOutputInEditor => {
+                let effect = match session.terminal.capture_command_output_or_screen() {
+                    Some(text) => HostEffectDto::OpenInExternalEditor { text },
+                    None => HostEffectDto::Notice {
+                        is_error: false,
+                        message: "No command output or screen text available to open in editor."
+                            .to_owned(),
+                    },
+                };
+                out.effects.push(effect);
+            }
+            SessionActionDto::ClearScrollback => {
+                if session.terminal.clear_scrollback() {
+                    out.update = Some(session.capture_terminal_update(now, true));
+                }
+            }
+            SessionActionDto::ResetTerminal => {
+                session.terminal.hard_reset();
+                out.topology_changed = session.reset_metadata();
+                out.image_messages = session.collect_image_sync_messages();
+                out.update = Some(session.capture_terminal_update(now, true));
+                out.clear_search_session = Some(session_id);
+                self.cancel_search_for_session(session_id);
+            }
         }
-        let msg = outcome
-            .redraw
-            .then(|| session.capture_terminal_update(now, false));
-        (msg, effects)
-    }
-
-    pub fn scroll_action(
-        &mut self,
-        session_id: SessionIdDto,
-        action: ScrollActionDto,
-        now: Instant,
-    ) -> Option<ServerMessage> {
-        let session = self.sessions.get_mut(&session_id)?;
-        let outcome = match action {
-            ScrollActionDto::PageUp => session.terminal.command_page_up(),
-            ScrollActionDto::PageDown => session.terminal.command_page_down(),
-            ScrollActionDto::Top => session.terminal.command_scroll_to_top(),
-            ScrollActionDto::Bottom => session.terminal.command_scroll_to_bottom(),
-        };
-        outcome
-            .redraw
-            .then(|| session.capture_terminal_update(now, false))
-    }
-
-    pub fn previous_prompt(
-        &mut self,
-        session_id: SessionIdDto,
-        now: Instant,
-    ) -> Option<ServerMessage> {
-        let session = self.sessions.get_mut(&session_id)?;
-        session
-            .terminal
-            .previous_prompt()
-            .then(|| session.capture_terminal_update(now, false))
-    }
-
-    pub fn next_prompt(&mut self, session_id: SessionIdDto, now: Instant) -> Option<ServerMessage> {
-        let session = self.sessions.get_mut(&session_id)?;
-        session
-            .terminal
-            .next_prompt()
-            .then(|| session.capture_terminal_update(now, false))
-    }
-
-    pub fn previous_failed_command(
-        &mut self,
-        session_id: SessionIdDto,
-        now: Instant,
-    ) -> Option<ServerMessage> {
-        let session = self.sessions.get_mut(&session_id)?;
-        session
-            .terminal
-            .previous_failed_command()
-            .then(|| session.capture_terminal_update(now, false))
-    }
-
-    pub fn next_failed_command(
-        &mut self,
-        session_id: SessionIdDto,
-        now: Instant,
-    ) -> Option<ServerMessage> {
-        let session = self.sessions.get_mut(&session_id)?;
-        session
-            .terminal
-            .next_failed_command()
-            .then(|| session.capture_terminal_update(now, false))
-    }
-
-    pub fn clear_scrollback(
-        &mut self,
-        session_id: SessionIdDto,
-        now: Instant,
-    ) -> Option<ServerMessage> {
-        let session = self.sessions.get_mut(&session_id)?;
-        session
-            .terminal
-            .clear_scrollback()
-            .then(|| session.capture_terminal_update(now, true))
-    }
-
-    pub fn reset_terminal(
-        &mut self,
-        session_id: SessionIdDto,
-        now: Instant,
-    ) -> (Option<ServerMessage>, Vec<ServerMessage>, bool) {
-        let Some(session) = self.sessions.get_mut(&session_id) else {
-            return (None, Vec::new(), false);
-        };
-        session.terminal.hard_reset();
-        self.search.cancel();
-
-        let topology_changed = session.reset_metadata();
-
-        let image_messages = session.collect_image_sync_messages();
-        let update = session.capture_terminal_update(now, true);
-        (Some(update), image_messages, topology_changed)
-    }
-
-    pub fn copy_command_output(
-        &mut self,
-        session_id: SessionIdDto,
-        now: Instant,
-    ) -> (Option<ServerMessage>, Vec<HostEffectDto>) {
-        let Some(session) = self.sessions.get_mut(&session_id) else {
-            return (None, Vec::new());
-        };
-        let Some(text) = session.terminal.select_and_extract_command_output() else {
-            return (None, Vec::new());
-        };
-        let update = session.capture_terminal_update(now, false);
-        (Some(update), vec![HostEffectDto::SetClipboard(text)])
-    }
-
-    pub fn open_output_in_editor(&self, session_id: SessionIdDto) -> Vec<HostEffectDto> {
-        let Some(session) = self.sessions.get(&session_id) else {
-            return Vec::new();
-        };
-        match session.terminal.capture_command_output_or_screen() {
-            Some(text) => vec![HostEffectDto::OpenInExternalEditor { text }],
-            None => vec![HostEffectDto::Notice {
-                is_error: false,
-                message: "No command output or screen text available to open in editor.".to_owned(),
-            }],
-        }
+        out
     }
 
     pub fn set_backdrop_available(&mut self, available: bool, now: Instant) -> Vec<ServerMessage> {
@@ -643,7 +591,7 @@ impl ServerWorkspace {
 
     pub fn retire_all(&mut self) {
         self.persistence.clear_deadline();
-        self.search.cancel();
+        self.cancel_search();
         self.pending_quick_save = None;
         self.topology.clear();
         let session_ids: Vec<_> = self.sessions.keys().copied().collect();

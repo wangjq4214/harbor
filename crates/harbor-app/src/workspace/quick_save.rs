@@ -303,6 +303,16 @@ impl crate::popups::Popup for QuickSaveState {
     fn blocks_shortcuts(&self) -> bool {
         true
     }
+    fn admits_command(&self, request: crate::command::AppCommandRequest) -> bool {
+        use crate::command::AppCommand;
+        matches!(
+            request.command,
+            AppCommand::AdvanceQuickSave
+                | AppCommand::EditQuickSave
+                | AppCommand::CancelQuickSave
+                | AppCommand::CommitQuickSave
+        )
+    }
     fn notification_inset(&self) -> f32 {
         if self.review_name.is_none() {
             // Keep the existing top-right notification below the compact naming bar

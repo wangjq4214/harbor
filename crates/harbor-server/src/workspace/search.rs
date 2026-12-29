@@ -317,6 +317,14 @@ impl ServerWorkspace {
         self.scratchpad_search.cancel();
     }
 
+    pub(super) fn cancel_search_for_session(&mut self, session_id: SessionIdDto) {
+        if self.topology.scratchpad_session == Some(session_id) {
+            self.scratchpad_search.cancel();
+        } else {
+            self.search.cancel();
+        }
+    }
+
     fn take_dirty_search_update_for(&mut self, slot: SearchSlot) -> Option<ServerMessage> {
         if !self.search_slot(slot).dirty {
             return None;

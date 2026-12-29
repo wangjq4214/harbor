@@ -524,249 +524,275 @@ impl PointerInteraction {
 
         match event.phase {
             TerminalPointerPhase::Down if event.button == TerminalPointerButton::Left => {
-                let sb_metrics = ScrollbarMetrics::from_screen(screen);
-                let sb_marks = screen.scrollbar_mark_targets();
-                match hit_test_metrics_with_marks(
-                    sb_metrics,
-                    &viewport,
-                    &sb_marks,
-                    physical_position,
-                ) {
-                    ScrollbarHit::Thumb { grab_offset } => {
-                        self.capture.active = Some(ActivePointer::Scrollbar {
-                            pointer_id: event.pointer_id,
-                            grab_offset,
-                        });
-                        return TerminalEventOutcome {
-                            redraw: true,
-                            capture_pointer: Some(event.pointer_id),
-                            ..TerminalEventOutcome::default()
-                        };
-                    }
-                    ScrollbarHit::CommandMark { command_id } => {
-                        let changed = screen.focus_and_scroll_to_command(command_id);
-                        return TerminalEventOutcome {
-                            redraw: changed,
-                            ..TerminalEventOutcome::default()
-                        };
-                    }
-                    ScrollbarHit::TrackBefore => {
-                        screen.scroll_up(sb_metrics.rows);
-                        return TerminalEventOutcome {
-                            redraw: true,
-                            ..TerminalEventOutcome::default()
-                        };
-                    }
-                    ScrollbarHit::TrackAfter => {
-                        screen.scroll_down(sb_metrics.rows);
-                        return TerminalEventOutcome {
-                            redraw: true,
-                            ..TerminalEventOutcome::default()
-                        };
-                    }
-                    ScrollbarHit::None => {}
-                }
+                self.handle_left_down(screen, event, &viewport, physical_position, now)
+            }
+            TerminalPointerPhase::Move => {
+                self.handle_move(screen, event, &viewport, physical_position, now)
+            }
+            TerminalPointerPhase::Up | TerminalPointerPhase::Cancel => {
+                self.handle_release_or_cancel(screen, event, &viewport)
+            }
+            _ => TerminalEventOutcome::default(),
+        }
+    }
 
-                if let Some((command_id, sticky_rows)) = screen.sticky_prompt_target()
-                    && crate::sticky_geometry::hit_test_sticky_header(
-                        sticky_rows,
-                        &viewport,
-                        physical_position,
-                    )
-                {
-                    let changed = screen.focus_and_scroll_to_command(command_id);
-                    return TerminalEventOutcome {
-                        redraw: changed,
-                        ..TerminalEventOutcome::default()
-                    };
-                }
-
-                let cell = self.pixel_to_cell_in_screen(event.position, screen, &viewport);
-                let was_visible =
-                    self.selection.has_selection() && !self.selection.is_range_empty();
-                let snapshot = screen.terminal_snapshot();
-                let hyperlink = screen
-                    .cell_at_generation(cell.generation, cell.col)
-                    .and_then(|pressed_cell| {
-                        pressed_cell
-                            .hyperlink()
-                            .map(|hyperlink| HyperlinkPress::Osc8 {
-                                cell,
-                                hyperlink,
-                                pressed_cell: pressed_cell.clone(),
-                            })
-                    })
-                    .or_else(|| {
-                        if !event.modifiers.ctrl {
-                            return None;
-                        }
-                        let (row, col) = crate::ext::visible_cell_at_position(
-                            event.position,
-                            self.input_scale,
-                            snapshot.rows,
-                            snapshot.cols,
-                            &viewport,
-                        )?;
-                        let matched = crate::ext::implicit_url_at(&snapshot, row, col)?;
-                        Some(HyperlinkPress::ImplicitUrl {
-                            url: matched.url,
-                            view_start_generation: snapshot.view_start_generation(),
-                        })
-                    });
-                let outcome = self.selection.press(cell, now, &snapshot);
-                let _ = self.commit_selection(screen);
-                let is_visible = !self.selection.is_range_empty();
-                self.capture.active = Some(ActivePointer::Selection {
+    fn handle_left_down(
+        &mut self,
+        screen: &mut Screen,
+        event: TerminalPointerEvent,
+        viewport: &RenderViewport,
+        physical_position: (f32, f32),
+        now: Instant,
+    ) -> TerminalEventOutcome {
+        let sb_metrics = ScrollbarMetrics::from_screen(screen);
+        let sb_marks = screen.scrollbar_mark_targets();
+        match hit_test_metrics_with_marks(sb_metrics, viewport, &sb_marks, physical_position) {
+            ScrollbarHit::Thumb { grab_offset } => {
+                self.capture.active = Some(ActivePointer::Scrollbar {
                     pointer_id: event.pointer_id,
-                    hyperlink: (!is_visible).then_some(hyperlink).flatten(),
+                    grab_offset,
                 });
-                TerminalEventOutcome {
-                    // A first press creates only an empty anchor and must not
-                    // paint a cell; a prior visible selection still needs to
-                    // be cleared immediately.
-                    redraw: outcome != SelectionOutcome::None && (was_visible || is_visible),
+                return TerminalEventOutcome {
+                    redraw: true,
                     capture_pointer: Some(event.pointer_id),
+                    ..TerminalEventOutcome::default()
+                };
+            }
+            ScrollbarHit::CommandMark { command_id } => {
+                let changed = screen.focus_and_scroll_to_command(command_id);
+                return TerminalEventOutcome {
+                    redraw: changed,
+                    ..TerminalEventOutcome::default()
+                };
+            }
+            ScrollbarHit::TrackBefore => {
+                screen.scroll_up(sb_metrics.rows);
+                return TerminalEventOutcome {
+                    redraw: true,
+                    ..TerminalEventOutcome::default()
+                };
+            }
+            ScrollbarHit::TrackAfter => {
+                screen.scroll_down(sb_metrics.rows);
+                return TerminalEventOutcome {
+                    redraw: true,
+                    ..TerminalEventOutcome::default()
+                };
+            }
+            ScrollbarHit::None => {}
+        }
+
+        if let Some((command_id, sticky_rows)) = screen.sticky_prompt_target()
+            && crate::sticky_geometry::hit_test_sticky_header(
+                sticky_rows,
+                viewport,
+                physical_position,
+            )
+        {
+            let changed = screen.focus_and_scroll_to_command(command_id);
+            return TerminalEventOutcome {
+                redraw: changed,
+                ..TerminalEventOutcome::default()
+            };
+        }
+
+        let cell = self.pixel_to_cell_in_screen(event.position, screen, viewport);
+        let was_visible = self.selection.has_selection() && !self.selection.is_range_empty();
+        let snapshot = screen.terminal_snapshot();
+        let hyperlink = screen
+            .cell_at_generation(cell.generation, cell.col)
+            .and_then(|pressed_cell| {
+                pressed_cell
+                    .hyperlink()
+                    .map(|hyperlink| HyperlinkPress::Osc8 {
+                        cell,
+                        hyperlink,
+                        pressed_cell: pressed_cell.clone(),
+                    })
+            })
+            .or_else(|| {
+                if !event.modifiers.ctrl {
+                    return None;
+                }
+                let (row, col) = crate::ext::visible_cell_at_position(
+                    event.position,
+                    self.input_scale,
+                    snapshot.rows,
+                    snapshot.cols,
+                    viewport,
+                )?;
+                let matched = crate::ext::implicit_url_at(&snapshot, row, col)?;
+                Some(HyperlinkPress::ImplicitUrl {
+                    url: matched.url,
+                    view_start_generation: snapshot.view_start_generation(),
+                })
+            });
+        let outcome = self.selection.press(cell, now, &snapshot);
+        let _ = self.commit_selection(screen);
+        let is_visible = !self.selection.is_range_empty();
+        self.capture.active = Some(ActivePointer::Selection {
+            pointer_id: event.pointer_id,
+            hyperlink: (!is_visible).then_some(hyperlink).flatten(),
+        });
+        TerminalEventOutcome {
+            // A first press creates only an empty anchor and must not
+            // paint a cell; a prior visible selection still needs to
+            // be cleared immediately.
+            redraw: outcome != SelectionOutcome::None && (was_visible || is_visible),
+            capture_pointer: Some(event.pointer_id),
+            ..TerminalEventOutcome::default()
+        }
+    }
+
+    fn handle_move(
+        &mut self,
+        screen: &mut Screen,
+        event: TerminalPointerEvent,
+        viewport: &RenderViewport,
+        physical_position: (f32, f32),
+        now: Instant,
+    ) -> TerminalEventOutcome {
+        let Some(active) = self.capture.active.as_ref() else {
+            return TerminalEventOutcome::default();
+        };
+        match active {
+            ActivePointer::Selection { pointer_id, .. } if *pointer_id == event.pointer_id => {
+                let cell = self.pixel_to_cell_in_screen(event.position, screen, viewport);
+                let changed = self.selection.drag_to_with(
+                    cell,
+                    screen.rows(),
+                    screen.view_offset(),
+                    screen.scroll_count(),
+                    screen.history_start(),
+                    || screen.terminal_snapshot(),
+                );
+                let _ = self.commit_selection(screen);
+                let auto_scrolled = self.tick(screen, now);
+                let auto_scrolling = self.selection.auto_scroll_direction().is_some();
+                if (changed || auto_scrolled || auto_scrolling)
+                    && let Some(ActivePointer::Selection { hyperlink, .. }) =
+                        self.capture.active.as_mut()
+                {
+                    *hyperlink = None;
+                }
+                TerminalEventOutcome {
+                    redraw: changed || auto_scrolled || auto_scrolling,
                     ..TerminalEventOutcome::default()
                 }
             }
-            TerminalPointerPhase::Move => {
-                let Some(active) = self.capture.active.as_ref() else {
+            ActivePointer::Scrollbar {
+                pointer_id,
+                grab_offset,
+            } if *pointer_id == event.pointer_id => {
+                let sb_metrics = ScrollbarMetrics::from_screen(screen);
+                let Some(offset) = offset_for_thumb_metrics(
+                    sb_metrics,
+                    viewport,
+                    physical_position.1,
+                    *grab_offset,
+                ) else {
                     return TerminalEventOutcome::default();
                 };
-                match active {
-                    ActivePointer::Selection { pointer_id, .. }
-                        if *pointer_id == event.pointer_id =>
-                    {
-                        let cell = self.pixel_to_cell_in_screen(event.position, screen, &viewport);
-                        let snapshot = screen.terminal_snapshot();
-                        let changed = self.selection.drag_to(cell, &snapshot);
-                        let _ = self.commit_selection(screen);
-                        let auto_scrolled = self.tick(screen, now);
-                        let auto_scrolling = self.selection.auto_scroll_direction().is_some();
-                        if (changed || auto_scrolled || auto_scrolling)
-                            && let Some(ActivePointer::Selection { hyperlink, .. }) =
-                                self.capture.active.as_mut()
-                        {
-                            *hyperlink = None;
-                        }
-                        TerminalEventOutcome {
-                            redraw: changed || auto_scrolled || auto_scrolling,
-                            ..TerminalEventOutcome::default()
-                        }
-                    }
-                    ActivePointer::Scrollbar {
-                        pointer_id,
-                        grab_offset,
-                    } if *pointer_id == event.pointer_id => {
-                        let sb_metrics = ScrollbarMetrics::from_screen(screen);
-                        let Some(offset) = offset_for_thumb_metrics(
-                            sb_metrics,
-                            &viewport,
-                            physical_position.1,
-                            *grab_offset,
-                        ) else {
-                            return TerminalEventOutcome::default();
-                        };
-                        let changed = offset != sb_metrics.view_offset;
-                        if offset > sb_metrics.view_offset {
-                            screen.scroll_up(offset - sb_metrics.view_offset);
-                        } else {
-                            screen.scroll_down(sb_metrics.view_offset - offset);
-                        }
-                        TerminalEventOutcome {
-                            redraw: changed,
-                            ..TerminalEventOutcome::default()
-                        }
-                    }
-                    _ => TerminalEventOutcome::default(),
+                let changed = offset != sb_metrics.view_offset;
+                if offset > sb_metrics.view_offset {
+                    screen.scroll_up(offset - sb_metrics.view_offset);
+                } else {
+                    screen.scroll_down(sb_metrics.view_offset - offset);
                 }
-            }
-            TerminalPointerPhase::Up | TerminalPointerPhase::Cancel => {
-                let Some(active) = self.capture.active.take() else {
-                    return TerminalEventOutcome::default();
-                };
-                if active.pointer_id() != event.pointer_id {
-                    self.capture.active = Some(active);
-                    return TerminalEventOutcome::default();
-                }
-                let (redraw, hyperlink_activation) = match active {
-                    ActivePointer::Selection { hyperlink, .. } => {
-                        let activation = if matches!(event.phase, TerminalPointerPhase::Cancel)
-                            || event.button != TerminalPointerButton::Left
-                        {
-                            None
-                        } else {
-                            hyperlink.and_then(|press| match press {
-                                HyperlinkPress::Osc8 {
-                                    cell,
-                                    hyperlink,
-                                    pressed_cell,
-                                } => {
-                                    let release = self.pixel_to_cell_in_screen(
-                                        event.position,
-                                        screen,
-                                        &viewport,
-                                    );
-                                    let original_cell =
-                                        screen.cell_at_generation(cell.generation, cell.col);
-                                    let original =
-                                        screen.hyperlink_at_generation(cell.generation, cell.col);
-                                    let released = screen
-                                        .hyperlink_at_generation(release.generation, release.col);
-                                    match (original_cell, original, released) {
-                                        (
-                                            Some(current_cell),
-                                            Some((original_id, uri)),
-                                            Some((released_id, _)),
-                                        ) if *current_cell == pressed_cell
-                                            && original_id == hyperlink
-                                            && released_id == hyperlink =>
-                                        {
-                                            Some(uri.to_owned())
-                                        }
-                                        _ => None,
-                                    }
-                                }
-                                HyperlinkPress::ImplicitUrl {
-                                    url,
-                                    view_start_generation,
-                                } => {
-                                    if !event.modifiers.ctrl {
-                                        return None;
-                                    }
-                                    let snapshot = screen.terminal_snapshot();
-                                    if snapshot.view_start_generation() != view_start_generation {
-                                        return None;
-                                    }
-                                    let (row, col) = crate::ext::visible_cell_at_position(
-                                        event.position,
-                                        self.input_scale,
-                                        snapshot.rows,
-                                        snapshot.cols,
-                                        &viewport,
-                                    )?;
-                                    let matched = crate::ext::implicit_url_at(&snapshot, row, col)?;
-                                    (matched.url == url).then_some(url)
-                                }
-                            })
-                        };
-                        let redraw = if matches!(event.phase, TerminalPointerPhase::Cancel) {
-                            self.selection.cancel() != SelectionOutcome::None
-                        } else {
-                            self.selection.release() != SelectionOutcome::None
-                        };
-                        (redraw, activation)
-                    }
-                    ActivePointer::Scrollbar { .. } => (true, None),
-                };
                 TerminalEventOutcome {
-                    redraw,
-                    hyperlink_activation,
-                    release_pointer: Some(event.pointer_id),
+                    redraw: changed,
                     ..TerminalEventOutcome::default()
                 }
             }
             _ => TerminalEventOutcome::default(),
+        }
+    }
+
+    fn handle_release_or_cancel(
+        &mut self,
+        screen: &mut Screen,
+        event: TerminalPointerEvent,
+        viewport: &RenderViewport,
+    ) -> TerminalEventOutcome {
+        let Some(active) = self.capture.active.take() else {
+            return TerminalEventOutcome::default();
+        };
+        if active.pointer_id() != event.pointer_id {
+            self.capture.active = Some(active);
+            return TerminalEventOutcome::default();
+        }
+        let (redraw, hyperlink_activation) = match active {
+            ActivePointer::Selection { hyperlink, .. } => {
+                let activation = if matches!(event.phase, TerminalPointerPhase::Cancel)
+                    || event.button != TerminalPointerButton::Left
+                {
+                    None
+                } else {
+                    hyperlink.and_then(|press| match press {
+                        HyperlinkPress::Osc8 {
+                            cell,
+                            hyperlink,
+                            pressed_cell,
+                        } => {
+                            let release =
+                                self.pixel_to_cell_in_screen(event.position, screen, viewport);
+                            let original_cell =
+                                screen.cell_at_generation(cell.generation, cell.col);
+                            let original =
+                                screen.hyperlink_at_generation(cell.generation, cell.col);
+                            let released =
+                                screen.hyperlink_at_generation(release.generation, release.col);
+                            match (original_cell, original, released) {
+                                (
+                                    Some(current_cell),
+                                    Some((original_id, uri)),
+                                    Some((released_id, _)),
+                                ) if *current_cell == pressed_cell
+                                    && original_id == hyperlink
+                                    && released_id == hyperlink =>
+                                {
+                                    Some(uri.to_owned())
+                                }
+                                _ => None,
+                            }
+                        }
+                        HyperlinkPress::ImplicitUrl {
+                            url,
+                            view_start_generation,
+                        } => {
+                            if !event.modifiers.ctrl {
+                                return None;
+                            }
+                            let snapshot = screen.terminal_snapshot();
+                            if snapshot.view_start_generation() != view_start_generation {
+                                return None;
+                            }
+                            let (row, col) = crate::ext::visible_cell_at_position(
+                                event.position,
+                                self.input_scale,
+                                snapshot.rows,
+                                snapshot.cols,
+                                viewport,
+                            )?;
+                            let matched = crate::ext::implicit_url_at(&snapshot, row, col)?;
+                            (matched.url == url).then_some(url)
+                        }
+                    })
+                };
+                let redraw = if matches!(event.phase, TerminalPointerPhase::Cancel) {
+                    self.selection.cancel() != SelectionOutcome::None
+                } else {
+                    self.selection.release() != SelectionOutcome::None
+                };
+                (redraw, activation)
+            }
+            ActivePointer::Scrollbar { .. } => (true, None),
+        };
+        TerminalEventOutcome {
+            redraw,
+            hyperlink_activation,
+            release_pointer: Some(event.pointer_id),
+            ..TerminalEventOutcome::default()
         }
     }
     fn commit_selection(&mut self, screen: &Screen) -> bool {
@@ -819,8 +845,14 @@ impl PointerInteraction {
             AutoScroll::Up => screen.scroll_up(1),
             AutoScroll::Down => screen.scroll_down(1),
         }
-        let snapshot = screen.terminal_snapshot();
-        let _ = self.selection.drag_to(GenPos::from(cursor), &snapshot);
+        let _ = self.selection.drag_to_with(
+            GenPos::from(cursor),
+            screen.rows(),
+            screen.view_offset(),
+            screen.scroll_count(),
+            screen.history_start(),
+            || screen.terminal_snapshot(),
+        );
         let _ = self.commit_selection(screen);
         true
     }

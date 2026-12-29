@@ -148,6 +148,21 @@ pub enum ScratchpadActionDto {
     ClearAttention,
 }
 
+/// Single-session terminal actions sent over IPC.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum SessionActionDto {
+    CopySelection,
+    Scroll(ScrollActionDto),
+    PreviousPrompt,
+    NextPrompt,
+    PreviousFailedCommand,
+    NextFailedCommand,
+    CopyCommandOutput,
+    OpenOutputInEditor,
+    ClearScrollback,
+    ResetTerminal,
+}
+
 /// Scrollback commands sent by the frontend.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
 pub enum ScrollActionDto {
@@ -266,18 +281,15 @@ pub enum ClientMessage {
     TabAction(TabActionDto),
     PaneAction(PaneActionDto),
     ScratchpadAction(ScratchpadActionDto),
+    SessionAction {
+        session_id: SessionIdDto,
+        action: SessionActionDto,
+    },
     LaunchProfile {
         profile_id: String,
         in_new_tab: bool,
         source_session: Option<SessionIdDto>,
         target_group: Option<GroupIdDto>,
-    },
-    CopySelection {
-        session_id: SessionIdDto,
-    },
-    ScrollAction {
-        session_id: SessionIdDto,
-        action: ScrollActionDto,
     },
     SearchQuery {
         session_id: SessionIdDto,
@@ -297,24 +309,6 @@ pub enum ClientMessage {
         image_id: u32,
         image_revision: u64,
     },
-    PreviousPrompt {
-        session_id: SessionIdDto,
-    },
-    NextPrompt {
-        session_id: SessionIdDto,
-    },
-    PreviousFailedCommand {
-        session_id: SessionIdDto,
-    },
-    NextFailedCommand {
-        session_id: SessionIdDto,
-    },
-    CopyCommandOutput {
-        session_id: SessionIdDto,
-    },
-    OpenOutputInEditor {
-        session_id: SessionIdDto,
-    },
     CaptureQuickSave {
         session_id: SessionIdDto,
     },
@@ -325,12 +319,6 @@ pub enum ClientMessage {
     },
     CancelQuickSave,
     GroupAction(GroupActionDto),
-    ClearScrollback {
-        session_id: SessionIdDto,
-    },
-    ResetTerminal {
-        session_id: SessionIdDto,
-    },
     SetWindowFocused(bool),
     NextAttentionPane,
     RequestPendingResumes,

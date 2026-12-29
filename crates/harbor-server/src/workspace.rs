@@ -87,22 +87,41 @@ impl ServerTab {
         pane_id: PaneIdDto,
         session_id: SessionIdDto,
     ) -> Self {
-        Self {
+        Self::from_tree(
             id,
             group_id,
-            focused_pane: pane_id,
-            maximized_pane: None,
-            broadcast_input: false,
-            tree: PaneNodeDto::Leaf {
+            pane_id,
+            None,
+            PaneNodeDto::Leaf {
                 pane_id,
                 session_id,
                 is_remote_ssh: false,
             },
-            panes: vec![ServerPane {
-                id: pane_id,
-                session_id,
-            }],
-        }
+        )
+    }
+
+    pub(super) fn from_tree(
+        id: TabIdDto,
+        group_id: Option<GroupIdDto>,
+        focused_pane: PaneIdDto,
+        maximized_pane: Option<PaneIdDto>,
+        tree: PaneNodeDto,
+    ) -> Self {
+        let mut tab = Self {
+            id,
+            group_id,
+            focused_pane,
+            maximized_pane,
+            broadcast_input: false,
+            tree,
+            panes: Vec::new(),
+        };
+        tab.sync_panes_from_tree();
+        tab
+    }
+
+    pub(super) fn panes(&self) -> &[ServerPane] {
+        &self.panes
     }
 
     pub(super) fn sync_panes_from_tree(&mut self) {
@@ -114,18 +133,57 @@ impl ServerTab {
             .collect();
     }
 
-    pub(super) fn detach_pane(&mut self, pane_id: PaneIdDto) -> Option<ServerPane> {
-        let pane_idx = self.panes.iter().position(|p| p.id == pane_id)?;
-        let moved_pane = self.panes.remove(pane_idx);
-        if let Some(new_tree) = pane_tree::remove_from_tree(self.tree.clone(), moved_pane.id) {
-            self.tree = new_tree;
+    pub(super) fn split_pane(
+        &mut self,
+        target_pane: PaneIdDto,
+        new_pane: PaneIdDto,
+        new_session: SessionIdDto,
+        axis: harbor_ipc::protocol::SplitAxisDto,
+    ) -> bool {
+        if !pane_tree::split_tree(&mut self.tree, target_pane, new_pane, new_session, axis) {
+            return false;
         }
-        if self.focused_pane == moved_pane.id {
-            let next_idx = pane_idx.min(self.panes.len() - 1);
-            self.focused_pane = self.panes[next_idx].id;
-        }
+        self.sync_panes_from_tree();
+        self.focused_pane = new_pane;
+        self.maximized_pane = None;
         self.clear_broadcast_if_single_or_maximized();
-        Some(moved_pane)
+        true
+    }
+
+    pub(super) fn swap_panes(&mut self, source: PaneIdDto, target: PaneIdDto) -> bool {
+        if !pane_tree::swap_leaves(&mut self.tree, source, target) {
+            return false;
+        }
+        self.sync_panes_from_tree();
+        true
+    }
+
+    pub(super) fn replace_tree(&mut self, new_tree: PaneNodeDto) {
+        self.tree = new_tree;
+        self.sync_panes_from_tree();
+        self.clear_broadcast_if_single_or_maximized();
+    }
+
+    pub(super) fn remove_pane(&mut self, pane_id: PaneIdDto) -> Option<ServerPane> {
+        let pane_idx = self.panes.iter().position(|p| p.id == pane_id)?;
+        let removed_pane = self.panes.remove(pane_idx);
+        if let Some(new_tree) = pane_tree::remove_from_tree(self.tree.clone(), removed_pane.id) {
+            self.tree = new_tree;
+            self.sync_panes_from_tree();
+            if self.focused_pane == removed_pane.id {
+                let next_idx = pane_idx.min(self.panes.len() - 1);
+                self.focused_pane = self.panes[next_idx].id;
+            }
+            if self.maximized_pane == Some(removed_pane.id) {
+                self.maximized_pane = None;
+            }
+            self.clear_broadcast_if_single_or_maximized();
+        } else {
+            self.panes.clear();
+            self.maximized_pane = None;
+            self.broadcast_input = false;
+        }
+        Some(removed_pane)
     }
 
     fn focused_session_id(&self) -> Option<SessionIdDto> {
@@ -142,22 +200,7 @@ impl ServerTab {
         new_session: SessionIdDto,
         axis: harbor_ipc::protocol::SplitAxisDto,
     ) -> bool {
-        if !pane_tree::split_tree(
-            &mut self.tree,
-            self.focused_pane,
-            new_pane,
-            new_session,
-            axis,
-        ) {
-            return false;
-        }
-        self.panes.push(ServerPane {
-            id: new_pane,
-            session_id: new_session,
-        });
-        self.focused_pane = new_pane;
-        self.maximized_pane = None;
-        true
+        self.split_pane(self.focused_pane, new_pane, new_session, axis)
     }
 
     fn clear_broadcast_if_single_or_maximized(&mut self) {

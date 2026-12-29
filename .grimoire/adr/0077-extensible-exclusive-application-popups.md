@@ -17,6 +17,7 @@ Independently tracking search visibility, command-palette state, and future over
 - Centrally manage single-slot popup exclusivity (`PopupSlot`) across search, command palette, in-window confirmation overlays ([ADR 0111](./0111-in-window-liquid-glass-confirmation-overlay.md)), and future participating popups without enumerating concrete popup kinds in a central closed list.
 - Opening a participating popup performs a real close on any active popup (no waiting queue, suspended stack, or hidden-search preservation; displacing search clears its query and results) and moves focus to the new popup.
 - Floating notifications ([ADR 0063](./0063-root-composable-escape-and-quiet-configuration-notices.md)) remain outside this single-slot exclusivity contract.
+- *2026-12-28 clarification:* Participating popups also own their modal command-admission allowlists via `Popup::admits_command` (checked through `WorkspaceUiController::active_popup_admits`), avoiding central popup-kind enumeration in host command dispatch.
 
 ## Consequences
 

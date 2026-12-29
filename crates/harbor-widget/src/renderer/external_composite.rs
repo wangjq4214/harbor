@@ -3,7 +3,6 @@ use crate::layout::Rect;
 use crate::scene::clip::RoundedClip;
 use bytemuck::{Pod, Zeroable};
 use std::borrow::Cow;
-use wgpu::util::DeviceExt;
 
 const INITIAL_INSTANCE_CAPACITY: u32 = 8;
 
@@ -146,18 +145,8 @@ pub(crate) struct ExternalComposite {
 
 impl ExternalComposite {
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let vertices: [[f32; 2]; 4] = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
-        let indices: [u16; 6] = [0, 1, 2, 0, 2, 3];
-        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("widget-external-composite-vertex"),
-            contents: bytemuck::cast_slice(&vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("widget-external-composite-index"),
-            contents: bytemuck::cast_slice(&indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
+        let (vertex_buffer, index_buffer) =
+            crate::renderer::create_unit_quad_buffers(device, "widget-external-composite");
         let instance_capacity = INITIAL_INSTANCE_CAPACITY;
         let instance_buffer = Self::create_instance_buffer(device, instance_capacity);
 
@@ -307,16 +296,10 @@ impl ExternalComposite {
     }
 
     fn ensure_scratch(&mut self, size: (u32, u32)) {
-        if let Some(cur) = self.scratch.as_ref().map(|s| s.size) {
-            let cur_area = u64::from(cur.0) * u64::from(cur.1);
-            let req_area = u64::from(size.0) * u64::from(size.1);
-            if size.0 <= cur.0 && size.1 <= cur.1 && cur_area <= req_area.saturating_mul(4) {
-                return;
-            }
-        }
-        let target_size = match self.scratch.as_ref().map(|s| s.size) {
-            Some(cur) if size.0 > cur.0 || size.1 > cur.1 => (cur.0.max(size.0), cur.1.max(size.1)),
-            _ => size,
+        let Some(target_size) =
+            crate::renderer::retained_target_size(self.scratch.as_ref().map(|s| s.size), size)
+        else {
+            return;
         };
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("widget-external-composite-scratch"),

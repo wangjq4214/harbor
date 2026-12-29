@@ -773,18 +773,8 @@ impl QuadRenderer {
     }
 
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let vertices: [[f32; 2]; 4] = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
-        let indices: [u16; 6] = [0, 1, 2, 0, 2, 3];
-        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("widget-quad-vertex"),
-            contents: bytemuck::cast_slice(&vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("widget-quad-index"),
-            contents: bytemuck::cast_slice(&indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
+        let (vertex_buffer, index_buffer) =
+            crate::renderer::create_unit_quad_buffers(device, "widget-quad");
         let instance_capacity = INITIAL_INSTANCE_CAPACITY;
         let instance_buffer = Self::create_instance_buffer(
             device,
@@ -911,36 +901,17 @@ impl QuadRenderer {
             self.free_slot(queue, id);
         }
         for item in &delta.added {
-            let Some((mut instance, paint)) = self.item_to_instance(item, viewport) else {
+            let Some((instance, paint)) = self.item_to_instance(item, viewport) else {
                 continue;
             };
             let Some(slot) = self.allocate_slot(queue) else {
                 continue;
             };
-            let (clip_index, clip_recreated) = self.clip_buffer.intern_retained(
-                &self.device,
-                queue,
-                "widget-quad-clips",
-                GpuClip::from_clips(&item.clips),
-            );
-            let paint_slot = if instance.mode == MODE_LINEAR_GRADIENT {
-                let ps = self.allocate_paint_slot(queue);
-                self.write_paint(queue, ps, &paint);
-                ps
-            } else {
-                0
-            };
-            if clip_recreated {
-                self.rebuild_bind_group();
-            }
-            instance.clip_index = clip_index;
-            instance.paint_slot = paint_slot;
-            self.set_slot_meta(slot, (clip_index, paint_slot));
             self.id_to_slot.insert(item.id, slot);
-            self.write_instance(queue, slot, instance);
+            self.write_item_to_slot(queue, slot, None, item, instance, paint);
         }
         for item in &delta.modified {
-            if let Some((mut instance, paint)) = self.item_to_instance(item, viewport) {
+            if let Some((instance, paint)) = self.item_to_instance(item, viewport) {
                 let existing = self.id_to_slot.get(&item.id).copied();
                 let slot = match existing {
                     Some(slot) => slot,
@@ -952,41 +923,55 @@ impl QuadRenderer {
                         None => continue,
                     },
                 };
-                let (old_clip, old_paint) = if existing.is_some() {
-                    self.slot_meta.get(slot as usize).copied().unwrap_or((0, 0))
-                } else {
-                    (0, 0)
-                };
-                self.clip_buffer.release_retained(old_clip);
-                let (clip_index, clip_recreated) = self.clip_buffer.intern_retained(
-                    &self.device,
-                    queue,
-                    "widget-quad-clips",
-                    GpuClip::from_clips(&item.clips),
-                );
-                let paint_slot = if instance.mode == MODE_LINEAR_GRADIENT {
-                    let ps = if old_paint != 0 {
-                        old_paint
-                    } else {
-                        self.allocate_paint_slot(queue)
-                    };
-                    self.write_paint(queue, ps, &paint);
-                    ps
-                } else {
-                    self.release_paint_slot(old_paint);
-                    0
-                };
-                if clip_recreated {
-                    self.rebuild_bind_group();
-                }
-                instance.clip_index = clip_index;
-                instance.paint_slot = paint_slot;
-                self.set_slot_meta(slot, (clip_index, paint_slot));
-                self.write_instance(queue, slot, instance);
+                let old_meta =
+                    existing.map(|s| self.slot_meta.get(s as usize).copied().unwrap_or((0, 0)));
+                self.write_item_to_slot(queue, slot, old_meta, item, instance, paint);
             } else {
                 self.free_slot(queue, item.id);
             }
         }
+    }
+
+    fn write_item_to_slot(
+        &mut self,
+        queue: &wgpu::Queue,
+        slot: u32,
+        old_meta: Option<(u32, u32)>,
+        item: &SceneItem,
+        mut instance: QuadInstance,
+        paint: GradientPaint,
+    ) {
+        let old_paint = if let Some((old_clip, old_paint)) = old_meta {
+            self.clip_buffer.release_retained(old_clip);
+            old_paint
+        } else {
+            0
+        };
+        let (clip_index, clip_recreated) = self.clip_buffer.intern_retained(
+            &self.device,
+            queue,
+            "widget-quad-clips",
+            GpuClip::from_clips(&item.clips),
+        );
+        let paint_slot = if instance.mode == MODE_LINEAR_GRADIENT {
+            let ps = if old_paint != 0 {
+                old_paint
+            } else {
+                self.allocate_paint_slot(queue)
+            };
+            self.write_paint(queue, ps, &paint);
+            ps
+        } else {
+            self.release_paint_slot(old_paint);
+            0
+        };
+        if clip_recreated {
+            self.rebuild_bind_group();
+        }
+        instance.clip_index = clip_index;
+        instance.paint_slot = paint_slot;
+        self.set_slot_meta(slot, (clip_index, paint_slot));
+        self.write_instance(queue, slot, instance);
     }
 
     /// Re-uploads retained instances when viewport conversion changes without
@@ -1379,19 +1364,14 @@ impl QuadRenderer {
                 .saturating_mul(2)
                 .max(self.next_paint_slot + 1);
             let new_paints = Self::create_paint_buffer(&self.device, new_capacity);
-            let mut encoder = self
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("widget-quad-paint-grow"),
-                });
-            encoder.copy_buffer_to_buffer(
+            crate::renderer::grow_storage_buffer(
+                &self.device,
+                queue,
                 &self.paint_buffer,
-                0,
                 &new_paints,
-                0,
                 self.paint_capacity as u64 * std::mem::size_of::<GradientPaint>() as u64,
+                "widget-quad-paint-grow",
             );
-            queue.submit(Some(encoder.finish()));
             self.paint_buffer = new_paints;
             self.paint_capacity = new_capacity;
             self.rebuild_bind_group();
@@ -1469,19 +1449,14 @@ impl QuadRenderer {
             new_capacity,
             wgpu::BufferUsages::COPY_SRC,
         );
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("widget-quad-instance-grow"),
-            });
-        encoder.copy_buffer_to_buffer(
+        crate::renderer::grow_storage_buffer(
+            &self.device,
+            queue,
             &self.instance_buffer,
-            0,
             &new_buffer,
-            0,
             self.instance_capacity as u64 * std::mem::size_of::<QuadInstance>() as u64,
+            "widget-quad-instance-grow",
         );
-        queue.submit(Some(encoder.finish()));
         self.instance_buffer = new_buffer;
         let identity_capacity = self
             .clip_mask

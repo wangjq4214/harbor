@@ -4,7 +4,6 @@ use crate::scene::SceneGraph;
 use crate::scene::primitive::Color;
 use crate::text::{GlyphLayout, TextRunCache};
 use std::borrow::Cow;
-use wgpu::util::DeviceExt;
 
 // ── WGSL Shader ─────────────────────────────────────────────────────────────
 
@@ -153,20 +152,8 @@ impl TextRenderer {
         bind_group_layout: &wgpu::BindGroupLayout,
         bind_group: &wgpu::BindGroup,
     ) -> Self {
-        let vertices: [[f32; 2]; 4] = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
-        let indices: [u16; 6] = [0, 1, 2, 0, 2, 3];
-
-        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("widget-text-vertex"),
-            contents: bytemuck::cast_slice(&vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-
-        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("widget-text-index"),
-            contents: bytemuck::cast_slice(&indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
+        let (vertex_buffer, index_buffer) =
+            crate::renderer::create_unit_quad_buffers(device, "widget-text");
 
         let instance_capacity = 1024u32;
         let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {

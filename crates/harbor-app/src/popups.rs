@@ -42,6 +42,13 @@ pub trait Popup: Any {
     fn blocks_shortcuts(&self) -> bool {
         false
     }
+    /// Whether this active popup permits `request` to proceed to command dispatch.
+    ///
+    /// Returns `true` by default for non-restrictive popups. Modal popups override
+    /// this to enforce their own command allowlists instead of centralizing checks.
+    fn admits_command(&self, _request: crate::command::AppCommandRequest) -> bool {
+        true
+    }
     fn dismisses_rail_hover(&self) -> bool {
         true
     }

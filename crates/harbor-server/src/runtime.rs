@@ -492,8 +492,7 @@ impl ServerState {
                 }
             }
             ClientMessage::ResizePanes(resizes) => {
-                let msgs = self.workspace.resize_panes(resizes, now);
-                self.send_all(&msgs);
+                self.workspace.resize_panes(resizes);
             }
             ClientMessage::AcknowledgeUpdate {
                 session_id,
@@ -558,19 +557,30 @@ impl ServerState {
                     self.broadcast_topology_or_close(true, false);
                 }
             }
-            ClientMessage::CopySelection { session_id } => {
-                let (msg, effects) = self.workspace.copy_selection(session_id, now);
-                if let Some(m) = msg
+            ClientMessage::SessionAction { session_id, action } => {
+                let outcome = self
+                    .workspace
+                    .execute_session_action(session_id, action, now);
+                if let Some(clear_sid) = outcome.clear_search_session
+                    && !self.send(&crate::workspace::empty_search_matches(
+                        clear_sid,
+                        harbor_ipc::protocol::SearchStatusDto::Idle,
+                    ))
+                {
+                    return;
+                }
+                if !self.send_all(&outcome.image_messages) {
+                    return;
+                }
+                if let Some(m) = outcome.update
                     && !self.send(&m)
                 {
                     return;
                 }
-                self.send_effects(effects);
-            }
-            ClientMessage::ScrollAction { session_id, action } => {
-                if let Some(msg) = self.workspace.scroll_action(session_id, action, now) {
-                    self.send(&msg);
+                if !self.send_effects(outcome.effects) {
+                    return;
                 }
+                self.broadcast_topology_or_close(outcome.topology_changed, false);
             }
             ClientMessage::SearchQuery {
                 session_id,
@@ -613,39 +623,6 @@ impl ServerState {
                     self.send(&msg);
                 }
             }
-            ClientMessage::PreviousPrompt { session_id } => {
-                if let Some(msg) = self.workspace.previous_prompt(session_id, now) {
-                    self.send(&msg);
-                }
-            }
-            ClientMessage::NextPrompt { session_id } => {
-                if let Some(msg) = self.workspace.next_prompt(session_id, now) {
-                    self.send(&msg);
-                }
-            }
-            ClientMessage::PreviousFailedCommand { session_id } => {
-                if let Some(msg) = self.workspace.previous_failed_command(session_id, now) {
-                    self.send(&msg);
-                }
-            }
-            ClientMessage::NextFailedCommand { session_id } => {
-                if let Some(msg) = self.workspace.next_failed_command(session_id, now) {
-                    self.send(&msg);
-                }
-            }
-            ClientMessage::CopyCommandOutput { session_id } => {
-                let (msg, effects) = self.workspace.copy_command_output(session_id, now);
-                if let Some(m) = msg
-                    && !self.send(&m)
-                {
-                    return;
-                }
-                self.send_effects(effects);
-            }
-            ClientMessage::OpenOutputInEditor { session_id } => {
-                let effects = self.workspace.open_output_in_editor(session_id);
-                self.send_effects(effects);
-            }
             ClientMessage::CaptureQuickSave { session_id } => {
                 let result = self.workspace.capture_quick_save(session_id);
                 self.send(&ServerMessage::QuickSaveCaptured { result });
@@ -683,30 +660,6 @@ impl ServerState {
                         self.send_error_notice(format!("Group action failed: {err:#}"));
                     }
                 }
-            }
-            ClientMessage::ClearScrollback { session_id } => {
-                if let Some(msg) = self.workspace.clear_scrollback(session_id, now) {
-                    self.send(&msg);
-                }
-            }
-            ClientMessage::ResetTerminal { session_id } => {
-                let (msg, image_messages, topology_changed) =
-                    self.workspace.reset_terminal(session_id, now);
-                if !self.send(&crate::workspace::empty_search_matches(
-                    session_id,
-                    harbor_ipc::protocol::SearchStatusDto::Idle,
-                )) {
-                    return;
-                }
-                if !self.send_all(&image_messages) {
-                    return;
-                }
-                if let Some(m) = msg
-                    && !self.send(&m)
-                {
-                    return;
-                }
-                self.broadcast_topology_or_close(topology_changed, false);
             }
             ClientMessage::SetWindowFocused(focused) => {
                 self.client_window_focused = focused;

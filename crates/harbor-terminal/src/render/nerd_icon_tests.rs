@@ -79,19 +79,23 @@ fn assert_geometry(layer: &Text, snap: &TerminalSnapshot, view: &RenderViewport)
             "natural overflow: {r:?}, expected {expected}"
         );
     }
-    // Both native dimensions and the complete atlas UV must survive neighbor changes.
+    // Both native dimensions and the complete atlas UV (packed as Unorm16x4 in
+    // TexturedInstance) must survive neighbor changes.
+    let expected_uv =
+        gpu::pack_unorm16x4([glyph.uv.left, glyph.uv.top, glyph.uv.right, glyph.uv.bottom])
+            .map(|v| f32::from(v) / 65535.0);
     let uv_width = vertices[2].tex_coords[0] - vertices[0].tex_coords[0];
     let uv_height = vertices[2].tex_coords[1] - vertices[0].tex_coords[1];
     assert!(
-        (uv_width - (glyph.uv.right - glyph.uv.left) * (r[2] - r[0]) / glyph.width as f32).abs()
+        (uv_width - (expected_uv[2] - expected_uv[0]) * (r[2] - r[0]) / glyph.width as f32).abs()
             < 0.00001
     );
     assert!(
-        (uv_height - (glyph.uv.bottom - glyph.uv.top) * (r[3] - r[1]) / glyph.height as f32).abs()
+        (uv_height - (expected_uv[3] - expected_uv[1]) * (r[3] - r[1]) / glyph.height as f32).abs()
             < 0.00001
     );
-    assert_eq!(vertices[0].tex_coords, [glyph.uv.left, glyph.uv.top]);
-    assert_eq!(vertices[2].tex_coords, [glyph.uv.right, glyph.uv.bottom]);
+    assert_eq!(vertices[0].tex_coords, [expected_uv[0], expected_uv[1]]);
+    assert_eq!(vertices[2].tex_coords, [expected_uv[2], expected_uv[3]]);
     r
 }
 

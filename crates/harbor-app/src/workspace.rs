@@ -325,6 +325,16 @@ impl WorkspaceUiController {
         self.store.state().read().popups.active().is_some()
     }
 
+    /// Returns whether the currently active popup (if any) permits `request`.
+    pub fn active_popup_admits(&self, request: AppCommandRequest) -> bool {
+        self.store
+            .state()
+            .read()
+            .popups
+            .active()
+            .is_none_or(|popup| popup.admits_command(request))
+    }
+
     pub fn dispatcher(&self) -> harbor_widget::Dispatcher<AppCommandRequest> {
         self.store.dispatcher()
     }
