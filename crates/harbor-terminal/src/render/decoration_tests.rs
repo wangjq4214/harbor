@@ -129,30 +129,12 @@ fn hyperlink_fallback_precedence_and_effective_palette_following() {
         1,
         8,
     );
-    assert_eq!(
-        effective_underline(snap.cell(0, 0), &snap, 0, 0),
-        UnderlineStyle::Single
-    );
-    assert_eq!(
-        effective_underline(snap.cell(0, 1), &snap, 0, 1),
-        UnderlineStyle::Off
-    );
-    assert_eq!(
-        effective_underline(snap.cell(0, 2), &snap, 0, 2),
-        UnderlineStyle::Single
-    );
-    assert_eq!(
-        effective_underline(snap.cell(0, 3), &snap, 0, 3),
-        UnderlineStyle::Single
-    );
-    assert_eq!(
-        effective_underline(snap.cell(0, 4), &snap, 0, 4),
-        UnderlineStyle::Curly
-    );
-    assert_eq!(
-        effective_underline(snap.cell(0, 6), &snap, 0, 6),
-        UnderlineStyle::Single
-    );
+    assert_eq!(effective_underline(snap.cell(0, 0)), UnderlineStyle::Single);
+    assert_eq!(effective_underline(snap.cell(0, 1)), UnderlineStyle::Single);
+    assert_eq!(effective_underline(snap.cell(0, 2)), UnderlineStyle::Single);
+    assert_eq!(effective_underline(snap.cell(0, 3)), UnderlineStyle::Single);
+    assert_eq!(effective_underline(snap.cell(0, 4)), UnderlineStyle::Curly);
+    assert_eq!(effective_underline(snap.cell(0, 6)), UnderlineStyle::Single);
 
     let mut palette = Palette::default();
     palette.normal[1] = harbor_config::Rgba::new(0.2, 0.4, 0.6, 1.0);
