@@ -93,8 +93,14 @@ fn assert_reference(
     );
     assert_eq!(layer.emoji_cells, fresh.emoji_cells);
     assert_eq!(layer.tile_cells, fresh.tile_cells);
-    let actual = read_draw(gpu.device(), gpu.queue(), |p| layer.draw(p));
-    let expected = read_draw(gpu.device(), gpu.queue(), |p| fresh.draw(p));
+    let vp_layout = crate::render::gpu::create_viewport_bind_group_layout(gpu.device());
+    let unclipped = crate::render::gpu::ViewportUniformBuffer::unclipped(gpu.device(), &vp_layout);
+    let actual = read_draw(gpu.device(), gpu.queue(), |p| {
+        layer.draw(p, unclipped.bind_group())
+    });
+    let expected = read_draw(gpu.device(), gpu.queue(), |p| {
+        fresh.draw(p, unclipped.bind_group())
+    });
     assert!(
         actual == expected,
         "incremental output differs from complete reference"

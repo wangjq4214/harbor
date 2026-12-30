@@ -63,6 +63,7 @@ struct ExternalRegistry {
     schedules: HashMap<ExternalDrawId, Arc<ExternalScheduleFn>>,
     ime: HashMap<ExternalDrawId, Arc<ExternalImeFn>>,
     damage: HashMap<ExternalDrawId, Arc<ExternalDamageFn>>,
+    self_clipped: hashbrown::HashSet<ExternalDrawId>,
     ime_active: bool,
     /// Tracks per-draw present eligibility for synchronized output.
     eligible: HashMap<ExternalDrawId, bool>,
@@ -87,6 +88,7 @@ impl ExternalRegistry {
         self.schedules.clear();
         self.ime.clear();
         self.damage.clear();
+        self.self_clipped.clear();
         let mut has_conflict = false;
         for regs in self.by_fiber.values() {
             for (id, handler) in &regs.draws {
@@ -101,12 +103,16 @@ impl ExternalRegistry {
             for (id, provider) in &regs.damage {
                 has_conflict |= self.damage.insert(*id, Arc::clone(provider)).is_some();
             }
+            for &id in &regs.self_clipped {
+                self.self_clipped.insert(id);
+            }
         }
         if has_conflict && let Some(root_id) = root_id {
             self.draws.clear();
             self.schedules.clear();
             self.ime.clear();
             self.damage.clear();
+            self.self_clipped.clear();
             scratch.clear();
             scratch.push(root_id);
             while let Some(fiber_id) = scratch.pop() {
@@ -122,6 +128,9 @@ impl ExternalRegistry {
                     }
                     for (id, provider) in &regs.damage {
                         self.damage.insert(*id, Arc::clone(provider));
+                    }
+                    for &id in &regs.self_clipped {
+                        self.self_clipped.insert(id);
                     }
                 }
                 if let Some(fiber) = arena.get(fiber_id) {
@@ -1002,6 +1011,7 @@ impl Runtime {
                 external_draws: &self.externals.draws,
                 external_damage: &self.externals.damage,
                 external_eligible: &self.externals.eligible,
+                external_self_clipped: &self.externals.self_clipped,
                 auto_tone_darkness: self.auto_tones.darkness_map(),
                 commit,
             },
@@ -1030,6 +1040,7 @@ impl Runtime {
                 external_draws: &self.externals.draws,
                 external_damage: &self.externals.damage,
                 external_eligible: &self.externals.eligible,
+                external_self_clipped: &self.externals.self_clipped,
                 auto_tone_darkness: self.auto_tones.darkness_map(),
                 commit,
             },

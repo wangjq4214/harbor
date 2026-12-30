@@ -37,12 +37,18 @@ pub use remote::RemoteTerminalHandle;
 /// Converts widget external-draw geometry into a terminal-owned [`RenderTarget`].
 pub(crate) fn render_target_from_context(context: &ExternalDrawContext) -> RenderTarget {
     let (origin_x, origin_y, alloc_w, alloc_h) = context.physical_allocation();
+    let (rounded_clip, rounded_clip_hard_edge) = match context.rounded_clip() {
+        Some(c) => (Some((c.rect, c.radii)), c.hard_edge),
+        None => (None, false),
+    };
     RenderTarget::new_with_scale(
         (origin_x, origin_y),
         (alloc_w, alloc_h),
         context.surface_size(),
         context.scale_factor(),
     )
+    .with_rounded_clip(rounded_clip)
+    .with_rounded_clip_hard_edge(rounded_clip_hard_edge)
 }
 
 /// Converts a final logical terminal-panel allocation into its render target and PTY grid.
@@ -1022,6 +1028,7 @@ pub fn terminal_widget(bridge: TerminalWidgetBridge) -> ExternalSurface {
         .on_input(Arc::clone(&bridge.on_input))
         .on_unmount(Arc::clone(&bridge.on_unmount))
         .cursor_with(Arc::clone(&bridge.cursor))
+        .self_clipped_rounded_corners(true)
 }
 
 /// Attach product focus intent without making the generic surface interpret pane IDs.
