@@ -2,10 +2,11 @@
 
 **Status:** Active
 **Date:** 2026-12-23
-**Applies to:** `crates/harbor-server/src/workspace/topology.rs`, `crates/harbor-app/src/scratchpad.rs`, `crates/harbor-app-ui/src/scratchpad.rs`
+**Applies to:** `crates/harbor-server/src/workspace/scratchpad.rs`, `crates/harbor-app/src/scratchpad.rs`, `crates/harbor-app-ui/src/scratchpad.rs`
 **Enforced by:** `crates/harbor-server/src/workspace/tests.rs`, `crates/harbor-app-ui/src/workspace/tests/scratchpad.rs`
 **Revisit when:** Scratchpad persists across cold restarts or participates directly in PopupSlot.
 **Extends:** [ADR 0063](./0063-root-composable-escape-and-quiet-configuration-notices.md), [ADR 0069](./0069-command-palette-source-aware-availability-and-focus.md), [ADR 0070](./0070-shared-application-glass-presets-with-local-overrides.md), [ADR 0076](./0076-native-liquid-glass-material-port.md), [ADR 0077](./0077-extensible-exclusive-application-popups.md), [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0116](./0116-prefer-view-macro-for-application-ui-composition.md), [ADR 0121](./0121-application-appearance-presets-and-accessibility-fallbacks.md), [ADR 0125](./0125-shared-terminal-render-resources-and-lazy-pane-lifecycle.md), [ADR 0130](./0130-widget-runtime-driven-animation-api.md), [ADR 0132](./0132-opt-in-workspace-layout-and-session-restoration.md)
+**Note (2026-12-30):** Scratchpad lifecycle actions moved from `workspace/topology.rs` into `crates/harbor-server/src/workspace/scratchpad.rs` with unchanged isolation and tab-promotion semantics.
 
 ## Context
 

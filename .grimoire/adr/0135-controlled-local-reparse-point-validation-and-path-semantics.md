@@ -2,10 +2,11 @@
 
 **Status:** Active
 **Date:** 2026-12-23
-**Applies to:** `crates/harbor-pty/src/local_directory.rs`, `crates/harbor-server/src/workspace/topology.rs`
+**Applies to:** `crates/harbor-pty/src/local_directory.rs`, `crates/harbor-server/src/workspace/groups.rs`
 **Enforced by:** `crates/harbor-pty/src/tests.rs`, `crates/harbor-server/src/workspace/tests.rs`
 **Revisit when:** Windows CWD path validation reverts to blanket reparse rejection or state files relax reparse rejection.
 **Extends:** [ADR 0106](./0106-independent-session-profiles-and-explicit-osc7-launch-policy.md), [ADR 0123](./0123-vertical-tab-groups-directory-inheritance-and-persistence.md), [ADR 0128](./0128-osc99-working-directory-and-active-pane-inheritance.md), [ADR 0132](./0132-opt-in-workspace-layout-and-session-restoration.md).
+**Note (2026-12-30):** Hover-merge (`GroupActionDto::CreateFromTabs`) moved from `workspace/topology.rs` into `crates/harbor-server/src/workspace/groups.rs` with unchanged logical vs. canonical path semantics.
 
 ## Context
 

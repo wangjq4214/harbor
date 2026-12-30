@@ -239,7 +239,7 @@ impl ServerWorkspace {
         };
 
         let (new_pane, new_session) = self.split_pane_with_profile(
-            super::topology::SplitSpec {
+            super::panes::SplitSpec {
                 tab_id,
                 target_pane: pane_id,
                 axis: direction,

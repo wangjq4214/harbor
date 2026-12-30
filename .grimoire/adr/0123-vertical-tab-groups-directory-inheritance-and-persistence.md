@@ -2,11 +2,12 @@
 
 **Status:** Active
 **Date:** 2026-12-18
-**Applies to:** `crates/harbor-server/src/group_state.rs`, `crates/harbor-server/src/workspace/topology.rs`, `crates/harbor-app-ui/src/tab_rail.rs`
+**Applies to:** `crates/harbor-server/src/group_state.rs`, `crates/harbor-server/src/workspace/groups.rs`, `crates/harbor-server/src/workspace/tabs.rs`, `crates/harbor-app-ui/src/tab_rail.rs`
 **Enforced by:** `crates/harbor-server/src/workspace/tests.rs`, `crates/harbor-app-ui/src/workspace/tests/tab_groups.rs`
 **Revisit when:** Tab groups become multi-window workspaces or persisted group definitions move into config.toml.
 **Extends:** [ADR 0106](./0106-independent-session-profiles-and-explicit-osc7-launch-policy.md), [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0122](./0122-home-directory-launch-fallback-and-tilde-expansion.md).
 **Extended by:** [ADR 0128](./0128-osc99-working-directory-and-active-pane-inheritance.md) (prioritizes active-pane validated local OSC 9;9/OSC 7 CWD over `group.default_directory` when opening a new tab inside the active pane's own group, and uses `group.default_directory` as split fallback); [ADR 0131](./0131-dev-and-named-instance-server-isolation.md) (isolates `tab-groups.json` persistence for debug-dev and explicit named instances so they do not pollute `~/.harbor/tab-groups.json`); [ADR 0135](./0135-controlled-local-reparse-point-validation-and-path-semantics.md) (controlled local reparse-point validation preserving logical path naming for hover-merge); [ADR 0136](./0136-split-pane-source-shell-inheritance-and-wsl-git-bash-paths.md) (preserves `group.default_directory > initial_directory` split precedence and aligns Git Bash `/c/...` translation across same-group new tabs and hover-merge).
+**Note (2026-12-30):** Tab-group actions and tab/topology projection moved from `workspace/topology.rs` into `crates/harbor-server/src/workspace/groups.rs` and `crates/harbor-server/src/workspace/tabs.rs` with unchanged group persistence and directory inheritance.
 
 ## Context
 

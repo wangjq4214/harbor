@@ -2,13 +2,14 @@
 
 **Status:** Active
 **Date:** 2026-10-14
-**Applies to:** `crates/harbor-config/src/parse.rs`, `crates/harbor-server/src/workspace/commands.rs`, `crates/harbor-terminal/src/configuration.rs`
+**Applies to:** `crates/harbor-config/src/parse.rs`, `crates/harbor-server/src/workspace/config.rs`, `crates/harbor-terminal/src/configuration.rs`
 **Enforced by:** `crates/harbor-config/tests/live_candidates.rs`, `crates/harbor-server/src/workspace/tests.rs`
 **Revisit when:** Live configuration reload permits partial candidate acceptance or alters OSC baseline-plus-override precedence.
 **Supersedes in part:** [ADR 0053](./0053-bounded-session-osc-palette-policy.md) (advances the reset baseline on successful reload while preserving explicit OSC RGB overrides).
 **Superseded in part by:** [ADR 0063](./0063-root-composable-escape-and-quiet-configuration-notices.md) (quiet notification policy for absent files and routine reloads).
 **Superseded in part by:** [ADR 0142](./0142-independent-terminal-and-ui-font-fallback-chains.md) (replaces the terminal-only font restriction with independent `[font]` and `[font.ui]` font configuration, fallback chains, and live reload).
 **Amended in part by:** [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md) (client-server reload split: `harbor-server` applies `clipboard.osc52_write` live on reload and decouples font-metric resize across IPC).
+**Note (2026-12-30):** Live config reload (`apply_settings`, `reload_config_from_disk`) moved from `workspace/commands.rs` into `crates/harbor-server/src/workspace/config.rs` with unchanged atomic validation and OSC baseline behavior.
 
 ## Context
 

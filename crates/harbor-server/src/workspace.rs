@@ -20,19 +20,24 @@ use harbor_terminal::{Terminal, TerminalSize, TerminalUpdate};
 use crate::notification_rate_limit::NotificationRateLimiter;
 
 mod commands;
+mod config;
 mod control;
+mod groups;
 mod launch;
 mod pane_tree;
+mod panes;
 mod path_escape;
 mod persistence;
 mod project_launch;
+mod resize;
 mod restore;
 mod resume;
+mod scratchpad;
 mod search;
 pub(crate) use search::empty_search_matches;
 mod session;
 mod shell_inherit;
-mod topology;
+mod tabs;
 mod topology_state;
 
 const DEFAULT_ROWS: usize = 24;
