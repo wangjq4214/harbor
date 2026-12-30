@@ -18,8 +18,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IDI_APPLICATION, LoadIconW, MF_SEPARATOR, MF_STRING, MSG, PM_NOREMOVE, PeekMessageW,
     PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow,
     SetWindowLongPtrW, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
-    TranslateMessage, UnregisterClassW, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK,
-    WM_LBUTTONUP, WM_NCCREATE, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+    TranslateMessage, UnregisterClassW, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY,
+    WM_ENDSESSION, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCCREATE, WM_NULL, WM_QUERYENDSESSION,
+    WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
 use windows::core::PCWSTR;
 
@@ -326,6 +327,24 @@ unsafe extern "system" fn tray_wnd_proc(
                 state.remove_icon(hwnd);
                 unsafe {
                     let _ = DestroyWindow(hwnd);
+                }
+                return LRESULT(0);
+            }
+            WM_CLOSE => {
+                state.remove_icon(hwnd);
+                state.dispatch(TrayAction::Quit);
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                return LRESULT(0);
+            }
+            WM_QUERYENDSESSION => {
+                return LRESULT(1);
+            }
+            WM_ENDSESSION => {
+                if wparam.0 != 0 {
+                    state.remove_icon(hwnd);
+                    state.dispatch(TrayAction::Quit);
                 }
                 return LRESULT(0);
             }

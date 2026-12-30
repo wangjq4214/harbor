@@ -5,7 +5,7 @@
 **Applies to:** `crates/harbor-config/src/paths.rs`, `installer/windows/Harbor.wxs`, `scripts/packaging/package_windows.ps1`
 **Enforced by:** `scripts/tests/test_package_windows.ps1`, `crates/harbor-config/src/tests.rs`
 **Revisit when:** Installer scope rules, harbor.portable isolation, or bundled ConPTY architecture coverage change.
-**Extended by:** [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md) (`harbor.portable` also scopes the client-server Named Pipe, and distributions ship `harbor-server.exe` alongside `harbor.exe`).
+**Extended by:** [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md) (`harbor.portable` also scopes the client-server Named Pipe, and distributions ship `harbor-server.exe` alongside `harbor.exe`); [ADR 0151](./0151-windows-msi-upgrade-detection-uninstall-and-restart-manager.md) (pre-UI single-scope upgrade detection, `InstallDir` persistence, Start Menu uninstall shortcut / ARP metadata, `MSIFASTINSTALL=7`, and Restart Manager daemon shutdown).
 
 ## Context
 
