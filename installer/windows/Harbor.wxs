@@ -66,7 +66,7 @@
 
     <!-- Scope selection precedes LaunchConditions and FindRelatedProducts, so
          upgrade discovery and scope checks see the final context without violating ICE27. -->
-    <SetProperty Id="ALLUSERS" Value="" Before="LaunchConditions"
+    <SetProperty Id="ALLUSERS" Value="" Before="FindRelatedProducts"
                  Condition="NOT Installed AND ALLUSERS=2 AND MSIINSTALLPERUSER=1" />
     <InstallUISequence>
       <AppSearch Before="HarborAutoDetectUserScope" />
@@ -98,7 +98,6 @@
     <Property Id="ARPHELPLINK" Value="https://github.com/wangjq4214/harbor/issues" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/wangjq4214/harbor" />
     <Property Id="ARPCOMMENTS" Value="Harbor Windows terminal emulator" />
-    <Property Id="ARPNOMODIFY" Value="1" />
     <SetProperty Id="ARPINSTALLLOCATION" Value="[APPLICATIONFOLDER]" After="CostFinalize" />
     <Icon Id="HarborIcon.exe" SourceFile="$(var.PayloadDirectory)\harbor.exe" />
     <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="APPLICATIONFOLDER" />
