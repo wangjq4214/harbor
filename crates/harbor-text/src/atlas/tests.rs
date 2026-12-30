@@ -92,7 +92,7 @@ fn incremental_packing_preserves_order_pixels_and_metric_only_glyphs() {
     ];
     let mut store = AtlasStore::new();
     assert!(store.add_incremental(&glyphs));
-    assert_eq!(store.height(), 2);
+    assert_eq!(store.height(), 3);
     assert_eq!(store.shelf_count(), 1);
     for (glyph, x) in glyphs.iter().zip([0, 4, 7]) {
         let placed = store.glyph(glyph.key).unwrap();
@@ -121,10 +121,10 @@ fn incremental_overflow_keeps_partial_placements_until_rebuild() {
     assert!(!store.add_incremental(&[added, oversized]));
     assert_eq!(
         store.height(),
-        2,
+        3,
         "failed batches leave reported height unchanged"
     );
-    assert_eq!(store.glyph(added_key).unwrap().atlas_y, 2);
+    assert_eq!(store.glyph(added_key).unwrap().atlas_y, 3);
     assert!(store.glyph(oversized_key).is_none());
 }
 
@@ -136,7 +136,7 @@ fn rebuild_sorts_by_height_clears_pixels_and_stops_when_full() {
     assert!(store.add_incremental(&[old]));
     let small = rasterized_rect(2, 1, 1);
     let small_key = small.key;
-    let full = rasterized_rect(3, MAX_ATLAS_SIZE as usize - 1, MAX_ATLAS_SIZE as usize);
+    let full = rasterized_rect(3, MAX_ATLAS_SIZE as usize - 1, MAX_ATLAS_SIZE as usize - 1);
     let full_key = full.key;
     store.rebuild(vec![small, full]);
     assert_eq!(store.len(), 1);
@@ -158,7 +158,7 @@ fn retaining_repack_reports_eviction_and_keeps_resolution_cache() {
     let size = FontSize::new(fonts.size()).unwrap();
     atlas.rasterize_new(&fonts, &['A']);
     let old_key = atlas.glyph_by_char('A').unwrap().key;
-    let mut full = rasterized_rect(1, MAX_ATLAS_SIZE as usize - 1, MAX_ATLAS_SIZE as usize);
+    let mut full = rasterized_rect(1, MAX_ATLAS_SIZE as usize - 1, MAX_ATLAS_SIZE as usize - 1);
     full.key = old_key;
     atlas.store.rebuild(vec![full]);
 
@@ -185,7 +185,7 @@ fn retaining_repack_preserves_result_order_but_deduplicates_placements() {
     let old_key = expect_key(fonts.resolve('A', size.get(), FontStyle::REGULAR));
     let new_key = expect_key(fonts.resolve('X', size.get(), FontStyle::REGULAR));
     let mut atlas = GlyphAtlas::new();
-    let mut full = rasterized_rect(1, MAX_ATLAS_SIZE as usize - 1, MAX_ATLAS_SIZE as usize);
+    let mut full = rasterized_rect(1, MAX_ATLAS_SIZE as usize - 1, MAX_ATLAS_SIZE as usize - 1);
     full.key = old_key;
     atlas.store.rebuild(vec![full]);
     let retained = [new_key, old_key, old_key];
@@ -697,7 +697,7 @@ fn atlas_grows_by_powers_of_two_and_updates_uvs_and_ascii_cache() {
     );
 
     // Fill remaining 512x512 capacity with a synthetic glyph so the next glyph forces 512 -> 1024.
-    let filler_512 = rasterized_rect(900_001, 510, 512 - a_before.height as usize);
+    let filler_512 = rasterized_rect(900_001, 510, 510 - a_before.height as usize);
     assert!(matches!(
         atlas.store.add_incremental_or_grow(&[filler_512]),
         AddOutcome::Incremental
@@ -737,4 +737,100 @@ fn atlas_grows_by_powers_of_two_and_updates_uvs_and_ascii_cache() {
         AddOutcome::Full
     ));
     assert_eq!(atlas.side(), MAX_ATLAS_SIZE);
+}
+
+#[test]
+fn terminal_cjk_routing_is_script_specific() {
+    for ch in "置𠀀あカ한ㄅ".chars() {
+        assert!(is_cjk_script(ch), "{ch}");
+    }
+    for ch in "A9ΩЖéشא😀→\u{e0b0}\u{301}".chars() {
+        assert!(!is_cjk_script(ch), "{ch}");
+    }
+}
+
+#[test]
+fn terminal_mixed_styles_keep_scalar_bitmaps_and_survive_repack() {
+    let fonts = test_font_book();
+    let mut atlas = GlyphAtlas::for_terminal();
+    let mut chars = vec![('A', FontStyle::REGULAR), ('A', FontStyle::ITALIC)];
+    for ch in ['中', 'Ω'] {
+        for style in [FontStyle::REGULAR, FontStyle::ITALIC] {
+            if let GlyphResolution::Available(_) = fonts.resolve(ch, FONT_SIZE, style) {
+                chars.push((ch, style));
+            }
+        }
+    }
+    let first = atlas.rasterize_styled(&fonts, &chars);
+    assert!(atlas.rasterize_styled(&fonts, &chars).uploads.is_empty());
+    let mut expected = Vec::new();
+    for &(ch, style) in &chars {
+        let glyph = atlas.glyph_by_char_styled(ch, style).unwrap();
+        assert_eq!(glyph.key.style, style);
+        let native = ch == '中' && style == FontStyle::REGULAR;
+        assert_eq!(
+            atlas.terminal_cjk.as_ref().unwrap().contains(&glyph.key),
+            native
+        );
+        let upload = first
+            .uploads
+            .iter()
+            .find(|u| (u.atlas_x, u.atlas_y) == (glyph.atlas_x, glyph.atlas_y))
+            .unwrap();
+        if !native {
+            let (bounds, pixels) = fonts.rasterize_from_key(glyph.key);
+            assert_eq!(upload.pixels, pixels, "{ch} {style:?}");
+            assert_eq!(
+                (glyph.bearing_x, glyph.bearing_y),
+                (bounds.bearing_x, bounds.bearing_y)
+            );
+        }
+        expected.push((glyph.key, upload.pixels.clone()));
+    }
+    let uploads = atlas.rebuild_by_keys(&fonts, &first.new_keys);
+    for (key, pixels) in expected {
+        let g = atlas.glyph(key).unwrap();
+        let upload = uploads
+            .iter()
+            .find(|u| (u.atlas_x, u.atlas_y) == (g.atlas_x, g.atlas_y))
+            .unwrap();
+        assert_eq!(upload.pixels, pixels);
+    }
+}
+
+#[test]
+fn rasterize_styled_caches_regular_and_italic_distinctly_in_ascii_cache() {
+    let fonts = test_font_book();
+    let mut atlas = GlyphAtlas::new();
+    let result = atlas.rasterize_styled(
+        &fonts,
+        &[
+            ('a', FontStyle::REGULAR),
+            ('a', FontStyle::ITALIC),
+            ('a', FontStyle::ITALIC),
+        ],
+    );
+    assert_eq!(result.new_keys.len(), 2);
+    let regular = *atlas
+        .glyph_by_char_styled('a', FontStyle::REGULAR)
+        .expect("regular 'a' cached");
+    let italic = *atlas
+        .glyph_by_char_styled('a', FontStyle::ITALIC)
+        .expect("italic 'a' cached");
+    assert_eq!(regular.key, atlas.glyph_by_char('a').unwrap().key);
+    assert_ne!(regular.key, italic.key);
+    assert!(
+        regular.atlas_x != italic.atlas_x || regular.atlas_y != italic.atlas_y,
+        "regular and italic glyphs must occupy distinct atlas slots"
+    );
+    assert_eq!(
+        atlas.ascii_cache[usize::from(b'a' - 0x20)].unwrap().key,
+        regular.key
+    );
+    assert_eq!(
+        atlas.ascii_italic_cache[usize::from(b'a' - 0x20)]
+            .unwrap()
+            .key,
+        italic.key
+    );
 }

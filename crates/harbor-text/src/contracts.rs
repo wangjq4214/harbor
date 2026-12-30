@@ -72,6 +72,7 @@ pub struct FontStyle(u8);
 
 impl FontStyle {
     pub const REGULAR: Self = Self(0);
+    pub const ITALIC: Self = Self(1);
 
     pub const fn new(value: u8) -> Self {
         Self(value)
@@ -79,6 +80,10 @@ impl FontStyle {
 
     pub const fn get(self) -> u8 {
         self.0
+    }
+
+    pub const fn is_italic(self) -> bool {
+        (self.0 & Self::ITALIC.0) != 0
     }
 }
 
