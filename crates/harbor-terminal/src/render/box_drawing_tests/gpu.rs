@@ -590,7 +590,6 @@ fn gpu_demand_bounded_boxes_reclaim_content_and_resize_without_stale_paint() {
         );
         assert_eq!(layer.geometry.buffers(), warm);
         sparse.cells[16] = cell('╳');
-        let unchanged = layer.geometry.buffers()[0].clone();
         let writes = crate::render::observations::buffer_write_bytes(|| {
             layer.prepare_with_dirty(
                 gpu,
@@ -604,7 +603,26 @@ fn gpu_demand_bounded_boxes_reclaim_content_and_resize_without_stale_paint() {
             );
         });
         assert!(writes > 0 && writes < old_d);
-        assert_eq!(layer.geometry.buffers()[0], unchanged);
+        let (d2, g2, c2) = layer.geometry.storage_bytes();
+        assert!(g2 <= 4 * d2 && c2 <= 4 * d2);
+        compare_dense(&layer, &sparse);
+        // Same-or-smaller edit reuses the coalesced GPU buffer in place without reallocation.
+        sparse.cells[16] = cell('─');
+        let stable = layer.geometry.buffers()[0].clone();
+        let reuse_writes = crate::render::observations::buffer_write_bytes(|| {
+            layer.prepare_with_dirty(
+                gpu,
+                &sparse,
+                &[DirtyRange {
+                    row: 1,
+                    start_col: 0,
+                    end_col: 1,
+                }],
+                &view,
+            );
+        });
+        assert!(reuse_writes > 0 && reuse_writes < old_d);
+        assert_eq!(layer.geometry.buffers()[0], stable);
         compare_dense(&layer, &sparse);
         for (rows, cols) in [(16, 8), (2, 4), (8, 16)] {
             let resized = snapshot("╭─", rows, cols);
