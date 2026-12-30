@@ -28,18 +28,10 @@ struct VertexInput {
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) tex_coords: vec2<f32>,
-    @location(1) color: vec4<f32>,
+    @location(1) @interpolate(flat) color: vec4<f32>,
 }
 @group(0) @binding(0) var glyph_atlas: texture_2d<f32>;
 @group(0) @binding(1) var glyph_sampler: sampler;
-@vertex
-fn vs_main(in: VertexInput) -> VertexOutput {
-    var out: VertexOutput;
-    out.position = vec4<f32>(in.position, 0.0, 1.0);
-    out.tex_coords = in.tex_coords;
-    out.color = in.color;
-    return out;
-}
 fn srgb_to_linear(v: vec3<f32>) -> vec3<f32> {
     let clamped = max(v, vec3<f32>(0.0));
     return select(
@@ -48,15 +40,26 @@ fn srgb_to_linear(v: vec3<f32>) -> vec3<f32> {
         clamped > vec3<f32>(0.04045),
     );
 }
+@vertex
+fn vs_main(in: VertexInput) -> VertexOutput {
+    var out: VertexOutput;
+    out.position = vec4<f32>(in.position, 0.0, 1.0);
+    out.tex_coords = in.tex_coords;
+    out.color = in.color;
+    return out;
+}
+@vertex
+fn vs_main_srgb(in: VertexInput) -> VertexOutput {
+    var out: VertexOutput;
+    out.position = vec4<f32>(in.position, 0.0, 1.0);
+    out.tex_coords = in.tex_coords;
+    out.color = vec4<f32>(srgb_to_linear(in.color.rgb), in.color.a);
+    return out;
+}
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let alpha = textureSample(glyph_atlas, glyph_sampler, in.tex_coords).r;
     return vec4<f32>(in.color.rgb, in.color.a * alpha);
-}
-@fragment
-fn fs_main_srgb(in: VertexOutput) -> @location(0) vec4<f32> {
-    let alpha = textureSample(glyph_atlas, glyph_sampler, in.tex_coords).r;
-    return vec4<f32>(srgb_to_linear(in.color.rgb), in.color.a * alpha);
 }
 "#;
 
@@ -298,6 +301,11 @@ pub struct Text {
     dirty: bool,
     rows: usize,
     cols: usize,
+    ring_head: usize,
+    prev_cells: Option<crate::snapshot::SnapshotCells>,
+    prev_view_start: u64,
+    prev_is_alt: bool,
+    prev_selection: Option<super::selection::VisibleSelection>,
     palette: Palette,
     selection: Option<super::selection::VisibleSelection>,
     pub(super) sequences: super::sequence::SequenceLayer,
@@ -412,7 +420,7 @@ impl Text {
             let viewport_uniform = gpu::ViewportUniformBuffer::new(
                 gpu.device(),
                 &state.viewport_bind_group_layout,
-                gpu::ViewportUniform::from_viewport(viewport),
+                gpu::ViewportUniform::from_viewport_ring(viewport, rows as u32, cols as u32, 0),
             );
             (
                 state.metrics,
@@ -443,6 +451,11 @@ impl Text {
             dirty: true,
             rows,
             cols,
+            ring_head: 0,
+            prev_cells: Some(snap.cells.clone()),
+            prev_view_start: snap.view_start_generation(),
+            prev_is_alt: snap.is_alt,
+            prev_selection: None,
             palette,
             selection: None,
             sequences,
@@ -615,16 +628,19 @@ impl Text {
         Self::append_range_instances_with_atlas(
             &ctx,
             range,
+            range.row,
             &mut instances,
             &mut cell_non_empty,
             &mut row_glyph_counts,
         );
-        instances_to_vertices(&instances, viewport)
+        let y_shift = range.row as f32 * viewport.line_height;
+        instances_to_vertices_with_y(&instances, viewport, y_shift)
     }
 
     fn append_range_instances_with_atlas(
         ctx: &TextPassContext<'_>,
         range: &DirtyRange,
+        phys_row: usize,
         instances: &mut Vec<TexturedInstance>,
         cell_non_empty: &mut [bool],
         row_glyph_counts: &mut [u16],
@@ -639,26 +655,28 @@ impl Text {
             snap,
             viewport,
         } = *ctx;
-        let (ox, oy) = viewport.allocation_origin;
+        let (ox, _oy) = viewport.allocation_origin;
         instances.reserve(range.end_col - range.start_col);
         let row_cells = snap.row(range.row);
         let has_tiles = sequences.has_tiles();
         let has_emojis = sequences.has_emojis();
-        let row_base = range.row * snap.cols;
-        let mut update_occupancy = |idx: usize, non_empty: bool| {
+        let display_row_base = range.row * snap.cols;
+        let phys_row_base = phys_row * snap.cols;
+        let mut update_occupancy = |col: usize, non_empty: bool| {
+            let idx = phys_row_base + col;
             let prev = cell_non_empty[idx];
             if prev != non_empty {
                 cell_non_empty[idx] = non_empty;
                 if non_empty {
-                    row_glyph_counts[range.row] = row_glyph_counts[range.row].saturating_add(1);
+                    row_glyph_counts[phys_row] = row_glyph_counts[phys_row].saturating_add(1);
                 } else {
-                    row_glyph_counts[range.row] = row_glyph_counts[range.row].saturating_sub(1);
+                    row_glyph_counts[phys_row] = row_glyph_counts[phys_row].saturating_sub(1);
                 }
             }
         };
         for (offset, cell) in row_cells[range.start_col..range.end_col].iter().enumerate() {
             let col = range.start_col + offset;
-            let idx = row_base + col;
+            let idx = display_row_base + col;
             let selected = selection.is_some_and(|selection| selection.contains(range.row, col));
             if (has_tiles && sequences.is_suppressed(idx))
                 || crate::layout::preedit_spans_cover_cell(
@@ -669,7 +687,7 @@ impl Text {
                 )
             {
                 instances.push(TexturedInstance::default());
-                update_occupancy(idx, false);
+                update_occupancy(col, false);
                 continue;
             }
             let is_ascii_ordinary =
@@ -683,9 +701,11 @@ impl Text {
                 && glyph.width > 0
                 && glyph.height > 0
             {
-                let (cell_x, cell_y) = viewport.cell_pos(range.row, col);
+                let (cell_x, _cell_y) = viewport.cell_pos(range.row, col);
                 let local_x = cell_x - ox;
-                let local_y = cell_y - oy;
+                // Row-0-relative y: GLYPH_INSTANCE_SHADER adds `display_row * line_height`
+                // so scrollback / full-screen scrolling rotates `ring_head` in O(1).
+                let local_y = viewport.padding;
                 let baseline = local_y + metrics.ascent.ceil();
                 let is_emoji = has_emojis && sequences.is_emoji_cell(idx);
                 let is_icon =
@@ -727,10 +747,10 @@ impl Text {
                     };
                     if let Some(inst) = inst {
                         instances.push(inst);
-                        update_occupancy(idx, true);
+                        update_occupancy(col, true);
                     } else {
                         instances.push(TexturedInstance::default());
-                        update_occupancy(idx, false);
+                        update_occupancy(col, false);
                     }
                     continue;
                 }
@@ -743,11 +763,11 @@ impl Text {
                     cell.attrs.contains(CellAttrs::ITALIC),
                     color,
                 ));
-                update_occupancy(idx, true);
+                update_occupancy(col, true);
                 continue;
             }
             instances.push(TexturedInstance::default());
-            update_occupancy(idx, false);
+            update_occupancy(col, false);
         }
     }
 
@@ -766,6 +786,7 @@ impl Text {
                     start_col: 0,
                     end_col: ctx.snap.cols,
                 },
+                row,
                 instances,
                 cell_non_empty,
                 row_glyph_counts,
@@ -799,7 +820,17 @@ impl Text {
             &mut cell_non_empty,
             &mut row_glyph_counts,
         );
-        instances_to_vertices(&instances, viewport)
+        let mut verts = Vec::with_capacity(instances.len() * 6);
+        let surface = viewport.surface_dimensions();
+        for (i, inst) in instances.iter().enumerate() {
+            let row = i.checked_div(snap.cols).unwrap_or(0);
+            let origin = (
+                viewport.allocation_origin.0,
+                viewport.allocation_origin.1 + row as f32 * viewport.line_height,
+            );
+            verts.extend_from_slice(&instance_to_quad(inst, origin, surface));
+        }
+        verts
     }
 
     pub(super) fn create_pipeline(
@@ -807,17 +838,18 @@ impl Text {
         format: wgpu::TextureFormat,
         bind_group_layout: &wgpu::BindGroupLayout,
     ) -> wgpu::RenderPipeline {
-        let fs_entry = if format.is_srgb() {
-            "fs_main_srgb"
+        let vs_entry = if format.is_srgb() {
+            "vs_main_srgb"
         } else {
-            "fs_main"
+            "vs_main"
         };
-        gpu::textured_pipeline(
+        gpu::textured_pipeline_with_vs(
             device,
             format,
             bind_group_layout,
             SHADER,
-            fs_entry,
+            vs_entry,
+            "fs_main",
             wgpu::BlendState::ALPHA_BLENDING,
             "terminal textured pipeline",
         )
@@ -885,6 +917,145 @@ impl Text {
         let scalar_rev_changed = self.last_scalar_revision != state.scalar_atlas.revision();
         if scalar_rev_changed {
             self.dirty = true;
+        }
+
+        // Fast scroll-ring path: when only the viewport generation shifted and
+        // surviving rows share identical `Arc<[Cell]>` slices, rotate `ring_head`
+        // in the GPU uniform and rasterize/upload only the newly exposed rows.
+        if !resized
+            && !self.dirty
+            && !font_changed
+            && !scalar_rev_changed
+            && !snap.is_alt
+            && !self.prev_is_alt
+            && self.selection.is_none()
+            && self.prev_selection.is_none()
+            && preedit.is_none()
+            && self.preedit_spans.is_empty()
+            && self.sequences.is_empty()
+            && self.cell_overlays.is_empty()
+            && let Some(prev) = &self.prev_cells
+        {
+            let next_start = snap.view_start_generation();
+            let delta = next_start as i64 - self.prev_view_start as i64;
+            if delta != 0 && delta.unsigned_abs() < snap.rows as u64 {
+                let mut scroll_dirty = Vec::new();
+                for r in 0..snap.rows {
+                    let old_r = r as i64 + delta;
+                    let unchanged = old_r >= 0
+                        && (old_r as usize) < snap.rows
+                        && snap.cells.row_ptr_eq(r, prev, old_r as usize);
+                    if !unchanged {
+                        scroll_dirty.push(DirtyRange {
+                            row: r,
+                            start_col: 0,
+                            end_col: snap.cols,
+                        });
+                    }
+                }
+                if scroll_dirty.len() < snap.rows / 2 {
+                    let prev_ring = self.ring_head;
+                    let next_ring =
+                        (self.ring_head as i64 + delta).rem_euclid(self.rows as i64) as usize;
+                    let scalar_changed = Self::rasterize_frame_chars(
+                        &mut self.dirty,
+                        &mut self.last_scalar_revision,
+                        gpu,
+                        state,
+                        snap,
+                        &scroll_dirty,
+                        None,
+                        false,
+                        false,
+                    );
+                    if !self.dirty {
+                        self.ring_head = next_ring;
+                        self.viewport_uniform.sync_uniform(
+                            gpu,
+                            gpu::ViewportUniform::from_viewport_ring(
+                                viewport,
+                                self.rows as u32,
+                                self.cols as u32,
+                                self.ring_head as u32,
+                            ),
+                        );
+                        let extra = self.sequences.prepare_with_dirty(
+                            gpu,
+                            SequenceView {
+                                fonts: &state.fonts,
+                                scalar: &state.scalar_atlas,
+                                snap,
+                                viewport,
+                                palette: &self.palette,
+                                scale: self.raster_scale,
+                            },
+                            SequenceDamage {
+                                dirty: &scroll_dirty,
+                                preedit_spans: &[],
+                                force_full: false,
+                                scalar_changed,
+                            },
+                        );
+                        if !extra.is_empty() {
+                            extend_merged_dirty_ranges(&mut scroll_dirty, extra);
+                        }
+                        self.cell_overlays.prepare(
+                            gpu,
+                            snap,
+                            OverlayView {
+                                atlas: &state.scalar_atlas,
+                                metrics: &self.metrics,
+                                palette: &self.palette,
+                                viewport,
+                            },
+                            OverlayDamage {
+                                suppressed: self.sequences.suppressed_cells(),
+                                preedit_spans: &[],
+                                dirty: &scroll_dirty,
+                                force_full: false,
+                            },
+                        );
+                        let instances = &mut state.textured_instance_staging;
+                        instances.clear();
+                        let text_ctx = TextPassContext {
+                            metrics: &self.metrics,
+                            palette: &self.palette,
+                            selection: None,
+                            sequences: &self.sequences,
+                            preedit_spans: &[],
+                            atlas: &state.scalar_atlas,
+                            snap,
+                            viewport,
+                        };
+                        let plan = gpu::UploadPlan {
+                            mode: UploadMode::Incremental,
+                            dirty_range_count: scroll_dirty.len(),
+                            dirty_cells: scroll_dirty.len() * snap.cols,
+                            dirty_bytes: scroll_dirty.len() * snap.cols * bytes_per_cell,
+                            full_bytes: snap.rows * snap.cols * bytes_per_cell,
+                        };
+                        Self::upload_text_instances(
+                            gpu,
+                            &self.instance_buffer,
+                            &text_ctx,
+                            instances,
+                            &mut self.cell_non_empty,
+                            &mut self.row_glyph_counts,
+                            self.ring_head,
+                            &scroll_dirty,
+                            false,
+                            plan,
+                        );
+                        self.prev_cells = Some(snap.cells.clone());
+                        self.prev_view_start = next_start;
+                        self.prev_is_alt = snap.is_alt;
+                        self.prev_selection = None;
+                        return;
+                    }
+                    // Atlas growth/eviction dirtied the whole layer; reset ring and rebuild full.
+                    self.ring_head = prev_ring;
+                }
+            }
         }
 
         let projection_dirty = self.dirty || resized;
@@ -986,7 +1157,23 @@ impl Text {
             resized || self.dirty,
         );
         if !resized && plan.mode == UploadMode::None {
+            self.prev_cells = Some(snap.cells.clone());
+            self.prev_view_start = snap.view_start_generation();
+            self.prev_is_alt = snap.is_alt;
+            self.prev_selection = self.selection;
             return;
+        }
+        if resized || plan.mode == UploadMode::Full {
+            self.ring_head = 0;
+            self.viewport_uniform.sync_uniform(
+                gpu,
+                gpu::ViewportUniform::from_viewport_ring(
+                    viewport,
+                    snap.rows as u32,
+                    snap.cols as u32,
+                    0,
+                ),
+            );
         }
 
         let instances = &mut state.textured_instance_staging;
@@ -1008,6 +1195,7 @@ impl Text {
             instances,
             &mut self.cell_non_empty,
             &mut self.row_glyph_counts,
+            self.ring_head,
             dirty_ranges,
             resized,
             plan,
@@ -1016,6 +1204,10 @@ impl Text {
             self.rows = snap.rows;
             self.cols = snap.cols;
         }
+        self.prev_cells = Some(snap.cells.clone());
+        self.prev_view_start = snap.view_start_generation();
+        self.prev_is_alt = snap.is_alt;
+        self.prev_selection = self.selection;
         self.dirty = false;
     }
 
@@ -1025,7 +1217,15 @@ impl Text {
         snap: &TerminalSnapshot,
         viewport: &RenderViewport,
     ) -> bool {
-        self.viewport_uniform.sync(gpu, viewport);
+        self.viewport_uniform.sync_uniform(
+            gpu,
+            gpu::ViewportUniform::from_viewport_ring(
+                viewport,
+                snap.rows as u32,
+                snap.cols as u32,
+                self.ring_head as u32,
+            ),
+        );
         let metrics_key = (
             viewport.cell_width.to_bits(),
             viewport.line_height.to_bits(),
@@ -1177,6 +1377,7 @@ impl Text {
         instances: &mut Vec<TexturedInstance>,
         cell_non_empty: &mut Vec<bool>,
         row_glyph_counts: &mut Vec<u16>,
+        ring_head: usize,
         dirty_ranges: &[DirtyRange],
         resized: bool,
         plan: gpu::UploadPlan,
@@ -1215,15 +1416,21 @@ impl Text {
         } else {
             tracing::trace!("rebuilding text draw batch (incremental)");
             for range in dirty_ranges {
+                let phys_row = if snap.rows > 0 {
+                    (ring_head + range.row) % snap.rows
+                } else {
+                    range.row
+                };
                 instances.clear();
                 Self::append_range_instances_with_atlas(
                     text_ctx,
                     range,
+                    phys_row,
                     instances,
                     cell_non_empty,
                     row_glyph_counts,
                 );
-                let offset = (range.row * snap.cols + range.start_col)
+                let offset = (phys_row * snap.cols + range.start_col)
                     * std::mem::size_of::<TexturedInstance>();
                 gpu.write_buffer(
                     instance_buffer,
@@ -1458,12 +1665,16 @@ fn instance_to_quad(
 }
 
 #[cfg(test)]
-fn instances_to_vertices(
+fn instances_to_vertices_with_y(
     instances: &[TexturedInstance],
     viewport: &RenderViewport,
+    y_shift: f32,
 ) -> Vec<TexturedVertex> {
     let surface = viewport.surface_dimensions();
-    let origin = viewport.allocation_origin;
+    let origin = (
+        viewport.allocation_origin.0,
+        viewport.allocation_origin.1 + y_shift,
+    );
     let mut verts = Vec::with_capacity(instances.len() * 6);
     for inst in instances {
         verts.extend_from_slice(&instance_to_quad(inst, origin, surface));
@@ -2035,6 +2246,6 @@ mod tests {
         assert_eq!(std::mem::size_of::<gpu::ColoredInstance>(), 20);
         assert_eq!(std::mem::size_of::<gpu::TexturedInstance>(), 28);
         assert_eq!(std::mem::size_of::<gpu::PackedColoredVertex>(), 12);
-        assert_eq!(std::mem::size_of::<gpu::ViewportUniform>(), 16);
+        assert_eq!(std::mem::size_of::<gpu::ViewportUniform>(), 32);
     }
 }

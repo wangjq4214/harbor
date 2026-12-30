@@ -111,27 +111,37 @@ mod gpu {
             row.vertices = cpu;
         }
         let untouched = rows.buffers()[1].clone();
+        // Same-length local update writes only the changed row.
         let mut built = Vec::new();
         let bytes = crate::render::observations::buffer_write_bytes(|| {
             rows.prepare(gpu, 2, &[dirty(0), dirty(0)], false, |r, v| {
                 built.push(r);
-                fill(v, 12);
+                fill(v, 24);
             });
         });
         assert_eq!(built, [0], "overlapping damage builds each row once");
-        assert_eq!(bytes, 12 * std::mem::size_of::<PackedColoredVertex>());
+        assert_eq!(bytes, 24 * std::mem::size_of::<PackedColoredVertex>());
         assert_eq!(rows.buffers()[1], untouched);
-        assert_eq!(rows.vertex_storage(), (60, 144, 144));
+        assert_eq!(rows.vertex_storage(), (72, 144, 144));
+        // Length-changing update on trailing row writes only that row.
         built.clear();
-        rows.prepare(gpu, 2, &[dirty(1)], false, |r, v| {
-            built.push(r);
-            fill(v, 12);
+        let tail_bytes = crate::render::observations::buffer_write_bytes(|| {
+            rows.prepare(gpu, 2, &[dirty(1)], false, |r, v| {
+                built.push(r);
+                fill(v, 12);
+            });
         });
         assert_eq!(
             built,
             [1],
             "reclamation need not rebuild untouched geometry"
         );
+        assert_eq!(tail_bytes, 12 * std::mem::size_of::<PackedColoredVertex>());
+        let (d, g, c) = rows.vertex_storage();
+        assert_eq!(d, 36);
+        assert!(g <= 4 * d && c <= 4 * d, "aggregate bound: {g}/{c}/{d}");
+        // Shrinking row 0 trims the coalesced GPU buffer to 2x demand.
+        rows.prepare(gpu, 2, &[dirty(0)], false, |_, v| fill(v, 12));
         let (d, g, c) = rows.vertex_storage();
         assert_eq!(d, 24);
         assert!(g <= 2 * d && c <= 2 * d, "aggregate 2x target: {g}/{c}/{d}");
@@ -156,14 +166,36 @@ mod gpu {
         });
         assert_eq!(rows.vertex_storage().0, 18);
         assert_eq!(rows.vertex_storage().1, 72, "exactly four times demand");
-        // Growing row 0 from 12 to 15 needs a new 30-vertex allocation.
-        // Checking only the old 72 misses the resulting 90 > 4 * 21.
         rows.prepare(gpu, 2, &[dirty(0)], false, |_, v| fill(v, 15));
         let (d, g, c) = rows.vertex_storage();
         assert_eq!(d, 21);
         assert!(
             g <= 4 * d && c <= 4 * d,
             "growth exceeded bound: {d}/{g}/{c}"
+        );
+    }
+
+    #[test]
+    #[ignore = "gpu: run the matching explicit test recipe"]
+    fn clearing_only_trailing_row_updates_demand_without_reuploading_prefix() {
+        let (device, queue) = crate::test_gpu::device();
+        let gpu = gpu(&device, &queue);
+        let mut rows = ColoredRows::default();
+        rows.prepare(gpu, 3, &[], true, |r, v| {
+            if r < 2 {
+                fill(v, 6);
+            }
+        });
+        assert_eq!(rows.total_vertices, 12);
+        rows.staging.clear();
+
+        // Clearing only row 1 (the last non-empty row) leaves row 0 intact and
+        // avoids filling `staging` with row 0's prefix vertices.
+        rows.prepare(gpu, 3, &[dirty(1)], false, |_, _| {});
+        assert_eq!(rows.total_vertices, 6);
+        assert!(
+            rows.staging.is_empty(),
+            "clearing trailing non-empty row must not re-stage earlier rows"
         );
     }
 }

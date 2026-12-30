@@ -299,6 +299,11 @@ impl CellOverlays {
         }
     }
 
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.dependent_rows.is_empty()
+    }
+
     pub fn draw(
         &self,
         pass: &mut wgpu::RenderPass,

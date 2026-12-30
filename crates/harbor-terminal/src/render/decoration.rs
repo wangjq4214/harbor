@@ -653,6 +653,10 @@ impl Decoration {
         }
     }
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.underline.is_empty() && self.strikethrough.is_empty() && self.overline.is_empty()
+    }
+
     pub fn draw(&self, pass: &mut wgpu::RenderPass) {
         if self.viewport.is_some() {
             self.underline.draw(pass, &self.pipeline);

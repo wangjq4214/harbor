@@ -41,6 +41,10 @@ pub struct TerminalRenderPipeline {
     palette: Palette,
     raster_scale: f32,
     grid: (usize, usize),
+    prev_cells: Option<crate::snapshot::SnapshotCells>,
+    prev_view_start: u64,
+    prev_is_alt: bool,
+    prev_palette: Palette,
 }
 
 impl TerminalRenderPipeline {
@@ -186,6 +190,10 @@ impl TerminalRenderPipeline {
             palette,
             raster_scale,
             grid: (snap.rows, snap.cols),
+            prev_cells: Some(snap.cells.clone()),
+            prev_view_start: snap.view_start_generation(),
+            prev_is_alt: snap.is_alt,
+            prev_palette: palette,
         })
     }
 
@@ -428,6 +436,7 @@ impl TerminalRenderPipeline {
         if !self.can_prepare(gpu, update) {
             return false;
         }
+        let grid_unchanged = self.grid == (snap.rows, snap.cols);
         self.grid = (snap.rows, snap.cols);
         self.sync_palette(update.appearance.palette());
         let viewport = self.viewport;
@@ -471,16 +480,67 @@ impl TerminalRenderPipeline {
             std::borrow::Cow::Borrowed(dirty_ranges.as_ref())
         };
         let tint = update.appearance.clear_rgba(update.backdrop_available);
+        let scroll_fast = if grid_unchanged
+            && !snap.is_alt
+            && !self.prev_is_alt
+            && self.prev_palette == update.appearance.palette()
+            && let Some(prev) = &self.prev_cells
+        {
+            let next_start = snap.view_start_generation();
+            let delta = next_start as i64 - self.prev_view_start as i64;
+            if delta != 0 && delta.unsigned_abs() < snap.rows as u64 {
+                let mut rows_dirty = Vec::new();
+                for r in 0..snap.rows {
+                    let old_r = r as i64 + delta;
+                    let unchanged = old_r >= 0
+                        && (old_r as usize) < snap.rows
+                        && snap.cells.row_ptr_eq(r, prev, old_r as usize);
+                    if !unchanged {
+                        rows_dirty.push(r);
+                    }
+                }
+                if rows_dirty.len() < snap.rows / 2 {
+                    Some((delta, rows_dirty))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let scroll_fg_ranges: Option<Vec<DirtyRange>> = scroll_fast.as_ref().map(|(_, rows)| {
+            rows.iter()
+                .map(|&row| DirtyRange {
+                    row,
+                    start_col: 0,
+                    end_col: snap.cols,
+                })
+                .collect()
+        });
         {
             let mut state = self.shared.inner.borrow_mut();
-            self.background.prepare_with_dirty_and_staging(
-                gpu,
-                snap,
-                &dirty_ranges,
-                &viewport,
-                tint,
-                &mut state.colored_instance_staging,
-            );
+            if let Some((delta, ref rows_dirty)) = scroll_fast {
+                self.background.prepare_scrolled_with_staging(
+                    gpu,
+                    snap,
+                    delta,
+                    rows_dirty,
+                    &viewport,
+                    tint,
+                    &mut state.colored_instance_staging,
+                );
+            } else {
+                self.background.prepare_with_dirty_and_staging(
+                    gpu,
+                    snap,
+                    &dirty_ranges,
+                    &viewport,
+                    tint,
+                    &mut state.colored_instance_staging,
+                );
+            }
         }
         self.highlights.reproject_if_needed(gpu, viewport);
         self.selection.set_bounds(update.selection);
@@ -488,8 +548,12 @@ impl TerminalRenderPipeline {
             .prepare_with_visible(gpu, Some(snap), visible_selection, &viewport);
         self.boxes.set_selection(visible_selection);
         self.boxes.set_preedit_spans(next_preedit_spans);
+        let box_ranges = match (&scroll_fg_ranges, self.boxes.is_empty()) {
+            (Some(r), true) => r.as_slice(),
+            _ => &foreground_dirty_ranges,
+        };
         self.boxes
-            .prepare_with_dirty(gpu, snap, &foreground_dirty_ranges, &viewport);
+            .prepare_with_dirty(gpu, snap, box_ranges, &viewport);
         // Prepare sticky header before the main text layer so shared-atlas
         // additions from the header are visible on the single text prepare pass.
         self.sticky_header.prepare(
@@ -512,8 +576,16 @@ impl TerminalRenderPipeline {
         );
         self.decoration.set_selection(visible_selection);
         self.decoration.set_preedit_spans(next_preedit_spans);
+        let dec_ranges = match (&scroll_fg_ranges, self.decoration.is_empty()) {
+            (Some(r), true) => r.as_slice(),
+            _ => &foreground_dirty_ranges,
+        };
         self.decoration
-            .prepare_with_dirty(gpu, snap, &foreground_dirty_ranges, &viewport);
+            .prepare_with_dirty(gpu, snap, dec_ranges, &viewport);
+        self.prev_cells = Some(snap.cells.clone());
+        self.prev_view_start = snap.view_start_generation();
+        self.prev_is_alt = snap.is_alt;
+        self.prev_palette = update.appearance.palette();
         self.last_visible_selection = visible_selection;
         if let Some(layout) = preedit_layout {
             self.last_preedit_spans = layout.spans;

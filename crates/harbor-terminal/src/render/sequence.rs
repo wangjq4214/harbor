@@ -363,6 +363,15 @@ impl SequenceLayer {
         !self.emoji_cells.is_empty()
     }
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.tile_cells.is_empty()
+            && self.emoji_cells.is_empty()
+            && self
+                .rows
+                .iter()
+                .all(|r| r.quads.is_none() && r.cues.is_none())
+    }
+
     pub(super) fn is_suppressed(&self, idx: usize) -> bool {
         self.tile_cells.contains(&idx)
     }

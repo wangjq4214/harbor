@@ -255,25 +255,24 @@ fn build_selection_vertices_from_visible(
 ) -> Vec<ColoredVertex> {
     let (surf_w, surf_h) = viewport.surface_dimensions();
     let visible_rows = visible.end_row - visible.start_row + 1;
-    let mut verts = Vec::with_capacity(visible_rows * visible.cols * 6);
+    let mut verts = Vec::with_capacity(visible_rows * 6);
 
     for display_row in visible.start_row..=visible.end_row {
         let Some((col_start, col_end)) = visible.row_col_range(display_row) else {
             continue;
         };
-        for col in col_start..=col_end {
-            let (left, top, right, bottom) = viewport.cell_bounds(display_row, col);
-            let quad = ColoredVertex::from_pixel_rect(
-                left,
-                top,
-                right,
-                bottom,
-                color.components(),
-                surf_w,
-                surf_h,
-            );
-            verts.extend_from_slice(&quad);
-        }
+        let (left, top, _, bottom) = viewport.cell_bounds(display_row, col_start);
+        let (_, _, right, _) = viewport.cell_bounds(display_row, col_end);
+        let quad = ColoredVertex::from_pixel_rect(
+            left,
+            top,
+            right,
+            bottom,
+            color.components(),
+            surf_w,
+            surf_h,
+        );
+        verts.extend_from_slice(&quad);
     }
     verts
 }
@@ -324,12 +323,12 @@ mod tests {
             },
         );
 
-        assert_eq!(verts.len(), 3 * 6);
+        assert_eq!(verts.len(), 6);
         assert!(verts.iter().all(|v| v.color == color.components()));
-        // Col 2 on row 1: x in [20, 30] / 80 -> [-0.5, -0.25], y in [20, 40] / 60 -> [1/3, -1/3].
+        // Cols 2..=4 on row 1: x in [20, 50] / 80 -> [-0.5, 0.25], y in [20, 40] / 60 -> [1/3, -1/3].
         assert!((verts[0].position[0] - (-0.5)).abs() < 1e-5);
         assert!((verts[0].position[1] - (1.0 / 3.0)).abs() < 1e-5);
-        assert!((verts[2].position[0] - (-0.25)).abs() < 1e-5);
+        assert!((verts[2].position[0] - 0.25).abs() < 1e-5);
         assert!((verts[2].position[1] - (-1.0 / 3.0)).abs() < 1e-5);
     }
 
@@ -339,7 +338,7 @@ mod tests {
         let snap = terminal.screen().terminal_snapshot();
         let color = Rgba::from_rgb8(0xff, 0xff, 0xff);
 
-        // Row 0 cols 5..=7 (3 cells), Row 1 cols 0..=7 (8 cells), Row 2 cols 0..=2 (3 cells) => 14 cells.
+        // 3 coalesced row spans: Row 0 cols 5..=7, Row 1 cols 0..=7, Row 2 cols 0..=2.
         let verts = build_selection_vertices(
             color,
             &snap,
@@ -352,7 +351,7 @@ mod tests {
             },
         );
 
-        assert_eq!(verts.len(), 14 * 6);
+        assert_eq!(verts.len(), 3 * 6);
     }
 
     #[test]
@@ -367,7 +366,7 @@ mod tests {
         assert!(view_start > 0);
 
         // Selection starts 1 row above viewport and ends on the second visible row.
-        // Only visible rows [view_start, view_start + 1] should emit quads: 8 + 3 = 11 cells.
+        // Only visible rows [view_start, view_start + 1] should emit coalesced row quads: 2 rows.
         let partial = build_selection_vertices(
             Rgba::from_rgb8(1, 2, 3),
             &snap,
@@ -379,7 +378,7 @@ mod tests {
                 end_col: 2,
             },
         );
-        assert_eq!(partial.len(), (8 + 3) * 6);
+        assert_eq!(partial.len(), 2 * 6);
 
         // Selection strictly above visible viewport yields zero vertices.
         let above = build_selection_vertices(

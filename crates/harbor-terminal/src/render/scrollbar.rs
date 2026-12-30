@@ -40,7 +40,16 @@ struct VertexInput {
 
 struct Varyings {
     @builtin(position) position: vec4<f32>,
-    @location(0) color: vec4<f32>,
+    @location(0) @interpolate(flat) color: vec4<f32>,
+}
+
+fn srgb_to_linear(v: vec3<f32>) -> vec3<f32> {
+    let clamped = max(v, vec3<f32>(0.0));
+    return select(
+        clamped / 12.92,
+        pow((clamped + 0.055) / 1.055, vec3<f32>(2.4)),
+        clamped > vec3<f32>(0.04045),
+    );
 }
 
 @vertex
@@ -51,13 +60,12 @@ fn vs_main(in: VertexInput) -> Varyings {
     return out;
 }
 
-fn srgb_to_linear(v: vec3<f32>) -> vec3<f32> {
-    let clamped = max(v, vec3<f32>(0.0));
-    return select(
-        clamped / 12.92,
-        pow((clamped + 0.055) / 1.055, vec3<f32>(2.4)),
-        clamped > vec3<f32>(0.04045),
-    );
+@vertex
+fn vs_main_srgb(in: VertexInput) -> Varyings {
+    var out: Varyings;
+    out.position = vec4<f32>(in.position, 0.0, 1.0);
+    out.color = vec4<f32>(srgb_to_linear(in.color.rgb), in.color.a);
+    return out;
 }
 
 fn scrollbar_alpha(in: Varyings) -> f32 {
@@ -76,11 +84,6 @@ fn scrollbar_alpha(in: Varyings) -> f32 {
 @fragment
 fn fs_main(in: Varyings) -> @location(0) vec4<f32> {
     return vec4<f32>(in.color.rgb, in.color.a * scrollbar_alpha(in));
-}
-
-@fragment
-fn fs_main_srgb(in: Varyings) -> @location(0) vec4<f32> {
-    return vec4<f32>(srgb_to_linear(in.color.rgb), in.color.a * scrollbar_alpha(in));
 }
 "#;
 
@@ -324,17 +327,17 @@ impl Scrollbar {
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: Some("vs_main"),
+                entry_point: Some(if format.is_srgb() {
+                    "vs_main_srgb"
+                } else {
+                    "vs_main"
+                }),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: &[Some(PackedColoredVertex::layout())],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some(if format.is_srgb() {
-                    "fs_main_srgb"
-                } else {
-                    "fs_main"
-                }),
+                entry_point: Some("fs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
