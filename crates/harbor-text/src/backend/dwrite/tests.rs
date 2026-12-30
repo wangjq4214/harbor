@@ -1,7 +1,14 @@
 use std::rc::Rc;
 use std::{env, fs, path::PathBuf};
 
+use crate::contracts::{FontSize, GlyphId};
 use crate::lifecycle::{FontLifecycleEvent, FontLifecycleSink, RecordingFontLifecycleSink};
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWriteCreateFactory,
+    IDWriteNumberSubstitution, IDWriteTextAnalysisSource,
+};
+use windows::core::ComObjectInner as _;
 
 use super::*;
 

@@ -2,11 +2,12 @@
 
 **Status:** Active
 **Date:** 2026-10-27
-**Applies to:** `crates/harbor-terminal/src/render/nerd_icons.rs`, `crates/harbor-terminal/src/render/text.rs`
+**Applies to:** `crates/harbor-terminal/src/render/nerd_icons.rs`, `crates/harbor-terminal/src/render/text.rs`, `crates/harbor-terminal/src/render/text/upload.rs`
 **Enforced by:** `crates/harbor-terminal/src/render/nerd_icon_tests.rs`
 **Revisit when:** Nerd Font icons switch back to cell-clipping or shrink-to-fit presentation.
 **Supersedes:** ADR 0092 (retired)
 **Sources:** User refinement (translated from Chinese): "The icon still does not look right ... stop clipping it; let it overlap if necessary and overflow naturally."
+**Note (2026-12-30):** Nerd Font glyph instance construction moved from `render/text.rs` into `crates/harbor-terminal/src/render/text/upload.rs` with unchanged natural-overflow presentation.
 
 ## Context
 

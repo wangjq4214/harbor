@@ -9,6 +9,8 @@ pub(crate) mod cursor;
 #[cfg(feature = "render-pipeline")]
 pub(crate) mod decoration;
 #[cfg(feature = "render-pipeline")]
+mod glyph_atlas;
+#[cfg(feature = "render-pipeline")]
 pub(crate) mod gpu;
 #[cfg(feature = "render-pipeline")]
 pub(crate) mod highlight;
