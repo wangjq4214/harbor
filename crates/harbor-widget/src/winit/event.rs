@@ -8,8 +8,7 @@ use crate::winit::NativeKeyboardMetadata;
 use winit::event::{ElementState, MouseButton};
 use winit::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, NamedKey, PhysicalKey};
 
-pub(super) fn ime_suppresses_keyboard(
-    logical_key: &Key,
+fn ime_suppresses_character_input(
     state: ElementState,
     location: KeyLocation,
     modifiers: ModifiersState,
@@ -21,7 +20,34 @@ pub(super) fn ime_suppresses_keyboard(
         && !modifiers.control_key()
         && !modifiers.alt_key()
         && !modifiers.super_key()
-        && matches!(logical_key, Key::Character(_))
+}
+
+pub(super) fn ime_suppresses_keyboard_with_metadata(
+    logical_key: &Key,
+    state: ElementState,
+    location: KeyLocation,
+    modifiers: ModifiersState,
+    ime_composing: bool,
+    native_metadata: &NativeKeyboardMetadata,
+) -> bool {
+    if !ime_suppresses_character_input(state, location, modifiers, ime_composing) {
+        return false;
+    }
+    match logical_key {
+        Key::Character(_) => true,
+        Key::Unidentified(_) => {
+            let has_non_control_text = native_metadata
+                .text
+                .as_deref()
+                .is_some_and(|t| !t.is_empty() && !t.chars().all(char::is_control));
+            !has_non_control_text
+                && matches!(
+                    native_metadata.key_without_modifiers,
+                    Some(Key::Character(_))
+                )
+        }
+        _ => false,
+    }
 }
 
 /// Maps a supported mouse button to its quarantine-slot index and the
@@ -211,6 +237,122 @@ pub(super) fn keyboard_to_uievent(
     )
 }
 
+fn named_key_to_widget_key(named: &NamedKey, location: KeyLocation) -> Option<WidgetKey> {
+    if *named == NamedKey::Enter && location == KeyLocation::Numpad {
+        Some(WidgetKey::NumpadEnter)
+    } else {
+        named_to_widget_key(named, location)
+    }
+}
+
+enum UnidentifiedKeyResolution {
+    Key {
+        key: WidgetKey,
+        unshifted_key: Option<char>,
+        shifted_key: Option<char>,
+    },
+    Ime(String),
+}
+
+fn resolve_unidentified_key(
+    state: ElementState,
+    location: KeyLocation,
+    modifiers: ModifiersState,
+    ime_composing: bool,
+    native_metadata: &NativeKeyboardMetadata,
+    associated_text: &mut Option<String>,
+) -> Option<UnidentifiedKeyResolution> {
+    let is_numpad = location == KeyLocation::Numpad;
+    let has_chord_modifiers =
+        modifiers.control_key() || modifiers.alt_key() || modifiers.super_key();
+
+    // Priority 1: injected Unicode packets (e.g. SendInput KEYEVENTF_UNICODE / VK_PACKET).
+    if state == ElementState::Pressed {
+        if let Some(text) = associated_text.as_deref() {
+            if text.chars().count() > 1 {
+                return associated_text.take().map(UnidentifiedKeyResolution::Ime);
+            }
+            if let Some(ch) = text.chars().next() {
+                let key = if ch == ' ' && !is_numpad {
+                    WidgetKey::Space
+                } else if is_numpad {
+                    WidgetKey::NumpadCharacter(ch)
+                } else {
+                    WidgetKey::Character(ch)
+                };
+                return Some(UnidentifiedKeyResolution::Key {
+                    key,
+                    unshifted_key: None,
+                    shifted_key: None,
+                });
+            }
+        } else if !has_chord_modifiers {
+            let control_key = match native_metadata.text.as_deref() {
+                Some("\r" | "\n") => Some(if is_numpad {
+                    WidgetKey::NumpadEnter
+                } else {
+                    WidgetKey::Enter
+                }),
+                Some("\t") => Some(WidgetKey::Tab),
+                Some("\x08") => Some(WidgetKey::Backspace),
+                Some("\x1b") => Some(WidgetKey::Escape),
+                _ => None,
+            };
+            if let Some(key) = control_key {
+                return Some(UnidentifiedKeyResolution::Key {
+                    key,
+                    unshifted_key: None,
+                    shifted_key: None,
+                });
+            }
+        }
+    }
+
+    // Priority 2: WM_KEYDOWN/WM_KEYUP missing WM_CHAR but carrying key_without_modifiers.
+    match native_metadata.key_without_modifiers.as_ref() {
+        Some(Key::Named(named)) => {
+            named_key_to_widget_key(named, location).map(|key| UnidentifiedKeyResolution::Key {
+                key,
+                unshifted_key: None,
+                shifted_key: None,
+            })
+        }
+        Some(Key::Character(unshifted_text)) => {
+            if ime_suppresses_character_input(state, location, modifiers, ime_composing) {
+                return None;
+            }
+            let raw_ch = unshifted_text.chars().next()?;
+            let ch = if !has_chord_modifiers
+                && (modifiers.shift_key() ^ native_metadata.caps_lock)
+                && raw_ch.is_ascii_lowercase()
+            {
+                raw_ch.to_ascii_uppercase()
+            } else {
+                raw_ch
+            };
+            let (unshifted_key, shifted_key) = if ch != raw_ch {
+                (Some(raw_ch), modifiers.shift_key().then_some(ch))
+            } else {
+                (None, None)
+            };
+            if state == ElementState::Pressed && !has_chord_modifiers && !ch.is_control() {
+                *associated_text = Some(ch.to_string());
+            }
+            let key = if is_numpad {
+                WidgetKey::NumpadCharacter(ch)
+            } else {
+                WidgetKey::Character(ch)
+            };
+            Some(UnidentifiedKeyResolution::Key {
+                key,
+                unshifted_key,
+                shifted_key,
+            })
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn keyboard_to_uievent_with_metadata(
     logical_key: &Key,
     state: ElementState,
@@ -219,19 +361,18 @@ pub(super) fn keyboard_to_uievent_with_metadata(
     ime_composing: bool,
     native_metadata: &NativeKeyboardMetadata,
 ) -> Option<UiEvent> {
-    if ime_suppresses_keyboard(logical_key, state, location, modifiers, ime_composing) {
+    if ime_suppresses_keyboard_with_metadata(
+        logical_key,
+        state,
+        location,
+        modifiers,
+        ime_composing,
+        native_metadata,
+    ) {
         return None;
     }
 
     let is_numpad = location == KeyLocation::Numpad;
-    let key = match logical_key {
-        Key::Named(NamedKey::Enter) if is_numpad => WidgetKey::NumpadEnter,
-        Key::Named(named) => named_to_widget_key(named, location)?,
-        Key::Character(text) if is_numpad => WidgetKey::NumpadCharacter(text.chars().next()?),
-        Key::Character(text) => WidgetKey::Character(text.chars().next()?),
-        _ => return None,
-    };
-
     let (mut unshifted_key, mut shifted_key) =
         match (logical_key, native_metadata.key_without_modifiers.as_ref()) {
             (Key::Character(logical_text), Some(Key::Character(unshifted_text))) => {
@@ -246,7 +387,7 @@ pub(super) fn keyboard_to_uievent_with_metadata(
             _ => (None, None),
         };
 
-    let associated_text = if state == ElementState::Pressed {
+    let mut associated_text = if state == ElementState::Pressed {
         native_metadata
             .text
             .as_deref()
@@ -254,6 +395,34 @@ pub(super) fn keyboard_to_uievent_with_metadata(
             .map(str::to_owned)
     } else {
         None
+    };
+
+    let key = match logical_key {
+        Key::Named(named) => named_key_to_widget_key(named, location)?,
+        Key::Character(text) if is_numpad => WidgetKey::NumpadCharacter(text.chars().next()?),
+        Key::Character(text) => WidgetKey::Character(text.chars().next()?),
+        Key::Unidentified(_) => match resolve_unidentified_key(
+            state,
+            location,
+            modifiers,
+            ime_composing,
+            native_metadata,
+            &mut associated_text,
+        )? {
+            UnidentifiedKeyResolution::Ime(text) => {
+                return Some(UiEvent::Keyboard(KeyboardEvent::Ime(text)));
+            }
+            UnidentifiedKeyResolution::Key {
+                key,
+                unshifted_key: resolved_unshifted,
+                shifted_key: resolved_shifted,
+            } => {
+                unshifted_key = resolved_unshifted;
+                shifted_key = resolved_shifted;
+                key
+            }
+        },
+        _ => return None,
     };
 
     let is_altgr = is_altgr_character(

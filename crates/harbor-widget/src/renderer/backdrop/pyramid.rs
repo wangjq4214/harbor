@@ -158,7 +158,7 @@ pub(super) fn run_pyramid_downsample_crop(
         let mut pass = begin_pass(
             encoder,
             &pyramid.mip_views[dst_level],
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            wgpu::LoadOp::DontCare(unsafe { wgpu::LoadOpDontCare::enabled() }),
         );
         pass.set_viewport(0.0, 0.0, dw as f32, dh as f32, 0.0, 1.0);
         pass.set_scissor_rect(0, 0, dw, dh);

@@ -26,6 +26,7 @@ mod gpu {
             cell_width: width,
             line_height: height,
             padding: 1.0,
+            scale_factor: 1.0,
             allocation_origin: origin,
             allocation_size: (WIDTH, HEIGHT),
             surface_size: (WIDTH, HEIGHT),

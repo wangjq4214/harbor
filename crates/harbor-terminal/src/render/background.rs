@@ -726,6 +726,7 @@ mod tests {
             cell_width: 10.0,
             line_height: 20.0,
             padding: 0.0,
+            scale_factor: 1.0,
             allocation_origin: (50.0, 30.0),
             allocation_size: (200, 100),
             surface_size: (800, 600),

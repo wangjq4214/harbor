@@ -10,6 +10,8 @@ pub struct RenderViewport {
     pub cell_width: f32,
     pub line_height: f32,
     pub padding: f32,
+    /// Display DPI scale factor used to scale padding and scrollbar metrics.
+    pub scale_factor: f32,
     /// Physical origin of the allocation within the full surface (pixels).
     pub allocation_origin: (f32, f32),
     /// Physical size of the render allocation (pixels).
@@ -33,6 +35,7 @@ impl RenderViewport {
             cell_width,
             line_height,
             padding: harbor_config::TEXT_PADDING,
+            scale_factor: 1.0,
             allocation_origin: (0.0, 0.0),
             allocation_size,
             surface_size,
@@ -44,6 +47,7 @@ impl RenderViewport {
             cell_width,
             line_height,
             padding,
+            scale_factor: 1.0,
             allocation_origin: (0.0, 0.0),
             allocation_size: (0, 0),
             surface_size: (0, 0),
@@ -52,13 +56,28 @@ impl RenderViewport {
 
     /// Builds a viewport from a terminal-owned render target and text metrics.
     pub fn from_target(target: RenderTarget, metrics: &TextMetrics) -> Self {
+        let scale = if target.scale_factor.is_finite() && target.scale_factor > 0.0 {
+            target.scale_factor
+        } else {
+            1.0
+        };
         Self {
             cell_width: metrics.cell_width,
             line_height: metrics.line_height,
-            padding: harbor_config::TEXT_PADDING,
+            padding: harbor_config::TEXT_PADDING * scale,
+            scale_factor: scale,
             allocation_origin: target.allocation_origin,
             allocation_size: target.allocation_size,
             surface_size: target.surface_size,
+        }
+    }
+
+    /// Returns a positive finite scale factor, defaulting invalid values to `1.0`.
+    pub fn effective_scale_factor(&self) -> f32 {
+        if self.scale_factor.is_finite() && self.scale_factor > 0.0 {
+            self.scale_factor
+        } else {
+            1.0
         }
     }
 
@@ -414,6 +433,7 @@ mod tests {
             cell_width: 10.0,
             line_height: 20.0,
             padding: 0.0,
+            scale_factor: 1.0,
             allocation_origin: (50.0, 30.0),
             allocation_size: (200, 100),
             surface_size: (800, 600),
@@ -450,6 +470,7 @@ mod tests {
             cell_width: 10.0,
             line_height: 20.0,
             padding: 4.0,
+            scale_factor: 1.0,
             allocation_origin: (100.0, 50.0),
             allocation_size: (200, 100),
             surface_size: (800, 600),
@@ -532,6 +553,38 @@ mod tests {
         // Assert
         assert_eq!(grid.rows, 1);
         assert_eq!(grid.cols, 2);
+    }
+
+    #[test]
+    fn from_target_scales_padding_and_preserves_scale_factor() {
+        let metrics = sample_metrics();
+        let vp_1_5 = RenderViewport::from_target(
+            RenderTarget::new_with_scale((0.0, 0.0), (1200, 900), (1200, 900), 1.5),
+            &metrics,
+        );
+        assert_eq!(vp_1_5.scale_factor, 1.5);
+        assert_eq!(vp_1_5.effective_scale_factor(), 1.5);
+        assert_eq!(vp_1_5.padding, harbor_config::TEXT_PADDING * 1.5);
+
+        let vp_2 = RenderViewport::from_target(
+            RenderTarget::new_with_scale((0.0, 0.0), (1600, 1200), (1600, 1200), 2.0),
+            &metrics,
+        );
+        assert_eq!(vp_2.scale_factor, 2.0);
+        assert_eq!(vp_2.padding, harbor_config::TEXT_PADDING * 2.0);
+
+        for invalid in [0.0, -2.0, f32::NAN, f32::INFINITY] {
+            let fallback = RenderViewport::from_target(
+                RenderTarget {
+                    scale_factor: invalid,
+                    ..RenderTarget::new((0.0, 0.0), (800, 600), (800, 600))
+                },
+                &metrics,
+            );
+            assert_eq!(fallback.scale_factor, 1.0);
+            assert_eq!(fallback.effective_scale_factor(), 1.0);
+            assert_eq!(fallback.padding, harbor_config::TEXT_PADDING);
+        }
     }
 
     #[test]

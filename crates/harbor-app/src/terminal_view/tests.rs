@@ -226,7 +226,7 @@ fn terminal_size_uses_external_rounding_and_shared_grid_rules() {
     let size = terminal_size_from_allocation(rect, 1.5, (1200, 900), &metrics).unwrap();
     let physical_width = 151.0_f32;
     let physical_height = 77.0_f32;
-    let padding = 2.0 * harbor_config::TEXT_PADDING;
+    let padding = 2.0 * harbor_config::TEXT_PADDING * 1.5;
     assert_eq!(
         size.cols,
         ((physical_width - padding) / 10.0).floor() as usize
@@ -958,6 +958,18 @@ fn ime_anchor_position_tracks_cursor_without_preedit_and_clamps() {
         ime_anchor_position(None, (99, 99), 3, 10, &viewport),
         (112.0, (8.0 + pad + 2.0 * 20.0).min(68.0))
     );
+
+    // At 2.0x DPI, both padding and metrics scale cleanly into physical pixels.
+    let mut metrics_2x = metrics;
+    metrics_2x.cell_width *= 2.0;
+    metrics_2x.line_height *= 2.0;
+    let target_2x = RenderTarget::new_with_scale((24.0, 16.0), (200, 120), (1600, 1200), 2.0);
+    let viewport_2x = RenderViewport::from_target(target_2x, &metrics_2x);
+    let pad_2x = harbor_config::TEXT_PADDING * 2.0;
+    assert_eq!(
+        ime_anchor_position(None, (3, 1), 3, 10, &viewport_2x),
+        (24.0 + pad_2x + 3.0 * 20.0, 16.0 + pad_2x + 40.0)
+    );
 }
 
 #[test]
@@ -1022,4 +1034,335 @@ fn evaluate_hover_suppresses_links_under_sticky_prompt_header() {
     assert_eq!(cursor, Some(harbor_widget::effects::CursorShape::Pointer));
     assert!(!spans.is_empty());
     assert!(spans.iter().all(|s| s.row >= 2));
+}
+
+#[test]
+fn remote_bridge_filters_idle_hover_and_dedups_same_cell_pointer_moves() {
+    let mut term = Terminal::new_headless(6, 40);
+    term.put_str("https://example.test hello world");
+    let now = std::time::Instant::now();
+    let update = term.read_update(now);
+
+    let forwarded = Arc::new(Mutex::new(Vec::<TerminalEvent>::new()));
+    let forwarded_cb = Arc::clone(&forwarded);
+    let (bridge, handle) = TerminalWidgetBridge::new_remote(
+        77u64,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(move |ev| forwarded_cb.lock().unwrap().push(ev)),
+        Arc::new(|_| {}),
+        Arc::new(|| {}),
+    );
+    let viewport = RenderViewport::with_surface(10.0, 20.0, (400, 120), (400, 120));
+    handle.apply_projection(1, update.projection().clone(), true);
+    handle.state.lock().unwrap().last_viewport = Some((viewport, 1.0));
+    let mut ctx = harbor_widget::input::event_ctx::EventCtx::new();
+
+    let cell_0_0_a = Point::new(viewport.padding + 1.0, viewport.padding + 1.0);
+    let cell_0_0_b = Point::new(viewport.padding + 8.0, viewport.padding + 12.0);
+    let cell_0_2 = Point::new(viewport.padding + 25.0, viewport.padding + 5.0);
+
+    // 1. Idle hover (MouseTrackingMode::Disabled, not dragging) suppresses remote PointerMove
+    //    while keeping local Ctrl+hover underline and cursor feedback intact.
+    let mut ctrl = Modifiers::default();
+    ctrl.ctrl = true;
+    let _ = (bridge.on_input)(
+        &UiEvent::Pointer(
+            PointerEvent::new(cell_0_0_a, PointerPhase::Move, PointerButton::Left, 1)
+                .with_modifiers(ctrl),
+        ),
+        &mut ctx,
+    );
+    assert!(forwarded.lock().unwrap().is_empty());
+    assert_eq!((bridge.cursor)(), Some(CursorShape::Pointer));
+
+    // 2. Selection drag (Down -> Move same cell -> Move same cell -> Move new cell -> Up)
+    //    deduplicates same-cell moves and resets on release.
+    let _ = (bridge.on_input)(
+        &UiEvent::Pointer(PointerEvent::new(
+            cell_0_0_a,
+            PointerPhase::Down,
+            PointerButton::Left,
+            1,
+        )),
+        &mut ctx,
+    );
+    let _ = (bridge.on_input)(
+        &UiEvent::Pointer(PointerEvent::new(
+            cell_0_0_a,
+            PointerPhase::Move,
+            PointerButton::Left,
+            1,
+        )),
+        &mut ctx,
+    );
+    let _ = (bridge.on_input)(
+        &UiEvent::Pointer(PointerEvent::new(
+            cell_0_0_b,
+            PointerPhase::Move,
+            PointerButton::Left,
+            1,
+        )),
+        &mut ctx,
+    );
+    let _ = (bridge.on_input)(
+        &UiEvent::Pointer(PointerEvent::new(
+            cell_0_2,
+            PointerPhase::Move,
+            PointerButton::Left,
+            1,
+        )),
+        &mut ctx,
+    );
+    let _ = (bridge.on_input)(
+        &UiEvent::Pointer(
+            PointerEvent::new(cell_0_2, PointerPhase::Move, PointerButton::Left, 1)
+                .with_modifiers(ctrl),
+        ),
+        &mut ctx,
+    );
+    let _ = (bridge.on_input)(
+        &UiEvent::Pointer(PointerEvent::new(
+            cell_0_2,
+            PointerPhase::Up,
+            PointerButton::Left,
+            1,
+        )),
+        &mut ctx,
+    );
+    let seq = forwarded.lock().unwrap().clone();
+    // Expect: Down, Move(cell_0_0_a), Move(cell_0_2), Move(cell_0_2 + ctrl), Up (5 events, cell_0_0_b skipped).
+    assert_eq!(seq.len(), 5, "expected 5 events, got {seq:?}");
+    assert!(matches!(
+        seq[1],
+        TerminalEvent::Pointer(p) if p.phase == TerminalPointerPhase::Move && p.position == (cell_0_0_a.x, cell_0_0_a.y)
+    ));
+    assert!(matches!(
+        seq[2],
+        TerminalEvent::Pointer(p) if p.phase == TerminalPointerPhase::Move && p.position == (cell_0_2.x, cell_0_2.y) && !p.modifiers.ctrl
+    ));
+    assert!(matches!(
+        seq[3],
+        TerminalEvent::Pointer(p) if p.phase == TerminalPointerPhase::Move && p.position == (cell_0_2.x, cell_0_2.y) && p.modifiers.ctrl
+    ));
+    forwarded.lock().unwrap().clear();
+
+    // 3. Out-of-viewport drag move is forwarded (auto-scroll support).
+    let _ = (bridge.on_input)(
+        &UiEvent::Pointer(PointerEvent::new(
+            cell_0_0_a,
+            PointerPhase::Down,
+            PointerButton::Left,
+            1,
+        )),
+        &mut ctx,
+    );
+    let outside = Point::new(viewport.padding + 10.0, 999.0);
+    let _ = (bridge.on_input)(
+        &UiEvent::Pointer(PointerEvent::new(
+            outside,
+            PointerPhase::Move,
+            PointerButton::Left,
+            1,
+        )),
+        &mut ctx,
+    );
+    let _ = (bridge.on_input)(
+        &UiEvent::Pointer(PointerEvent::new(
+            outside,
+            PointerPhase::Move,
+            PointerButton::Left,
+            1,
+        )),
+        &mut ctx,
+    );
+    let _ = (bridge.on_input)(
+        &UiEvent::Pointer(PointerEvent::new(
+            outside,
+            PointerPhase::Up,
+            PointerButton::Left,
+            1,
+        )),
+        &mut ctx,
+    );
+    assert_eq!(forwarded.lock().unwrap().len(), 4);
+    forwarded.lock().unwrap().clear();
+
+    // 4. Button (?1000) suppresses Move; ButtonMotion (?1002) suppresses non-dragging Move;
+    //    AnyMotion (?1003) deduplicates same-cell; SgrPixel (?1016) never deduplicates same-cell.
+    let mut vt_button = Terminal::new_headless(6, 40);
+    vt_button.put_str("\x1b[?1000h");
+    handle.apply_projection(2, vt_button.read_update(now).projection().clone(), true);
+    let _ = (bridge.on_input)(
+        &UiEvent::Pointer(PointerEvent::new(
+            cell_0_0_a,
+            PointerPhase::Down,
+            PointerButton::Left,
+            1,
+        )),
+        &mut ctx,
+    );
+    let _ = (bridge.on_input)(
+        &UiEvent::Pointer(PointerEvent::new(
+            cell_0_2,
+            PointerPhase::Move,
+            PointerButton::Left,
+            1,
+        )),
+        &mut ctx,
+    );
+    let _ = (bridge.on_input)(
+        &UiEvent::Pointer(PointerEvent::new(
+            cell_0_2,
+            PointerPhase::Up,
+            PointerButton::Left,
+            1,
+        )),
+        &mut ctx,
+    );
+    assert_eq!(forwarded.lock().unwrap().len(), 2); // Down + Up only
+    forwarded.lock().unwrap().clear();
+
+    let mut vt_button_motion = Terminal::new_headless(6, 40);
+    vt_button_motion.put_str("\x1b[?1002h");
+    handle.apply_projection(
+        3,
+        vt_button_motion.read_update(now).projection().clone(),
+        true,
+    );
+    let _ = (bridge.on_input)(
+        &UiEvent::Pointer(PointerEvent::new(
+            cell_0_0_a,
+            PointerPhase::Move,
+            PointerButton::Left,
+            1,
+        )),
+        &mut ctx,
+    );
+    assert!(forwarded.lock().unwrap().is_empty());
+
+    let mut vt_any_motion = Terminal::new_headless(6, 40);
+    vt_any_motion.put_str("\x1b[?1003h");
+    handle.apply_projection(4, vt_any_motion.read_update(now).projection().clone(), true);
+    let _ = (bridge.on_input)(
+        &UiEvent::Pointer(PointerEvent::new(
+            cell_0_0_a,
+            PointerPhase::Move,
+            PointerButton::Left,
+            1,
+        )),
+        &mut ctx,
+    );
+    let _ = (bridge.on_input)(
+        &UiEvent::Pointer(PointerEvent::new(
+            cell_0_0_b,
+            PointerPhase::Move,
+            PointerButton::Left,
+            1,
+        )),
+        &mut ctx,
+    );
+    assert_eq!(forwarded.lock().unwrap().len(), 1);
+    forwarded.lock().unwrap().clear();
+
+    let mut vt_sgr_pixel = Terminal::new_headless(6, 40);
+    vt_sgr_pixel.put_str("\x1b[?1003;1016h");
+    handle.apply_projection(5, vt_sgr_pixel.read_update(now).projection().clone(), true);
+    let _ = (bridge.on_input)(
+        &UiEvent::Pointer(PointerEvent::new(
+            cell_0_0_a,
+            PointerPhase::Move,
+            PointerButton::Left,
+            1,
+        )),
+        &mut ctx,
+    );
+    let _ = (bridge.on_input)(
+        &UiEvent::Pointer(PointerEvent::new(
+            cell_0_0_b,
+            PointerPhase::Move,
+            PointerButton::Left,
+            1,
+        )),
+        &mut ctx,
+    );
+    assert_eq!(forwarded.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn remote_bridge_exempts_scrollbar_thumb_drag_from_same_cell_dedup() {
+    let mut term = Terminal::new_headless(4, 20);
+    for i in 0..20 {
+        term.put_str(&format!("line {i}\r\n"));
+    }
+    let now = std::time::Instant::now();
+    let update = term.read_update(now);
+
+    let forwarded = Arc::new(Mutex::new(Vec::<TerminalEvent>::new()));
+    let forwarded_cb = Arc::clone(&forwarded);
+    let (bridge, handle) = TerminalWidgetBridge::new_remote(
+        78u64,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(move |ev| forwarded_cb.lock().unwrap().push(ev)),
+        Arc::new(|_| {}),
+        Arc::new(|| {}),
+    );
+    let viewport = RenderViewport::with_surface(10.0, 20.0, (220, 100), (220, 100));
+    let proj = update.projection().clone();
+    let thumb_x = viewport.allocation_origin.0 + viewport.allocation_size.0 as f32
+        - harbor_config::SCROLLBAR_MARGIN
+        - harbor_config::SCROLLBAR_WIDTH * 0.5;
+    let thumb_y_bottom =
+        viewport.allocation_origin.1 + viewport.allocation_size.1 as f32 - viewport.padding - 4.0;
+    assert!(is_scrollbar_thumb_hit(
+        &proj.snapshot,
+        &viewport,
+        1.0,
+        (thumb_x, thumb_y_bottom),
+    ));
+    handle.apply_projection(1, proj, true);
+    handle.state.lock().unwrap().last_viewport = Some((viewport, 1.0));
+    let mut ctx = harbor_widget::input::event_ctx::EventCtx::new();
+
+    let thumb_mid_a = Point::new(thumb_x, thumb_y_bottom);
+    let thumb_mid_b = Point::new(thumb_x, thumb_y_bottom - 2.0);
+
+    let _ = (bridge.on_input)(
+        &UiEvent::Pointer(PointerEvent::new(
+            thumb_mid_a,
+            PointerPhase::Down,
+            PointerButton::Left,
+            1,
+        )),
+        &mut ctx,
+    );
+    let _ = (bridge.on_input)(
+        &UiEvent::Pointer(PointerEvent::new(
+            thumb_mid_a,
+            PointerPhase::Move,
+            PointerButton::Left,
+            1,
+        )),
+        &mut ctx,
+    );
+    let _ = (bridge.on_input)(
+        &UiEvent::Pointer(PointerEvent::new(
+            thumb_mid_b,
+            PointerPhase::Move,
+            PointerButton::Left,
+            1,
+        )),
+        &mut ctx,
+    );
+    let _ = (bridge.on_input)(
+        &UiEvent::Pointer(PointerEvent::new(
+            thumb_mid_b,
+            PointerPhase::Up,
+            PointerButton::Left,
+            1,
+        )),
+        &mut ctx,
+    );
+    assert_eq!(forwarded.lock().unwrap().len(), 4);
 }

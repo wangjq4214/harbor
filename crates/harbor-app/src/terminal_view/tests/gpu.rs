@@ -263,3 +263,147 @@ fn remote_bridge_damage_tracks_idle_ranges_and_conservative_fallbacks() {
 
     bridge.retire();
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn remote_bridge_selection_only_updates_report_incremental_damage() {
+    use harbor_terminal::render::SharedTerminalRenderResources;
+    use harbor_terminal::snapshot::SelectionBounds;
+    use harbor_widget::scene::primitive::ExternalDrawGpu;
+
+    let (device, queue) = crate::test_gpu::device();
+    let format = wgpu::TextureFormat::Bgra8Unorm;
+    let gpu = TerminalGpuAccess::new(&device, &queue, format);
+    let fonts = harbor_terminal::render::load_system_fonts(&harbor_config::FontSettings {
+        family: None,
+        size: 14.0,
+        ..harbor_config::FontSettings::default()
+    })
+    .expect("fonts");
+    let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
+    let shared = SharedTerminalRenderResources::new(gpu, fonts, metrics).expect("shared");
+
+    let mut term = Terminal::new_headless(8, 24);
+    term.put_str("row0\r\nrow1 selection target\r\nrow2");
+    let update1 = term.read_update(std::time::Instant::now());
+    let proj1 = update1.projection().clone();
+    term.acknowledge_update(&update1);
+
+    let (bridge, remote) = test_remote_bridge(93u64);
+    let pipeline =
+        TerminalRenderPipeline::new_with_shared(gpu, (256, 256), shared, &proj1).expect("pipeline");
+    bridge.attach_renderer(pipeline);
+    remote.apply_projection(1, proj1.clone(), true);
+
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("selection damage target"),
+        size: wgpu::Extent3d {
+            width: 256,
+            height: 256,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let ctx = context(
+        Rect::from_min_size(Point::ZERO, Size::new(256.0, 256.0)),
+        (256, 256),
+        1.0,
+    );
+    let full = ctx.scissor_rect();
+
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("selection damage pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+            multiview_mask: None,
+        });
+        (bridge.handler)(
+            93u64.into(),
+            &ctx,
+            ExternalDrawGpu::new(&device, &queue, format),
+            &mut pass,
+            ExternalDrawMode::Retain,
+        );
+    }
+    queue.submit([encoder.finish()]);
+
+    // Select on row 1 (cols 1..=5).
+    let mut sel_proj = proj1.clone();
+    sel_proj.damage = harbor_terminal::UpdateDamage::Ranges(Vec::new());
+    sel_proj.selection = Some(SelectionBounds {
+        start_row: 1,
+        start_col: 1,
+        end_row: 1,
+        end_col: 5,
+    });
+    remote.apply_projection(2, sel_proj.clone(), true);
+    let select_rect = (bridge.damage)(93u64.into(), &ctx).expect("incremental select damage");
+    assert!(
+        select_rect.height < full.height && select_rect.width < full.width,
+        "expected sub-pane select rect, got {select_rect:?} vs full {full:?}"
+    );
+    remote.mark_presented_for_test(2, std::time::Instant::now());
+
+    // Extend selection on row 1 (cols 1..=9).
+    let mut extend_proj = sel_proj.clone();
+    extend_proj.selection = Some(SelectionBounds {
+        start_row: 1,
+        start_col: 1,
+        end_row: 1,
+        end_col: 9,
+    });
+    remote.apply_projection(3, extend_proj.clone(), true);
+    let extend_rect = (bridge.damage)(93u64.into(), &ctx).expect("incremental extend damage");
+    assert!(
+        extend_rect.height < full.height && extend_rect.width < full.width,
+        "expected sub-pane extend rect, got {extend_rect:?} vs full {full:?}"
+    );
+    assert!(extend_rect.x > select_rect.x);
+    remote.mark_presented_for_test(3, std::time::Instant::now());
+
+    // Shrink selection on row 1 (cols 1..=3).
+    let mut shrink_proj = extend_proj.clone();
+    shrink_proj.selection = Some(SelectionBounds {
+        start_row: 1,
+        start_col: 1,
+        end_row: 1,
+        end_col: 3,
+    });
+    remote.apply_projection(4, shrink_proj.clone(), true);
+    let shrink_rect = (bridge.damage)(93u64.into(), &ctx).expect("incremental shrink damage");
+    assert!(
+        shrink_rect.height < full.height && shrink_rect.width < full.width,
+        "expected sub-pane shrink rect, got {shrink_rect:?} vs full {full:?}"
+    );
+    remote.mark_presented_for_test(4, std::time::Instant::now());
+
+    // Clear selection.
+    let mut clear_proj = shrink_proj;
+    clear_proj.selection = None;
+    remote.apply_projection(5, clear_proj, true);
+    let clear_rect = (bridge.damage)(93u64.into(), &ctx).expect("incremental clear damage");
+    assert!(
+        clear_rect.height < full.height && clear_rect.width < full.width,
+        "expected sub-pane clear rect, got {clear_rect:?} vs full {full:?}"
+    );
+
+    bridge.retire();
+}

@@ -1,6 +1,7 @@
 //! Visual defaults, timing constants, and shared domain bounds.
 
-pub const FONT_SIZE: f32 = 24.0;
+/// Default terminal font size in logical dp (scaled by window DPI `scale_factor`).
+pub const FONT_SIZE: f32 = 16.0;
 pub const FONT_SIZE_MIN: f32 = 6.0;
 pub const FONT_SIZE_MAX: f32 = 144.0;
 pub const SPLIT_RATIO_MIN: f32 = 0.05;
