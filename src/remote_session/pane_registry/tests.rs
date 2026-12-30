@@ -1,8 +1,6 @@
+use super::topology_sync::{RESIZE_THROTTLE, collect_active_tab_session_ids, plan_pane_resize};
 use super::*;
 use crate::remote_session::font_state::next_zoom_font_size;
-use crate::remote_session::topology_sync::{
-    RESIZE_THROTTLE, collect_active_tab_session_ids, plan_pane_resize,
-};
 use harbor_app::terminal_view::terminal_target_and_size;
 use harbor_terminal::render::TextMetrics;
 use harbor_widget::prelude::{Point, Rect, Size};
@@ -540,7 +538,7 @@ mod gpu {
         assert_eq!(attached_renderer_count(&registry), 2);
         for sid in [1, 2] {
             assert!(has_renderer(&registry, SessionIdDto(sid)));
-            let entry = registry.get(&SessionIdDto(sid)).expect("pane exists");
+            let entry = registry.panes.get(&SessionIdDto(sid)).expect("pane exists");
             assert!(entry.remote.latest_projection().is_some());
         }
         for sid in 3..=9 {
@@ -703,7 +701,7 @@ mod gpu {
         assert!(!sync.became_expanded);
         assert!(ui.scratchpad().is_minimized());
         assert!(!has_renderer(&registry, SessionIdDto(90)));
-        let original_draw_id = registry.get(&SessionIdDto(90)).unwrap().draw_id;
+        let original_draw_id = registry.panes.get(&SessionIdDto(90)).unwrap().draw_id;
 
         // Expand scratchpad, sync visibility, switch tabs, and verify draw_id and bridge survive.
         assert!(ui.scratchpad().expand());
@@ -714,7 +712,7 @@ mod gpu {
         registry.apply_topology_changed(tab2_active.clone(), (800, 600), 800.0, &ui);
         assert!(ui.scratchpad().is_expanded());
         assert_eq!(
-            registry.get(&SessionIdDto(90)).unwrap().draw_id,
+            registry.panes.get(&SessionIdDto(90)).unwrap().draw_id,
             original_draw_id
         );
         assert!(has_renderer(&registry, SessionIdDto(90)));
@@ -739,7 +737,7 @@ mod gpu {
         assert!(promo_sync.closed_or_lost);
         assert!(!ui.scratchpad().has_live_session());
         assert_eq!(
-            registry.get(&SessionIdDto(90)).unwrap().draw_id,
+            registry.panes.get(&SessionIdDto(90)).unwrap().draw_id,
             original_draw_id
         );
         assert!(has_renderer(&registry, SessionIdDto(90)));

@@ -12,7 +12,6 @@ mod search;
 mod server_events;
 #[cfg(test)]
 mod tests;
-mod topology_sync;
 
 use std::path::PathBuf;
 use std::sync::Arc;

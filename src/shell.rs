@@ -159,9 +159,7 @@ impl ApplicationHandler<AppEvent> for Shell {
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         if let Some(mut session) = self.session.take() {
-            session.persist_window_state_once();
-            session.clear_taskbar_progress();
-            session.remote.detach_and_close();
+            session.teardown();
         }
     }
 }
@@ -198,10 +196,14 @@ impl ActiveSession {
         self.state_saved_on_shutdown = true;
     }
 
-    fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
+    fn teardown(&mut self) {
         self.persist_window_state_once();
         self.clear_taskbar_progress();
         self.remote.detach_and_close();
+    }
+
+    fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
+        self.teardown();
         event_loop.exit();
     }
 
@@ -484,28 +486,26 @@ impl ActiveSession {
         }
 
         match &event {
-            WindowEvent::HoveredFile(_) => {
-                let pos = crate::window_helpers::cursor_logical_position(self.main_host.window());
-                if self.remote.handle_hovered_file(pos) {
-                    merge_wait(&mut wait, self.main_host.request_frame().wait);
-                }
-                if let Some(wait) = wait {
-                    apply_control_flow(event_loop, wait);
-                }
-                return;
-            }
-            WindowEvent::HoveredFileCancelled => {
-                if self.remote.handle_hovered_file_cancelled() {
-                    merge_wait(&mut wait, self.main_host.request_frame().wait);
-                }
-                if let Some(wait) = wait {
-                    apply_control_flow(event_loop, wait);
-                }
-                return;
-            }
-            WindowEvent::DroppedFile(path) => {
-                let pos = crate::window_helpers::cursor_logical_position(self.main_host.window());
-                if self.remote.handle_dropped_file(pos, path.clone()) {
+            WindowEvent::HoveredFile(_)
+            | WindowEvent::HoveredFileCancelled
+            | WindowEvent::DroppedFile(_) => {
+                let needs_frame = match &event {
+                    WindowEvent::HoveredFile(_) => {
+                        let pos =
+                            crate::window_helpers::cursor_logical_position(self.main_host.window());
+                        self.remote.handle_hovered_file(pos)
+                    }
+                    WindowEvent::HoveredFileCancelled => {
+                        self.remote.handle_hovered_file_cancelled()
+                    }
+                    WindowEvent::DroppedFile(path) => {
+                        let pos =
+                            crate::window_helpers::cursor_logical_position(self.main_host.window());
+                        self.remote.handle_dropped_file(pos, path.clone())
+                    }
+                    _ => unreachable!(),
+                };
+                if needs_frame {
                     merge_wait(&mut wait, self.main_host.request_frame().wait);
                 }
                 if let Some(wait) = wait {
@@ -573,20 +573,20 @@ impl ActiveSession {
             self.remote.set_window_focused(focused);
             self.sync_appearance();
             merge_wait(&mut wait, self.main_host.request_frame().wait);
+            if !focused
+                && (self.remote.workspace_ui.cancel_palette()
+                    || self.remote.cancel_quick_save_on_focus_loss())
+            {
+                merge_wait(
+                    &mut wait,
+                    self.main_host
+                        .request_focus(&self.remote.workspace_ui.terminal_focus())
+                        .wait,
+                );
+            }
         }
         if theme_changed {
             self.handle_system_appearance_change(&mut wait, false);
-        }
-        if matches!(&event, WindowEvent::Focused(false))
-            && (self.remote.workspace_ui.cancel_palette()
-                || self.remote.cancel_quick_save_on_focus_loss())
-        {
-            merge_wait(
-                &mut wait,
-                self.main_host
-                    .request_focus(&self.remote.workspace_ui.terminal_focus())
-                    .wait,
-            );
         }
         if scale_changed && self.remote.sync_scale_factor(&self.main_host) {
             merge_wait(

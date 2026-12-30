@@ -54,18 +54,18 @@ pub(crate) fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
     }
 }
 
-/// Removes managed files older than `ttl` without failing on missing directories.
-pub(crate) fn cleanup_expired_files(
-    dir: &Path,
-    now: SystemTime,
-    prefix: &str,
-    suffix: &str,
-    ttl: Duration,
-) -> usize {
+struct ManagedFileEntry {
+    modified: SystemTime,
+    name: String,
+    path: PathBuf,
+    size: u64,
+}
+
+fn collect_managed_files(dir: &Path, prefix: &str, suffix: &str) -> Vec<ManagedFileEntry> {
     let Ok(entries) = fs::read_dir(dir) else {
-        return 0;
+        return Vec::new();
     };
-    let mut removed = 0usize;
+    let mut files = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if !is_managed_name(&path, prefix, suffix) {
@@ -80,7 +80,34 @@ pub(crate) fn cleanup_expired_files(
         let Ok(modified) = meta.modified() else {
             continue;
         };
-        if now.duration_since(modified).is_ok_and(|age| age > ttl) && fs::remove_file(&path).is_ok()
+        let size = meta.len();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        files.push(ManagedFileEntry {
+            modified,
+            name,
+            path,
+            size,
+        });
+    }
+    files
+}
+
+/// Removes managed files older than `ttl` without failing on missing directories.
+pub(crate) fn cleanup_expired_files(
+    dir: &Path,
+    now: SystemTime,
+    prefix: &str,
+    suffix: &str,
+    ttl: Duration,
+) -> usize {
+    let mut removed = 0usize;
+    for file in collect_managed_files(dir, prefix, suffix) {
+        if now.duration_since(file.modified).is_ok_and(|age| age > ttl)
+            && fs::remove_file(&file.path).is_ok()
         {
             removed += 1;
         }
@@ -98,15 +125,7 @@ pub(crate) fn write_managed_file(
     spec: &TempStoreSpec<'_>,
 ) -> Result<PathBuf, TempStoreError> {
     ensure_owner_only_dir(dir)?;
-    let _ = cleanup_expired_files(dir, now, spec.prefix, spec.suffix, spec.file_ttl);
-    evict_for_quota(
-        dir,
-        bytes.len() as u64,
-        spec.prefix,
-        spec.suffix,
-        spec.max_files,
-        spec.max_dir_bytes,
-    );
+    evict_expired_and_quota(dir, bytes.len() as u64, now, spec);
 
     let unix_ms = now
         .duration_since(UNIX_EPOCH)
@@ -133,53 +152,42 @@ pub(crate) fn write_managed_file(
     Err(TempStoreError::IoFailed)
 }
 
-fn evict_for_quota(
+fn evict_expired_and_quota(
     dir: &Path,
     incoming_bytes: u64,
-    prefix: &str,
-    suffix: &str,
-    max_files: usize,
-    max_dir_bytes: u64,
+    now: SystemTime,
+    spec: &TempStoreSpec<'_>,
 ) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    let mut files: Vec<(SystemTime, String, PathBuf, u64)> = Vec::new();
+    let mut active = Vec::new();
     let mut total_bytes = 0u64;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !is_managed_name(&path, prefix, suffix) {
+    for file in collect_managed_files(dir, spec.prefix, spec.suffix) {
+        if now
+            .duration_since(file.modified)
+            .is_ok_and(|age| age > spec.file_ttl)
+        {
+            let _ = fs::remove_file(&file.path);
             continue;
         }
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if is_reparse_or_symlink(&meta) || !meta.is_file() {
-            continue;
-        }
-        let size = meta.len();
-        let modified = meta.modified().unwrap_or(UNIX_EPOCH);
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default()
-            .to_owned();
-        total_bytes = total_bytes.saturating_add(size);
-        files.push((modified, name, path, size));
+        total_bytes = total_bytes.saturating_add(file.size);
+        active.push(file);
     }
 
     // Oldest-first FIFO ordering with filename tie-breaker.
-    files.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    let mut remaining_count = files.len();
-    for (_, _, path, size) in files {
-        let count_ok = max_files > 0 && remaining_count < max_files;
-        let bytes_ok = total_bytes.saturating_add(incoming_bytes) <= max_dir_bytes;
+    active.sort_by(|a, b| {
+        a.modified
+            .cmp(&b.modified)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    let mut remaining_count = active.len();
+    for file in active {
+        let count_ok = spec.max_files > 0 && remaining_count < spec.max_files;
+        let bytes_ok = total_bytes.saturating_add(incoming_bytes) <= spec.max_dir_bytes;
         if count_ok && bytes_ok {
             break;
         }
-        if fs::remove_file(&path).is_ok() {
+        if fs::remove_file(&file.path).is_ok() {
             remaining_count = remaining_count.saturating_sub(1);
-            total_bytes = total_bytes.saturating_sub(size);
+            total_bytes = total_bytes.saturating_sub(file.size);
         }
     }
 }

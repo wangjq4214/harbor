@@ -345,30 +345,24 @@ fn try_consume_global_flag(
 }
 
 fn parse_ctl_args(
-    iter: impl Iterator<Item = OsString>,
+    mut iter: impl Iterator<Item = OsString>,
     mut endpoint: CliEndpointArgs,
     mut json: bool,
 ) -> Result<CliAction, String> {
     let mut help = false;
-    let mut subcommand: Option<String> = None;
-    let mut remaining: Vec<OsString> = Vec::new();
-    let mut iter = iter;
-
-    while let Some(arg) = iter.next() {
+    let subcommand = loop {
+        let Some(arg) = iter.next() else {
+            break None;
+        };
         let text = arg.to_string_lossy();
-        if subcommand.is_none() {
-            if try_consume_global_flag(&text, &mut iter, &mut endpoint, Some(&mut json), &mut help)?
-            {
-                continue;
-            }
-            if text.starts_with('-') {
-                return Err(format!("unknown ctl option: {text}"));
-            }
-            subcommand = Some(text.into_owned());
-        } else {
-            remaining.push(arg);
+        if try_consume_global_flag(&text, &mut iter, &mut endpoint, Some(&mut json), &mut help)? {
+            continue;
         }
-    }
+        if text.starts_with('-') {
+            return Err(format!("unknown ctl option: {text}"));
+        }
+        break Some(text.into_owned());
+    };
 
     if help {
         return Ok(CliAction::PrintHelp {
@@ -383,12 +377,11 @@ fn parse_ctl_args(
 
     let command = match sub.as_str() {
         "ls" => {
-            let mut it = remaining.into_iter();
-            while let Some(arg) = it.next() {
+            while let Some(arg) = iter.next() {
                 let text = arg.to_string_lossy();
                 if try_consume_global_flag(
                     &text,
-                    &mut it,
+                    &mut iter,
                     &mut endpoint,
                     Some(&mut json),
                     &mut help,
@@ -403,23 +396,22 @@ fn parse_ctl_args(
             let mut group_id = None;
             let mut profile_id = None;
             let mut directory = None;
-            let mut it = remaining.into_iter();
-            while let Some(arg) = it.next() {
+            while let Some(arg) = iter.next() {
                 let text = arg.to_string_lossy();
                 if try_consume_global_flag(
                     &text,
-                    &mut it,
+                    &mut iter,
                     &mut endpoint,
                     Some(&mut json),
                     &mut help,
                 )? {
                     continue;
                 }
-                if let Some(value) = take_inline_or_next(&text, "--group", &mut it) {
+                if let Some(value) = take_inline_or_next(&text, "--group", &mut iter) {
                     group_id = Some(parse_u64_cli_value("--group", Some(value?))?);
-                } else if let Some(value) = take_inline_or_next(&text, "--profile", &mut it) {
+                } else if let Some(value) = take_inline_or_next(&text, "--profile", &mut iter) {
                     profile_id = Some(parse_non_empty_cli_value("--profile", Some(value?))?);
-                } else if let Some(value) = take_inline_or_next(&text, "--dir", &mut it) {
+                } else if let Some(value) = take_inline_or_next(&text, "--dir", &mut iter) {
                     directory = Some(parse_non_empty_cli_value("--dir", Some(value?))?);
                 } else {
                     return Err(format!("unknown argument for 'ctl new': {text}"));
@@ -436,26 +428,25 @@ fn parse_ctl_args(
             let mut direction = SplitAxisDto::Horizontal;
             let mut profile_id = None;
             let mut directory = None;
-            let mut it = remaining.into_iter();
-            while let Some(arg) = it.next() {
+            while let Some(arg) = iter.next() {
                 let text = arg.to_string_lossy();
                 if try_consume_global_flag(
                     &text,
-                    &mut it,
+                    &mut iter,
                     &mut endpoint,
                     Some(&mut json),
                     &mut help,
                 )? {
                     continue;
                 }
-                if let Some(value) = take_inline_or_next(&text, "--pane", &mut it) {
+                if let Some(value) = take_inline_or_next(&text, "--pane", &mut iter) {
                     pane_id = Some(parse_u64_cli_value("--pane", Some(value?))?);
-                } else if let Some(value) = take_inline_or_next(&text, "--direction", &mut it) {
+                } else if let Some(value) = take_inline_or_next(&text, "--direction", &mut iter) {
                     let raw = parse_non_empty_cli_value("--direction", Some(value?))?;
                     direction = parse_direction(&raw)?;
-                } else if let Some(value) = take_inline_or_next(&text, "--profile", &mut it) {
+                } else if let Some(value) = take_inline_or_next(&text, "--profile", &mut iter) {
                     profile_id = Some(parse_non_empty_cli_value("--profile", Some(value?))?);
-                } else if let Some(value) = take_inline_or_next(&text, "--dir", &mut it) {
+                } else if let Some(value) = take_inline_or_next(&text, "--dir", &mut iter) {
                     directory = Some(parse_non_empty_cli_value("--dir", Some(value?))?);
                 } else {
                     return Err(format!("unknown argument for 'ctl split': {text}"));
@@ -476,8 +467,7 @@ fn parse_ctl_args(
             let mut key = None;
             let mut positionals: Vec<String> = Vec::new();
             let mut after_double_dash = false;
-            let mut it = remaining.into_iter();
-            while let Some(arg) = it.next() {
+            while let Some(arg) = iter.next() {
                 let text = arg.to_string_lossy();
                 if !after_double_dash {
                     if text == "--" {
@@ -486,18 +476,18 @@ fn parse_ctl_args(
                     }
                     if try_consume_global_flag(
                         &text,
-                        &mut it,
+                        &mut iter,
                         &mut endpoint,
                         Some(&mut json),
                         &mut help,
                     )? {
                         continue;
                     }
-                    if let Some(value) = take_inline_or_next(&text, "--pane", &mut it) {
+                    if let Some(value) = take_inline_or_next(&text, "--pane", &mut iter) {
                         pane_id = Some(parse_u64_cli_value("--pane", Some(value?))?);
                         continue;
                     }
-                    if let Some(value) = take_inline_or_next(&text, "--key", &mut it) {
+                    if let Some(value) = take_inline_or_next(&text, "--key", &mut iter) {
                         let raw = parse_non_empty_cli_value("--key", Some(value?))?;
                         key = Some(parse_control_key(&raw)?);
                         continue;
@@ -554,21 +544,20 @@ fn parse_ctl_args(
             let mut pane_id = None;
             let mut lines = None;
             let mut last_command = false;
-            let mut it = remaining.into_iter();
-            while let Some(arg) = it.next() {
+            while let Some(arg) = iter.next() {
                 let text = arg.to_string_lossy();
                 if try_consume_global_flag(
                     &text,
-                    &mut it,
+                    &mut iter,
                     &mut endpoint,
                     Some(&mut json),
                     &mut help,
                 )? {
                     continue;
                 }
-                if let Some(value) = take_inline_or_next(&text, "--pane", &mut it) {
+                if let Some(value) = take_inline_or_next(&text, "--pane", &mut iter) {
                     pane_id = Some(parse_u64_cli_value("--pane", Some(value?))?);
-                } else if let Some(value) = take_inline_or_next(&text, "--lines", &mut it) {
+                } else if let Some(value) = take_inline_or_next(&text, "--lines", &mut iter) {
                     lines = Some(parse_usize_cli_value("--lines", Some(value?))?);
                 } else if text == "--last-command" {
                     last_command = true;
@@ -588,21 +577,20 @@ fn parse_ctl_args(
         "focus" => {
             let mut pane_id = None;
             let mut tab_id = None;
-            let mut it = remaining.into_iter();
-            while let Some(arg) = it.next() {
+            while let Some(arg) = iter.next() {
                 let text = arg.to_string_lossy();
                 if try_consume_global_flag(
                     &text,
-                    &mut it,
+                    &mut iter,
                     &mut endpoint,
                     Some(&mut json),
                     &mut help,
                 )? {
                     continue;
                 }
-                if let Some(value) = take_inline_or_next(&text, "--pane", &mut it) {
+                if let Some(value) = take_inline_or_next(&text, "--pane", &mut iter) {
                     pane_id = Some(parse_u64_cli_value("--pane", Some(value?))?);
-                } else if let Some(value) = take_inline_or_next(&text, "--tab", &mut it) {
+                } else if let Some(value) = take_inline_or_next(&text, "--tab", &mut iter) {
                     tab_id = Some(parse_u64_cli_value("--tab", Some(value?))?);
                 } else {
                     return Err(format!("unknown argument for 'ctl focus': {text}"));
@@ -647,6 +635,17 @@ where
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
         let text = arg.to_string_lossy();
+        if try_consume_global_flag(&text, &mut iter, &mut endpoint, Some(&mut json), &mut help)? {
+            continue;
+        }
+        if let Some(value) = take_inline_or_next(&text, "--output", &mut iter) {
+            let value = value?;
+            if value.is_empty() {
+                return Err("--output requires a non-empty directory path".to_owned());
+            }
+            output = Some(PathBuf::from(value));
+            continue;
+        }
         match text.as_ref() {
             "ctl" => {
                 if diagnostics || quit_server || print_version || output.is_some() {
@@ -665,44 +664,6 @@ where
             "--diagnostics" => diagnostics = true,
             "--quit-server" => quit_server = true,
             "-V" | "--version" => print_version = true,
-            "--json" => json = true,
-            "-h" | "--help" => help = true,
-            "--output" => {
-                let value = iter
-                    .next()
-                    .ok_or_else(|| "--output requires a directory path".to_owned())?;
-                if value.is_empty() {
-                    return Err("--output requires a non-empty directory path".to_owned());
-                }
-                output = Some(PathBuf::from(value));
-            }
-            "--instance" => {
-                endpoint.instance = Some(parse_non_empty_cli_value("--instance", iter.next())?);
-            }
-            "--pipe" => {
-                endpoint.pipe = Some(parse_non_empty_cli_value("--pipe", iter.next())?);
-            }
-            other if other.starts_with("--output=") => {
-                let value = &other["--output=".len()..];
-                if value.is_empty() {
-                    return Err("--output requires a non-empty directory path".to_owned());
-                }
-                output = Some(PathBuf::from(value));
-            }
-            other if other.starts_with("--instance=") => {
-                let value = &other["--instance=".len()..];
-                endpoint.instance = Some(parse_non_empty_cli_value(
-                    "--instance",
-                    Some(OsString::from(value)),
-                )?);
-            }
-            other if other.starts_with("--pipe=") => {
-                let value = &other["--pipe=".len()..];
-                endpoint.pipe = Some(parse_non_empty_cli_value(
-                    "--pipe",
-                    Some(OsString::from(value)),
-                )?);
-            }
             other => {
                 return Err(format!("unknown argument: {other}"));
             }

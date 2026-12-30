@@ -2,6 +2,7 @@
 
 #[cfg(test)]
 mod tests;
+mod topology_sync;
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
@@ -23,9 +24,9 @@ use harbor_widget::ext::ExternalDrawId;
 use harbor_widget::prelude::Rect;
 use harbor_widget::winit::SharedGpu;
 
+use self::topology_sync::find_session_for_pane;
 pub(super) use super::font_state::FontZoomAction;
 use super::font_state::TerminalFontState;
-use super::topology_sync::find_session_for_pane;
 use crate::ipc_client::IpcClient;
 use crate::window_helpers::format_window_title;
 
@@ -35,28 +36,34 @@ pub(super) struct PaneAllocationSync {
     pub(super) next_deadline: Option<Instant>,
 }
 
-pub(super) struct RemotePaneEntry {
-    pub(super) draw_id: ExternalDrawId,
-    pub(super) bridge: TerminalWidgetBridge,
-    pub(super) remote: RemoteTerminalHandle,
-    pub(super) last_sent_size: Option<TerminalSize>,
-    pub(super) last_sent_at: Option<Instant>,
-    pub(super) pending_resize: Option<(TerminalSize, Instant)>,
-    pub(super) last_sent_geom: Option<(f32, (u32, u32), Rect)>,
+pub(super) enum TerminalUpdateOutcome {
+    MissingPane,
+    Applied { missing_images: Vec<(u32, u64)> },
+    NeedsFullSync(String),
+}
+
+struct RemotePaneEntry {
+    draw_id: ExternalDrawId,
+    bridge: TerminalWidgetBridge,
+    remote: RemoteTerminalHandle,
+    last_sent_size: Option<TerminalSize>,
+    last_sent_at: Option<Instant>,
+    pending_resize: Option<(TerminalSize, Instant)>,
+    last_sent_geom: Option<(f32, (u32, u32), Rect)>,
 }
 
 pub(super) struct RemotePaneRegistry {
-    pub(super) device: wgpu::Device,
+    device: wgpu::Device,
     queue: wgpu::Queue,
     format: wgpu::TextureFormat,
-    pub(super) fonts: TerminalFontState,
-    pub(super) unfocused_cursor: UnfocusedCursorStyle,
-    pub(super) backdrop_available: bool,
-    pub(super) topology: WorkspaceTopologyDto,
-    pub(super) panes: HashMap<SessionIdDto, RemotePaneEntry>,
+    fonts: TerminalFontState,
+    unfocused_cursor: UnfocusedCursorStyle,
+    backdrop_available: bool,
+    topology: WorkspaceTopologyDto,
+    panes: HashMap<SessionIdDto, RemotePaneEntry>,
     next_draw_id: u64,
-    pub(super) writer: Arc<Mutex<Option<IpcClient>>>,
-    pub(super) input_gate: Arc<AtomicBool>,
+    writer: Arc<Mutex<Option<IpcClient>>>,
+    input_gate: Arc<AtomicBool>,
 }
 
 impl RemotePaneRegistry {
@@ -253,8 +260,44 @@ impl RemotePaneRegistry {
             .is_some_and(|active| active.0 == id.0 && self.panes.contains_key(&active))
     }
 
-    pub(super) fn get(&self, id: &SessionIdDto) -> Option<&RemotePaneEntry> {
-        self.panes.get(id)
+    pub(super) fn has_selection(&self, id: &SessionIdDto) -> bool {
+        self.panes
+            .get(id)
+            .is_some_and(|entry| entry.remote.has_selection())
+    }
+
+    pub(super) fn input_modes(&self, id: &SessionIdDto) -> harbor_terminal::input::InputModes {
+        self.panes
+            .get(id)
+            .map(|entry| entry.remote.input_modes())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn apply_terminal_update(
+        &self,
+        session_id: SessionIdDto,
+        update_id: u64,
+        projection: harbor_ipc::protocol::TerminalProjectionDto,
+        now: Instant,
+    ) -> TerminalUpdateOutcome {
+        let Some(entry) = self.panes.get(&session_id) else {
+            return TerminalUpdateOutcome::MissingPane;
+        };
+        let prev = entry.remote.latest_snapshot();
+        match harbor_ipc::protocol::TerminalProjectionDto::into_projection(
+            projection,
+            prev.as_deref(),
+            now,
+        ) {
+            Ok((proj, blink)) => {
+                let missing_images = entry
+                    .remote
+                    .take_missing_image_requests(&proj.image_placements);
+                entry.remote.apply_projection(update_id, proj, blink);
+                TerminalUpdateOutcome::Applied { missing_images }
+            }
+            Err(err) => TerminalUpdateOutcome::NeedsFullSync(err.to_string()),
+        }
     }
 
     pub(super) fn set_highlight_spans(

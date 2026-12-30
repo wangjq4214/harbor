@@ -25,11 +25,7 @@ impl RemoteSessionCoordinator {
         if let Ok(text) = clipboard.get_text()
             && !text.is_empty()
         {
-            let modes = self
-                .panes
-                .get(&sid)
-                .map(|p| p.remote.input_modes())
-                .unwrap_or_default();
+            let modes = self.panes.input_modes(&sid);
             return match PasteDisposition::decide(modes, &text) {
                 PasteDisposition::SendDirect => {
                     self.ipc.send(&ClientMessage::PasteText {

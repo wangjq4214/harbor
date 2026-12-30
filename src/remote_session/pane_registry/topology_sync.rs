@@ -19,9 +19,9 @@ use harbor_widget::ext::ExternalDrawId;
 use harbor_widget::prelude::SplitController;
 use harbor_widget::winit::WinitWindowHost;
 
-use super::convert;
-use super::ipc_slot::send_via_slot;
-use super::pane_registry::{PaneAllocationSync, RemotePaneEntry, RemotePaneRegistry};
+use super::super::convert;
+use super::super::ipc_slot::send_via_slot;
+use super::{PaneAllocationSync, RemotePaneEntry, RemotePaneRegistry};
 
 pub(super) const RESIZE_THROTTLE: Duration = Duration::from_millis(60);
 
@@ -55,7 +55,7 @@ pub(super) fn plan_pane_resize(
 }
 
 impl RemotePaneRegistry {
-    pub(super) fn apply_workspace_snapshot(
+    pub(in crate::remote_session) fn apply_workspace_snapshot(
         &mut self,
         topology: WorkspaceTopologyDto,
         sessions: Vec<SessionSnapshotDto>,
@@ -84,7 +84,7 @@ impl RemotePaneRegistry {
         )
     }
 
-    pub(super) fn apply_topology_changed(
+    pub(in crate::remote_session) fn apply_topology_changed(
         &mut self,
         topology: WorkspaceTopologyDto,
         surface_size: (u32, u32),
@@ -134,7 +134,7 @@ impl RemotePaneRegistry {
         });
     }
 
-    pub(super) fn sync_renderer_visibility(
+    pub(in crate::remote_session) fn sync_renderer_visibility(
         &mut self,
         surface_size: (u32, u32),
         workspace_ui: &WorkspaceUiController,
@@ -366,7 +366,7 @@ impl RemotePaneRegistry {
         }
     }
 
-    pub(super) fn sync_pane_allocations(
+    pub(in crate::remote_session) fn sync_pane_allocations(
         &mut self,
         workspace_ui: &WorkspaceUiController,
         host: &WinitWindowHost,

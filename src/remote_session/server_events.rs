@@ -5,8 +5,7 @@ use std::time::Instant;
 use harbor_app::command::resolve_keybindings;
 use harbor_app::tab_model::SessionId;
 use harbor_ipc::protocol::{
-    ClientMessage, ConfigUpdateDto, HostEffectDto, ServerMessage, TerminalProjectionDto,
-    WorkspaceTopologyDto,
+    ClientMessage, ConfigUpdateDto, HostEffectDto, ServerMessage, WorkspaceTopologyDto,
 };
 use harbor_widget::effects::ControlFlowEffect;
 use harbor_widget::winit::WinitWindowHost;
@@ -151,28 +150,25 @@ impl RemoteSessionCoordinator {
                 update_id,
                 projection,
             } => {
-                if let Some(entry) = self.panes.get(&session_id) {
-                    let prev = entry.remote.latest_snapshot();
-                    match TerminalProjectionDto::into_projection(projection, prev.as_deref(), now) {
-                        Ok((proj, blink)) => {
-                            let missing = entry
-                                .remote
-                                .take_missing_image_requests(&proj.image_placements);
-                            entry.remote.apply_projection(update_id, proj, blink);
-                            for (image_id, image_revision) in missing {
-                                self.ipc.send(&ClientMessage::RequestImageData {
-                                    session_id,
-                                    image_id,
-                                    image_revision,
-                                });
-                            }
-                            effects = HostEffects::external_surface();
+                match self
+                    .panes
+                    .apply_terminal_update(session_id, update_id, projection, now)
+                {
+                    super::pane_registry::TerminalUpdateOutcome::MissingPane => {}
+                    super::pane_registry::TerminalUpdateOutcome::Applied { missing_images } => {
+                        for (image_id, image_revision) in missing_images {
+                            self.ipc.send(&ClientMessage::RequestImageData {
+                                session_id,
+                                image_id,
+                                image_revision,
+                            });
                         }
-                        Err(err) => {
-                            tracing::debug!(%err, "delta apply failed; requesting full sync");
-                            self.ipc
-                                .send(&ClientMessage::RequestFullSync { session_id });
-                        }
+                        effects = HostEffects::external_surface();
+                    }
+                    super::pane_registry::TerminalUpdateOutcome::NeedsFullSync(err) => {
+                        tracing::debug!(%err, "delta apply failed; requesting full sync");
+                        self.ipc
+                            .send(&ClientMessage::RequestFullSync { session_id });
                     }
                 }
             }

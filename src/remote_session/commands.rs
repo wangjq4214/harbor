@@ -841,10 +841,7 @@ impl RemoteSessionCoordinator {
         let Some(sid) = self.panes.target_terminal_session_id(&self.workspace_ui) else {
             return CommandEffect::default();
         };
-        let has_sel = self
-            .panes
-            .get(&sid)
-            .is_some_and(|p| p.remote.has_selection());
+        let has_sel = self.panes.has_selection(&sid);
         if has_sel {
             self.ipc.send(&ClientMessage::SessionAction {
                 session_id: sid,
