@@ -28,6 +28,7 @@ use overlay::{CellOverlays, ImeOverlay, OverlayDamage, OverlayView};
 #[cfg(test)]
 use upload::{
     AtlasGpuSync, atlas_gpu_sync, instance_to_quad, ordinary_glyph_instance, paint_chars,
+    paint_styled_chars,
 };
 use upload::{
     OverlayCell, TextPassContext, append_overlay_glyph, compute_active_row_bands,
@@ -77,7 +78,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     if clip_alpha <= 0.0 {
         discard;
     }
-    let alpha = textureSample(glyph_atlas, glyph_sampler, in.tex_coords).r * clip_alpha;
+    var raw_alpha = textureSample(glyph_atlas, glyph_sampler, in.tex_coords).r;
+    if vp.flags.w != 0u && raw_alpha > 0.0 && raw_alpha < 1.0 {
+        let fg_luma = dot(in.color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let perceptual_luma = pow(clamp(fg_luma, 0.0, 1.0), 1.0 / 2.2);
+        let gamma = mix(0.64, 1.50, perceptual_luma);
+        raw_alpha = pow(raw_alpha, gamma);
+    }
+    let alpha = raw_alpha * clip_alpha;
     return vec4<f32>(in.color.rgb, in.color.a * alpha);
 }
 "#;
@@ -235,7 +243,7 @@ impl Text {
                     cols as u32,
                     0,
                     false,
-                    false,
+                    gpu.format().is_srgb(),
                 ),
             );
             (
@@ -278,10 +286,12 @@ impl Text {
             raster_scale,
         };
 
-        let all_chars = Self::collect_all_chars(snap);
+        let all_chars = Self::collect_all_styled_chars(snap);
         let mut state_ref = layer.shared.inner.borrow_mut();
         let state = &mut *state_ref;
-        let result = state.scalar_atlas.rasterize_new(&state.fonts, &all_chars);
+        let result = state
+            .scalar_atlas
+            .rasterize_styled(&state.fonts, &all_chars);
         Self::apply_rasterize_result_with(
             &mut layer.dirty,
             gpu,
@@ -527,7 +537,7 @@ impl Text {
                                 self.cols as u32,
                                 self.ring_head as u32,
                                 false,
-                                false,
+                                gpu.format().is_srgb(),
                             ),
                         );
                         let extra = self.sequences.prepare_with_dirty(
@@ -724,7 +734,7 @@ impl Text {
                     snap.cols as u32,
                     0,
                     false,
-                    false,
+                    gpu.format().is_srgb(),
                 ),
             );
         }

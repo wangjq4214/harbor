@@ -184,6 +184,45 @@ fn inverse_default_glyph_ignores_bold_for_color() {
 }
 
 #[test]
+fn dim_attr_attenuates_foreground_alpha_preserving_inverse() {
+    let mut attrs = CellAttrs::default();
+    attrs.set(CellAttrs::DIM);
+    let color = glyph_color(Color::Default, Color::Default, attrs);
+    assert!(
+        (color[3] - 0.65).abs() < 1e-5,
+        "DIM must attenuate alpha to 0.65, got {}",
+        color[3]
+    );
+    attrs.set(CellAttrs::INVERSE);
+    let inv = glyph_color(Color::Default, Color::Default, attrs);
+    assert_eq!(inv[..3], [BACKGROUND[0], BACKGROUND[1], BACKGROUND[2]]);
+    assert!((inv[3] - 0.65).abs() < 1e-5);
+}
+
+#[test]
+fn italic_cells_collect_italic_style_and_keep_marks_regular() {
+    let mut cell = Cell {
+        ch: 'L',
+        ..Cell::default()
+    };
+    cell.attrs.set(CellAttrs::ITALIC);
+    let collected: Vec<(char, FontStyle)> = paint_styled_chars(&cell).collect();
+    assert_eq!(collected, vec![('L', FontStyle::ITALIC)]);
+
+    let mut marked = Cell {
+        ch: 'e',
+        isolated_mark: true,
+        ..Cell::default()
+    };
+    marked.attrs.set(CellAttrs::ITALIC);
+    let marked_collected: Vec<(char, FontStyle)> = paint_styled_chars(&marked).collect();
+    assert_eq!(
+        marked_collected,
+        vec![('\u{25cc}', FontStyle::REGULAR), ('e', FontStyle::REGULAR),]
+    );
+}
+
+#[test]
 fn inverse_named_fg_default_bg_glyph_uses_background_rgb() {
     let mut attrs = CellAttrs::default();
     attrs.set(CellAttrs::INVERSE);
@@ -397,7 +436,8 @@ fn ordinary_wide_glyph_preserves_native_aspect_ratio_without_horizontal_squeezin
     let cell_width = 13.0;
     let surface = (200.0, 100.0);
 
-    let inst = ordinary_glyph_instance(&glyph, cell_x, baseline, cell_width, false, [1.0; 4]);
+    let _ = cell_width;
+    let inst = ordinary_glyph_instance(&glyph, cell_x, baseline, [1.0; 4]);
     let verts = instance_to_quad(&inst, (0.0, 0.0), surface);
 
     let mut left = f32::INFINITY;

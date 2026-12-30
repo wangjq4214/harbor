@@ -15,7 +15,7 @@ pub fn glyph_color_with_palette(
     bg: Color,
     attrs: CellAttrs,
 ) -> [f32; 4] {
-    if attrs.contains(CellAttrs::INVERSE) {
+    let mut color = if attrs.contains(CellAttrs::INVERSE) {
         if bg == Color::Default {
             let [red, green, blue, _] = palette.background.components();
             [red, green, blue, 1.0]
@@ -24,7 +24,11 @@ pub fn glyph_color_with_palette(
         }
     } else {
         palette.resolve(fg)
+    };
+    if attrs.contains(CellAttrs::DIM) {
+        color[3] *= 0.65;
     }
+    color
 }
 
 const MIN_SELECTION_CONTRAST: f32 = 2.5;

@@ -35,7 +35,7 @@ pub(super) struct SharedRenderState {
     pub image_cache: Rc<RefCell<SharedImageCache>>,
     pub colored_instance_staging: Vec<ColoredInstance>,
     pub textured_instance_staging: Vec<TexturedInstance>,
-    pub requested_chars: Vec<char>,
+    pub requested_chars: Vec<(char, harbor_text::FontStyle)>,
 }
 
 /// Window-level render resources shared across all terminal panes on the UI thread.
