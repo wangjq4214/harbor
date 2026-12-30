@@ -1356,3 +1356,43 @@ fn rounded_external_preserves_pixel_alignment_when_scratch_reused_after_shrink()
     assert_eq!(bgra(&pixels, 24, 43), [0, 255, 0, 255]);
     assert_eq!(bgra(&pixels, 41, 24), [0, 0, 255, 255]);
 }
+
+#[test]
+#[ignore = "gpu: run the matching explicit test recipe"]
+fn self_clipped_rounded_external_avoids_offscreen_scratch_on_srgb() {
+    let (device, queue) = gpu_device();
+    let observed_clip = Arc::new(Mutex::new(None));
+    let observed_clip_clone = Arc::clone(&observed_clip);
+    let handler: Arc<ExternalDrawFn<'static>> =
+        Arc::new(move |_draw_id, context, _gpu, _pass, _mode| {
+            *observed_clip_clone.lock().unwrap() = Some(context.rounded_clip());
+        });
+
+    let mut runtime = Runtime::new();
+    runtime.init_renderer(&device, wgpu::TextureFormat::Bgra8UnormSrgb);
+    runtime.set_root(
+        Padding::all(4.0).unwrap().child(
+            DecoratedBox::new(BoxDecoration::new().border_radius(BorderRadius::all(6.0).unwrap()))
+                .clip_behavior(ClipBehavior::AntiAlias)
+                .child(
+                    ExternalSurface::new(7)
+                        .self_clipped_rounded_corners(true)
+                        .on_draw(handler),
+                ),
+        ),
+    );
+    let viewport = Viewport::new(64, 64, 1.0);
+    runtime.set_viewport(viewport.clone());
+    runtime.update(Instant::now());
+    let _ = encode_filter_frame(&device, &queue, &mut runtime, viewport);
+
+    assert!(
+        matches!(*observed_clip.lock().unwrap(), Some(Some(_))),
+        "expected single rounded clip forwarded into ExternalDrawContext"
+    );
+    assert_eq!(
+        harbor_widget::__bench::offscreen_vram_bytes(&runtime),
+        0,
+        "self-clipped rounded ExternalSurface must allocate zero offscreen scratch VRAM"
+    );
+}

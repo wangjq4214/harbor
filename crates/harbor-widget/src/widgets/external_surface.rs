@@ -68,6 +68,7 @@ pub struct ExternalSurface {
     cursor: Option<Arc<ExternalCursorFn>>,
     focus_handle: Option<FocusHandle>,
     child: Option<View>,
+    self_clipped_rounded: bool,
 }
 
 impl ExternalSurface {
@@ -83,7 +84,16 @@ impl ExternalSurface {
             cursor: None,
             focus_handle: None,
             child: None,
+            self_clipped_rounded: false,
         }
+    }
+
+    /// Allows the frame encoder to forward a single ancestor rounded clip
+    /// directly via [`crate::scene::primitive::ExternalDrawContext::rounded_clip`] instead of routing
+    /// through an offscreen composite scratch texture.
+    pub fn self_clipped_rounded_corners(mut self, enabled: bool) -> Self {
+        self.self_clipped_rounded = enabled;
+        self
     }
 
     /// Returns the stable identifier used by this external paint widget.
@@ -166,6 +176,9 @@ impl Component for ExternalSurface {
         }
         if let Some(damage) = &self.damage {
             cx.register_external_damage(self.draw_id, Arc::clone(damage));
+        }
+        if self.self_clipped_rounded {
+            cx.register_external_self_clipped(self.draw_id);
         }
         View::new(self.clone(), self.child.iter().cloned().collect(), None)
     }

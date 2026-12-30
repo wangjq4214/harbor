@@ -42,7 +42,12 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 }
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    return textureSample(image_tex, image_sampler, in.tex_coords) * in.color;
+    let clip_alpha = rounded_clip_alpha(in.position.xy);
+    if clip_alpha <= 0.0 {
+        discard;
+    }
+    let c = textureSample(image_tex, image_sampler, in.tex_coords) * in.color;
+    return vec4<f32>(c.rgb, c.a * clip_alpha);
 }
 "#;
 

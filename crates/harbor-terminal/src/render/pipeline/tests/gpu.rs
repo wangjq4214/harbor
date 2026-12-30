@@ -1487,3 +1487,124 @@ fn gpu_scroll_ring_handles_resize_plus_scroll_without_sync_viewport() {
     assert!(terminal.acknowledge_update(&upd));
     assert_matches_fresh("12->10 shrink+scroll", &terminal, &render(&pipeline));
 }
+
+#[test]
+#[ignore = "gpu: self-clipped rounded_clip must clip all terminal layers (AntiAlias and HardEdge)"]
+fn gpu_rounded_clip_clips_all_terminal_layers_including_scrollbar_cursor_selection_and_boxes() {
+    let (device, queue) = crate::test_gpu::device();
+    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let gpu = TerminalGpuAccess::new(&device, &queue, format);
+    let surface_size = (240u32, 160u32);
+
+    let mut terminal = Terminal::new_headless(8, 24);
+    terminal.put_str("\x1b[44;4m┌────────────────────┐\x1b[0m\r\n");
+    for i in 0..16 {
+        terminal.put_str(&format!("\x1b[32;4mSCROLL-{i:02} ───────\x1b[0m\r\n"));
+    }
+    terminal.put_str("\x1b[41;37m└────────────────────┘\x1b[0m");
+    // Scroll slightly so scrollbar thumb is visible along the right edge near corners.
+    terminal.command_scroll_up(4);
+
+    let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings::default())
+        .expect("test system font");
+    let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
+    let init = terminal.read_update(Instant::now());
+    let mut pipeline =
+        TerminalRenderPipeline::new(gpu, surface_size, fonts, metrics, &init).unwrap();
+
+    // Select the visible viewport to exercise selection quads across corners too.
+    let vp_plain = pipeline.viewport();
+    terminal.pointer.set_viewport(vp_plain);
+    for (phase, pos) in [
+        (crate::input::TerminalPointerPhase::Down, (0.0, 0.0)),
+        (crate::input::TerminalPointerPhase::Move, (230.0, 150.0)),
+        (crate::input::TerminalPointerPhase::Up, (230.0, 150.0)),
+    ] {
+        let _ = terminal.handle_event(crate::input::TerminalEvent::Pointer(
+            crate::input::TerminalPointerEvent::new(
+                pos,
+                phase,
+                crate::input::TerminalPointerButton::Left,
+                1,
+            ),
+        ));
+    }
+
+    for hard_edge in [false, true] {
+        let mut vp = vp_plain;
+        vp.rounded_clip = Some(([0.0, 0.0, 240.0, 160.0], [28.0, 28.0, 28.0, 28.0]));
+        vp.rounded_clip_hard_edge = hard_edge;
+        pipeline.sync_viewport(vp, false);
+        let upd = terminal.read_update(Instant::now());
+        assert!(pipeline.prepare(gpu, &upd, true));
+
+        let target = crate::test_gpu::readback::target(
+            &device,
+            "rounded-clip-all-layers",
+            surface_size.0,
+            surface_size.1,
+            format,
+        );
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("rounded-clip-all-layers pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pipeline.draw(&mut pass);
+        }
+        let pixels = crate::test_gpu::readback::read(
+            &device,
+            &queue,
+            encoder,
+            &target,
+            crate::test_gpu::readback::Rows::Tight,
+        );
+        let alpha_at = |x: u32, y: u32| pixels[((y * surface_size.0 + x) * 4 + 3) as usize];
+        // All 4 far corner pixels lie outside radius=28 arc and must have alpha == 0.
+        for (cx, cy) in [
+            (1, 1),
+            (238, 1),
+            (1, 158),
+            (238, 158),
+            (4, 4),
+            (235, 4),
+            (4, 155),
+            (235, 155),
+        ] {
+            assert_eq!(
+                alpha_at(cx, cy),
+                0,
+                "hard_edge={hard_edge}: corner ({cx}, {cy}) leaked outside rounded clip"
+            );
+        }
+        // Center interior pixel must be opaque.
+        assert_eq!(
+            alpha_at(120, 80),
+            255,
+            "hard_edge={hard_edge}: center pixel must remain opaque"
+        );
+        if hard_edge {
+            // HardEdge coverage must be strictly binary (0 or 255) along the corner arc.
+            for y in 0..28u32 {
+                for x in 0..28u32 {
+                    let a = alpha_at(x, y);
+                    assert!(
+                        a == 0 || a == 255,
+                        "hard_edge=true: expected binary alpha at ({x}, {y}), got {a}"
+                    );
+                }
+            }
+        }
+    }
+}
