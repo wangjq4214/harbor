@@ -1085,7 +1085,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     if clip_alpha <= 0.0 {
         discard;
     }
-    let raw_alpha = textureSample(glyph_atlas, glyph_sampler, in.tex_coords).r;
+    var raw_alpha = textureSample(glyph_atlas, glyph_sampler, in.tex_coords).r;
+    if vp.flags.w != 0u && raw_alpha > 0.0 && raw_alpha < 1.0 {
+        let fg_luma = dot(in.color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let perceptual_luma = pow(clamp(fg_luma, 0.0, 1.0), 1.0 / 2.2);
+        let gamma = mix(0.64, 1.50, perceptual_luma);
+        raw_alpha = pow(raw_alpha, gamma);
+    }
     let alpha = raw_alpha * clip_alpha;
     return vec4<f32>(in.color.rgb, in.color.a * alpha);
 }

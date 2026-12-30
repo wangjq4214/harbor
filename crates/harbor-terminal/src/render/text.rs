@@ -12,7 +12,7 @@ use crate::render::{RenderViewport, layout_preedit};
 use crate::snapshot::{CellAttrs, Color, DirtyRange};
 #[cfg(test)]
 use harbor_config::BACKGROUND;
-use harbor_text::{FontBook, GlyphAtlas, TextMetrics};
+use harbor_text::{FontBook, FontStyle, GlyphAtlas, TextMetrics};
 
 #[path = "text_overlay.rs"]
 mod overlay;
@@ -62,7 +62,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     if clip_alpha <= 0.0 {
         discard;
     }
-    let alpha = textureSample(glyph_atlas, glyph_sampler, in.tex_coords).r * clip_alpha;
+    var raw_alpha = textureSample(glyph_atlas, glyph_sampler, in.tex_coords).r;
+    if vp.flags.w != 0u && raw_alpha > 0.0 && raw_alpha < 1.0 {
+        let fg_luma = dot(in.color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let perceptual_luma = pow(clamp(fg_luma, 0.0, 1.0), 1.0 / 2.2);
+        let gamma = mix(0.64, 1.50, perceptual_luma);
+        raw_alpha = pow(raw_alpha, gamma);
+    }
+    let alpha = raw_alpha * clip_alpha;
     return vec4<f32>(in.color.rgb, in.color.a * alpha);
 }
 "#;
@@ -80,7 +87,7 @@ pub fn glyph_color_with_palette(
     bg: Color,
     attrs: CellAttrs,
 ) -> [f32; 4] {
-    if attrs.contains(CellAttrs::INVERSE) {
+    let mut color = if attrs.contains(CellAttrs::INVERSE) {
         if bg == Color::Default {
             let [red, green, blue, _] = palette.background.components();
             [red, green, blue, 1.0]
@@ -89,7 +96,11 @@ pub fn glyph_color_with_palette(
         }
     } else {
         palette.resolve(fg)
+    };
+    if attrs.contains(CellAttrs::DIM) {
+        color[3] *= 0.65;
     }
+    color
 }
 
 const MIN_SELECTION_CONTRAST: f32 = 2.5;
@@ -263,18 +274,38 @@ fn suffix_paint_chars(suffix: &str) -> impl Iterator<Item = char> + '_ {
 
 /// Scalars needed by both the initial atlas and incremental dirty uploads.
 /// Borrow suffixes and yield directly into the collector without per-cell allocation.
-fn paint_chars(cell: &Cell) -> impl Iterator<Item = char> + '_ {
+fn cell_font_style(cell: &Cell) -> FontStyle {
+    if cell.attrs.contains(CellAttrs::ITALIC) && !super::nerd_icons::contains(cell.ch) {
+        FontStyle::ITALIC
+    } else {
+        FontStyle::REGULAR
+    }
+}
+
+fn paint_styled_chars(cell: &Cell) -> impl Iterator<Item = (char, FontStyle)> + '_ {
     std::iter::once(cell)
         .filter(|cell| !cell.wide_continuation && !cell.attrs.contains(CellAttrs::CONCEAL))
         .flat_map(|cell| {
+            let main_style = if cell.isolated_mark {
+                FontStyle::REGULAR
+            } else {
+                cell_font_style(cell)
+            };
             [
-                cell.isolated_mark.then_some('\u{25cc}'),
-                (cell.ch != ' ' && !super::box_drawing::is_procedural(cell.ch)).then_some(cell.ch),
+                cell.isolated_mark
+                    .then_some(('\u{25cc}', FontStyle::REGULAR)),
+                (cell.ch != ' ' && !super::box_drawing::is_procedural(cell.ch))
+                    .then_some((cell.ch, main_style)),
             ]
             .into_iter()
             .flatten()
-            .chain(suffix_paint_chars(cell.suffix()))
+            .chain(suffix_paint_chars(cell.suffix()).map(|ch| (ch, FontStyle::REGULAR)))
         })
+}
+
+#[cfg(test)]
+fn paint_chars(cell: &Cell) -> impl Iterator<Item = char> + '_ {
+    paint_styled_chars(cell).map(|(ch, _)| ch)
 }
 
 /// Diagnostic resource counters; never part of the retained terminal model.
@@ -430,7 +461,7 @@ impl Text {
                     cols as u32,
                     0,
                     false,
-                    false,
+                    gpu.format().is_srgb(),
                 ),
             );
             (
@@ -473,10 +504,12 @@ impl Text {
             raster_scale,
         };
 
-        let all_chars = Self::collect_all_chars(snap);
+        let all_chars = Self::collect_all_styled_chars(snap);
         let mut state_ref = layer.shared.inner.borrow_mut();
         let state = &mut *state_ref;
-        let result = state.scalar_atlas.rasterize_new(&state.fonts, &all_chars);
+        let result = state
+            .scalar_atlas
+            .rasterize_styled(&state.fonts, &all_chars);
         Self::apply_rasterize_result_with(
             &mut layer.dirty,
             gpu,
@@ -577,18 +610,19 @@ impl Text {
         self.dirty = true;
     }
 
-    fn collect_all_chars(snap: &TerminalSnapshot) -> Vec<char> {
-        let mut chars: Vec<char> = snap.cells.iter().flat_map(paint_chars).collect();
+    fn collect_all_styled_chars(snap: &TerminalSnapshot) -> Vec<(char, FontStyle)> {
+        let mut chars: Vec<(char, FontStyle)> =
+            snap.cells.iter().flat_map(paint_styled_chars).collect();
         chars.sort_unstable();
         chars.dedup();
         chars
     }
 
-    fn collect_uncached_dirty_chars_into(
+    fn collect_uncached_dirty_styled_chars_into(
         snap: &TerminalSnapshot,
         dirty_ranges: &[DirtyRange],
         atlas: &GlyphAtlas,
-        out: &mut Vec<char>,
+        out: &mut Vec<(char, FontStyle)>,
     ) {
         out.clear();
         for range in dirty_ranges {
@@ -601,12 +635,13 @@ impl Text {
                     && cell.suffix().is_empty()
                     && !cell.isolated_mark
                 {
-                    if atlas.glyph_by_char(cell.ch).is_none() {
-                        out.push(cell.ch);
+                    let style = cell_font_style(cell);
+                    if atlas.glyph_by_char_styled(cell.ch, style).is_none() {
+                        out.push((cell.ch, style));
                     }
                     continue;
                 }
-                out.extend(paint_chars(cell));
+                out.extend(paint_styled_chars(cell));
             }
         }
         if out.len() > 1 {
@@ -708,7 +743,12 @@ impl Text {
                 && !cell.isolated_mark
                 && !cell.wide_continuation
                 && !cell.attrs.contains(CellAttrs::CONCEAL)
-                && let Some(glyph) = atlas.glyph_by_char(cell.ch)
+                && let Some(glyph) = {
+                    let style = cell_font_style(cell);
+                    atlas
+                        .glyph_by_char_styled(cell.ch, style)
+                        .or_else(|| atlas.glyph_by_char(cell.ch))
+                }
                 && glyph.width > 0
                 && glyph.height > 0
             {
@@ -766,14 +806,7 @@ impl Text {
                     continue;
                 }
                 let color = effective_glyph_color(palette, cell.fg, cell.bg, cell.attrs, selected);
-                instances.push(ordinary_glyph_instance(
-                    glyph,
-                    local_x,
-                    baseline,
-                    metrics.cell_width,
-                    cell.attrs.contains(CellAttrs::ITALIC),
-                    color,
-                ));
+                instances.push(ordinary_glyph_instance(glyph, local_x, baseline, color));
                 update_occupancy(col, true);
                 continue;
             }
@@ -989,7 +1022,7 @@ impl Text {
                                 self.cols as u32,
                                 self.ring_head as u32,
                                 false,
-                                false,
+                                gpu.format().is_srgb(),
                             ),
                         );
                         let extra = self.sequences.prepare_with_dirty(
@@ -1186,7 +1219,7 @@ impl Text {
                     snap.cols as u32,
                     0,
                     false,
-                    false,
+                    gpu.format().is_srgb(),
                 ),
             );
         }
@@ -1240,7 +1273,7 @@ impl Text {
                 snap.cols as u32,
                 self.ring_head as u32,
                 false,
-                false,
+                gpu.format().is_srgb(),
             ),
         );
         let metrics_key = (
@@ -1274,9 +1307,9 @@ impl Text {
         let requested = &mut state.requested_chars;
         requested.clear();
         if full_scan {
-            *requested = Self::collect_all_chars(snap);
+            *requested = Self::collect_all_styled_chars(snap);
         } else {
-            Self::collect_uncached_dirty_chars_into(
+            Self::collect_uncached_dirty_styled_chars_into(
                 snap,
                 dirty_ranges,
                 &state.scalar_atlas,
@@ -1284,18 +1317,19 @@ impl Text {
             );
         }
         if let Some(preedit) = preedit {
-            requested.extend(preedit.text.chars());
+            requested.extend(preedit.text.chars().map(|ch| (ch, FontStyle::REGULAR)));
         }
-        let result = state
-            .scalar_atlas
-            .rasterize_new_with_active(&state.fonts, requested, || {
-                // Only pressure recovery needs the whole unchanged projection.
-                let mut active = Self::collect_all_chars(snap);
-                if let Some(preedit) = preedit {
-                    active.extend(preedit.text.chars());
-                }
-                active
-            });
+        let result =
+            state
+                .scalar_atlas
+                .rasterize_styled_with_active(&state.fonts, requested, || {
+                    // Only pressure recovery needs the whole unchanged projection.
+                    let mut active = Self::collect_all_styled_chars(snap);
+                    if let Some(preedit) = preedit {
+                        active.extend(preedit.text.chars().map(|ch| (ch, FontStyle::REGULAR)));
+                    }
+                    active
+                });
         let scalar_changed = scalar_rev_changed || result.evicted || !result.new_keys.is_empty();
         Self::apply_rasterize_result_with(
             dirty,
@@ -1763,20 +1797,12 @@ fn ordinary_glyph_instance(
     glyph: &harbor_text::AtlasGlyph,
     cell_x: f32,
     baseline: f32,
-    cell_width: f32,
-    italic: bool,
     color: [f32; 4],
 ) -> TexturedInstance {
-    let mut glyph_left = cell_x + glyph.bearing_x as f32;
+    let glyph_left = cell_x + glyph.bearing_x as f32;
     let glyph_bottom = baseline - glyph.bearing_y as f32;
     let glyph_top = glyph_bottom - glyph.height as f32;
-    let mut glyph_right = glyph_left + glyph.width as f32;
-
-    if italic {
-        let offset = cell_width * 0.15;
-        glyph_left += offset;
-        glyph_right += offset;
-    }
+    let glyph_right = glyph_left + glyph.width as f32;
 
     TexturedInstance::from_local_rect(
         glyph_left,
@@ -2015,6 +2041,41 @@ mod tests {
     }
 
     #[test]
+    fn dim_attr_attenuates_foreground_alpha_preserving_inverse() {
+        let mut attrs = CellAttrs::default();
+        attrs.set(CellAttrs::DIM);
+        let color = glyph_color(Color::Default, Color::Default, attrs);
+        assert!(
+            (color[3] - 0.65).abs() < 1e-5,
+            "DIM must attenuate alpha to 0.65, got {}",
+            color[3]
+        );
+        attrs.set(CellAttrs::INVERSE);
+        let inv = glyph_color(Color::Default, Color::Default, attrs);
+        assert_eq!(inv[..3], [BACKGROUND[0], BACKGROUND[1], BACKGROUND[2]]);
+        assert!((inv[3] - 0.65).abs() < 1e-5);
+    }
+
+    #[test]
+    fn italic_cells_collect_italic_style_and_keep_marks_regular() {
+        let mut cell = Cell::default();
+        cell.ch = 'L';
+        cell.attrs.set(CellAttrs::ITALIC);
+        let collected: Vec<(char, FontStyle)> = paint_styled_chars(&cell).collect();
+        assert_eq!(collected, vec![('L', FontStyle::ITALIC)]);
+
+        let mut marked = Cell::default();
+        marked.ch = 'e';
+        marked.attrs.set(CellAttrs::ITALIC);
+        marked.isolated_mark = true;
+        let marked_collected: Vec<(char, FontStyle)> = paint_styled_chars(&marked).collect();
+        assert_eq!(
+            marked_collected,
+            vec![('\u{25cc}', FontStyle::REGULAR), ('e', FontStyle::REGULAR),]
+        );
+    }
+
+    #[test]
     fn inverse_named_fg_default_bg_glyph_uses_background_rgb() {
         let mut attrs = CellAttrs::default();
         attrs.set(CellAttrs::INVERSE);
@@ -2228,7 +2289,8 @@ mod tests {
         let cell_width = 13.0;
         let surface = (200.0, 100.0);
 
-        let inst = ordinary_glyph_instance(&glyph, cell_x, baseline, cell_width, false, [1.0; 4]);
+        let _ = cell_width;
+        let inst = ordinary_glyph_instance(&glyph, cell_x, baseline, [1.0; 4]);
         let verts = instance_to_quad(&inst, (0.0, 0.0), surface);
 
         let mut left = f32::INFINITY;
