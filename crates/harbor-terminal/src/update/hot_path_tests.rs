@@ -3,6 +3,8 @@ use super::super::*;
 use crate::normal_buf::NormalBuf;
 use crate::primary_reflow::allocation_probe::measure;
 use std::hint::black_box;
+use std::sync::Arc;
+use std::time::Instant;
 
 const ITERATIONS: usize = 128;
 

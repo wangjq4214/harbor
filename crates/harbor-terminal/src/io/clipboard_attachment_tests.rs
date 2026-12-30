@@ -1,5 +1,7 @@
-use super::super::*;
-use crate::events::ClipboardWrite;
+use crate::Terminal;
+use crate::events::{ClipboardDelivery, ClipboardWrite, TerminalOutputEvent};
+use crate::io::TerminalIo;
+use std::io::Read;
 use std::sync::mpsc;
 
 struct LiveReader(mpsc::Receiver<()>);
