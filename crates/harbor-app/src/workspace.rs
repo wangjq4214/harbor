@@ -406,8 +406,7 @@ impl WorkspaceUiController {
     }
 
     pub fn advance_tab_drag(&self, now: std::time::Instant) -> (bool, Option<std::time::Instant>) {
-        let state = self.tabs.state().read().clone();
-        self.tabs.drag().advance_dwell(now, &state)
+        self.tabs.drag().advance_dwell(now)
     }
 
     pub fn is_group_context_menu_open(&self) -> bool {

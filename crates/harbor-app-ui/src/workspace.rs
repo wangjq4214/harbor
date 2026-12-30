@@ -98,15 +98,8 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
     let action_controller = props.controller.clone();
     let action_bridge = active_bridge.clone();
     let actions = ActionHandler::new(move |command| {
-        let sp = action_controller.scratchpad();
-        let (search_open, command_bridge) = if sp.is_expanded() {
-            (
-                sp.is_search_open(),
-                sp.bridge().or_else(|| action_bridge.clone()),
-            )
-        } else {
-            (main_search_open, action_bridge.clone())
-        };
+        let (command_bridge, search_open) =
+            action_controller.active_command_target(action_bridge.as_ref(), main_search_open);
         let outcome = command_bridge
             .as_ref()
             .map_or(ActionOutcome::Consumed, |bridge| {
@@ -347,7 +340,7 @@ pub(crate) fn viewport_layout_observer(viewport: Signal<Size>) -> LayoutObserver
     })
 }
 
-struct StatusPillSpec<'a> {
+struct StatusPillSpec {
     panel_key: &'static str,
     glass: GlassAppearance,
     icon: LucideIcon,
@@ -361,14 +354,13 @@ struct StatusPillSpec<'a> {
     action_tooltip: Option<String>,
     action_focusable: bool,
     command: AppCommand,
-    _marker: std::marker::PhantomData<&'a ()>,
 }
 
 fn workspace_status_pill(
     cx: &mut BuildCx,
     controller: &WorkspaceUiController,
     appearance: ResolvedAppearance,
-    spec: StatusPillSpec<'_>,
+    spec: StatusPillSpec,
 ) -> View {
     let tokens = ProductTokens::resolve(appearance);
     let tooltip_style = GlassAppearance::tooltip_for(appearance);
@@ -454,7 +446,6 @@ fn maximized_status_pill(
             action_tooltip: Some(restore_tooltip),
             action_focusable: false,
             command: AppCommand::Pane(PaneCommand::Maximize),
-            _marker: std::marker::PhantomData,
         },
     )
 }
@@ -485,7 +476,6 @@ fn broadcast_warning_banner(
             action_tooltip: None,
             action_focusable: true,
             command: AppCommand::Pane(PaneCommand::ToggleBroadcastInput),
-            _marker: std::marker::PhantomData,
         },
     )
 }
