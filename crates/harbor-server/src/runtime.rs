@@ -1,5 +1,6 @@
 //! Main `harbor-server` event loop, Named Pipe listener, and single-client session coordinator.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -1081,6 +1082,44 @@ impl ServerState {
     }
 }
 
+fn push_coalesced_control(queue: &mut VecDeque<ServerControl>, incoming: ServerControl) {
+    if let ServerControl::ClientMessage {
+        client_id,
+        message: incoming_msg,
+    } = incoming
+    {
+        if let ClientMessage::TerminalInput {
+            session_id,
+            event: harbor_terminal::input::TerminalEvent::Pointer(next_p),
+        } = *incoming_msg
+            && next_p.phase == harbor_terminal::input::TerminalPointerPhase::Move
+            && let Some(ServerControl::ClientMessage {
+                client_id: prev_client_id,
+                message: prev_msg,
+            }) = queue.back_mut()
+            && *prev_client_id == client_id
+            && let ClientMessage::TerminalInput {
+                session_id: prev_session_id,
+                event: harbor_terminal::input::TerminalEvent::Pointer(prev_p),
+            } = prev_msg.as_mut()
+            && *prev_session_id == session_id
+            && prev_p.phase == harbor_terminal::input::TerminalPointerPhase::Move
+            && prev_p.pointer_id == next_p.pointer_id
+            && prev_p.button == next_p.button
+            && prev_p.modifiers == next_p.modifiers
+        {
+            *prev_p = next_p;
+            return;
+        }
+        queue.push_back(ServerControl::ClientMessage {
+            client_id,
+            message: incoming_msg,
+        });
+    } else {
+        queue.push_back(incoming);
+    }
+}
+
 fn run_server_loop(
     listener: Arc<PipeListener>,
     endpoint: PipeEndpoint,
@@ -1230,8 +1269,11 @@ fn run_server_loop(
     };
 
     let mut last_resume_reap = Instant::now();
+    let mut pending_controls = VecDeque::new();
     loop {
-        let timeout = if state.workspace.has_pending_search() || state.workspace.has_ready_resize()
+        let timeout = if !pending_controls.is_empty()
+            || state.workspace.has_pending_search()
+            || state.workspace.has_ready_resize()
         {
             Duration::from_millis(1)
         } else {
@@ -1245,11 +1287,19 @@ fn run_server_loop(
                 .unwrap_or_else(|| Duration::from_millis(100))
         };
 
-        let event = match control_rx.recv_timeout(timeout) {
-            Ok(ev) => Some(ev),
-            Err(mpsc::RecvTimeoutError::Timeout) => None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        };
+        if pending_controls.is_empty() {
+            match control_rx.recv_timeout(timeout) {
+                Ok(ev) => push_coalesced_control(&mut pending_controls, ev),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        while pending_controls.len() < 4096 {
+            match control_rx.try_recv() {
+                Ok(ev) => push_coalesced_control(&mut pending_controls, ev),
+                Err(_) => break,
+            }
+        }
 
         let now = Instant::now();
         if now.duration_since(last_resume_reap) >= Duration::from_secs(1) {
@@ -1284,7 +1334,7 @@ fn run_server_loop(
             }
         }
 
-        let Some(event) = event else {
+        let Some(event) = pending_controls.pop_front() else {
             continue;
         };
 
@@ -1518,5 +1568,95 @@ mod tests {
         drop(gui_writer);
         handle.join().expect("server clean shutdown");
         let _ = gui_drain.join();
+    }
+
+    #[test]
+    fn push_coalesced_control_merges_consecutive_matching_pointer_moves_only() {
+        use harbor_terminal::input::{
+            TerminalEvent, TerminalModifiers, TerminalPointerButton, TerminalPointerEvent,
+            TerminalPointerPhase,
+        };
+
+        let mut queue = VecDeque::new();
+        let make_move = |session: u64,
+                         x: f32,
+                         y: f32,
+                         button: TerminalPointerButton,
+                         ctrl: bool| {
+            let mut modifiers = TerminalModifiers::default();
+            modifiers.ctrl = ctrl;
+            ServerControl::ClientMessage {
+                client_id: 1,
+                message: Box::new(ClientMessage::TerminalInput {
+                    session_id: SessionIdDto(session),
+                    event: TerminalEvent::Pointer(
+                        TerminalPointerEvent::new((x, y), TerminalPointerPhase::Move, button, 9)
+                            .with_modifiers(modifiers),
+                    ),
+                }),
+            }
+        };
+
+        // Consecutive identical-key PointerMoves coalesce to the latest coordinates.
+        push_coalesced_control(
+            &mut queue,
+            make_move(1, 10.0, 20.0, TerminalPointerButton::None, false),
+        );
+        push_coalesced_control(
+            &mut queue,
+            make_move(1, 30.0, 40.0, TerminalPointerButton::None, false),
+        );
+        assert_eq!(queue.len(), 1);
+
+        // Different session_id does not coalesce.
+        push_coalesced_control(
+            &mut queue,
+            make_move(2, 50.0, 60.0, TerminalPointerButton::None, false),
+        );
+        assert_eq!(queue.len(), 2);
+
+        // Different modifiers or button do not coalesce.
+        push_coalesced_control(
+            &mut queue,
+            make_move(2, 55.0, 65.0, TerminalPointerButton::None, true),
+        );
+        push_coalesced_control(
+            &mut queue,
+            make_move(2, 60.0, 70.0, TerminalPointerButton::Left, true),
+        );
+        assert_eq!(queue.len(), 4);
+
+        // Interleaved Down/Up prevents coalescing across it.
+        push_coalesced_control(
+            &mut queue,
+            ServerControl::ClientMessage {
+                client_id: 1,
+                message: Box::new(ClientMessage::TerminalInput {
+                    session_id: SessionIdDto(2),
+                    event: TerminalEvent::Pointer(TerminalPointerEvent::new(
+                        (60.0, 70.0),
+                        TerminalPointerPhase::Up,
+                        TerminalPointerButton::Left,
+                        9,
+                    )),
+                }),
+            },
+        );
+        push_coalesced_control(
+            &mut queue,
+            make_move(2, 80.0, 90.0, TerminalPointerButton::Left, true),
+        );
+        assert_eq!(queue.len(), 6);
+
+        let Some(ServerControl::ClientMessage { message, .. }) = queue.front() else {
+            panic!("expected client message");
+        };
+        assert!(matches!(
+            message.as_ref(),
+            ClientMessage::TerminalInput {
+                session_id: SessionIdDto(1),
+                event: TerminalEvent::Pointer(p),
+            } if p.position == (30.0, 40.0)
+        ));
     }
 }
