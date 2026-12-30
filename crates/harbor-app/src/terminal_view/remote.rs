@@ -25,7 +25,7 @@ pub(super) struct RemoteTerminalState {
     pub(super) aux_dirty: bool,
     pub(super) unprepared_updates: u32,
     pub(super) last_cursor: Option<(usize, usize)>,
-    pub(super) last_selection: Option<harbor_terminal::snapshot::SelectionBounds>,
+    pub(super) last_visible_selection: Option<harbor_terminal::render::VisibleSelection>,
     pub(super) last_had_overlay: bool,
     pub(super) focused: bool,
     pub(super) last_focused: Option<bool>,
@@ -74,7 +74,7 @@ impl RemoteTerminalHandle {
                 aux_dirty: false,
                 unprepared_updates: 0,
                 last_cursor: None,
-                last_selection: None,
+                last_visible_selection: None,
                 last_had_overlay: false,
                 focused: false,
                 last_focused: None,
@@ -149,7 +149,11 @@ impl RemoteTerminalHandle {
                 .projection
                 .as_ref()
                 .map(|(_, p, _)| (p.snapshot.cursor_x, p.snapshot.cursor_y));
-            state.last_selection = state.projection.as_ref().and_then(|(_, p, _)| p.selection);
+            state.last_visible_selection = state.projection.as_ref().and_then(|(_, p, _)| {
+                p.selection.and_then(|b| {
+                    harbor_terminal::render::VisibleSelection::from_snapshot(&p.snapshot, b)
+                })
+            });
             state.last_had_overlay = state.projection.as_ref().is_some_and(|(_, p, _)| {
                 p.preedit.is_some() || !p.image_placements.is_empty() || p.sticky_prompt.is_some()
             });

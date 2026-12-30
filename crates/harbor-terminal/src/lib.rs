@@ -75,6 +75,7 @@ pub mod ext {
     };
     pub use crate::parser::TerminalParser;
     pub use crate::screen::{AltScreenAction, CharacterProtection, CursorStyleArg, Screen};
+    pub use crate::scrollbar_geometry::is_scrollbar_thumb_hit;
 }
 
 /// Canonical facade for cooperative headless retained-content search.

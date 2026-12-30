@@ -46,6 +46,8 @@ pub use gpu::{TerminalGpuAccess, alpha_mode_supports_transparency};
 #[cfg(feature = "render-pipeline")]
 pub use pipeline::TerminalRenderPipeline;
 #[cfg(feature = "render-pipeline")]
+pub use selection::VisibleSelection;
+#[cfg(feature = "render-pipeline")]
 pub use shared::{PreparedFontSwap, SharedTerminalRenderResources};
 
 /// Standalone concrete render layer types for custom compositors.

@@ -127,7 +127,9 @@ pub(super) fn draw_remote_projection<'pass>(
 
     let prepared_update_id = if needs_prepare {
         let prepared_cursor = (projection.snapshot.cursor_x, projection.snapshot.cursor_y);
-        let prepared_selection = projection.selection;
+        let prepared_visible_selection = projection.selection.and_then(|bounds| {
+            harbor_terminal::render::VisibleSelection::from_snapshot(&projection.snapshot, bounds)
+        });
         let prepared_had_overlay = projection.preedit.is_some()
             || !projection.image_placements.is_empty()
             || projection.sticky_prompt.is_some();
@@ -163,7 +165,7 @@ pub(super) fn draw_remote_projection<'pass>(
         state.last_blink_visible = Some(blink_visible);
         state.last_focused = Some(state.focused);
         state.last_cursor = Some(prepared_cursor);
-        state.last_selection = prepared_selection;
+        state.last_visible_selection = prepared_visible_selection;
         state.last_had_overlay = prepared_had_overlay;
         state.blink.take_pending_redraw();
         state.unprepared_updates = 0;
