@@ -12,6 +12,21 @@ pub(crate) fn format_window_title(title: &str) -> String {
     format!("{title} — Harbor")
 }
 
+pub(crate) fn focus_and_raise_window(window: &Window) {
+    window.set_minimized(false);
+    window.set_visible(true);
+    window.focus_window();
+    #[cfg(windows)]
+    if let Some(hwnd) = crate::chrome::win32_hwnd(window) {
+        // SAFETY: `hwnd` is obtained from the live `window`.
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(
+                windows::Win32::Foundation::HWND(hwnd as *mut std::ffi::c_void),
+            );
+        }
+    }
+}
+
 pub(crate) fn logical_window_width(window: &Window) -> f64 {
     logical_width_from_physical(window.inner_size().width, window.scale_factor())
 }

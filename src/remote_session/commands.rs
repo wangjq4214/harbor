@@ -1130,11 +1130,8 @@ impl RemoteSessionCoordinator {
         }
         if palette {
             let profile = self.workspace_ui.palette_profile_intent(request);
-            let tabs_state = self.workspace_ui.tabs.state.read().clone();
-            if let Err(reason) = self.workspace_ui.take_palette_request_with(
+            if let Err(reason) = self.workspace_ui.take_palette_request(
                 request,
-                &tabs_state.snapshots,
-                tabs_state.active_bridge.as_ref(),
                 |id| self.panes.is_session_live(id),
                 blocked,
             ) {

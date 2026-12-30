@@ -1,6 +1,7 @@
 //! Pure conversions between `harbor-app` / `harbor-widget` types and `harbor-ipc` DTOs.
 
 use harbor_app::command::{PaneCommand, PaneLayoutPreset};
+use harbor_app::confirmation::{UpdateChannelKind, UpdateConfirmationDetails, UpdatePackageKind};
 use harbor_app::pane_drag::PaneDockSide;
 use harbor_app::resume_overlay::ResumeRecordView;
 use harbor_app::tab_manager::{RailItem, TabGroupId, TabGroupSnapshot, TabId};
@@ -9,7 +10,8 @@ use harbor_app::workspace::{GroupEditorSubmission, SearchScope};
 use harbor_ipc::protocol::{
     GroupActionDto, GroupIdDto, LogicalSizeDto, PaneActionDto, PaneDirectionDto, PaneIdDto,
     PaneLayoutPresetDto, PendingResumeRecordDto, RailItemDto, SearchScopeDto, SplitAxisDto,
-    SplitBranchDto, TabActionDto, TabGroupDto, TabIdDto,
+    SplitBranchDto, TabActionDto, TabGroupDto, TabIdDto, UpdateChannelDto, UpdateConfirmationDto,
+    UpdatePackageKindDto,
 };
 use harbor_widget::SplitAxis;
 
@@ -188,5 +190,36 @@ pub(super) fn resume_record_to_view(record: PendingResumeRecordDto) -> ResumeRec
         report_time: record.report_time,
         suspected_credentials: record.suspected_credentials,
         warning: record.warning,
+    }
+}
+
+fn update_channel_from_dto(channel: UpdateChannelDto) -> UpdateChannelKind {
+    match channel {
+        UpdateChannelDto::Stable => UpdateChannelKind::Stable,
+        UpdateChannelDto::Nightly => UpdateChannelKind::Nightly,
+    }
+}
+
+pub(super) fn update_confirmation_details(
+    dto: &UpdateConfirmationDto,
+) -> UpdateConfirmationDetails {
+    UpdateConfirmationDetails {
+        current_display_version: dto.summary.current_display_version.clone(),
+        current_channel: dto.summary.current_channel.map(update_channel_from_dto),
+        target_display_version: dto.summary.target_display_version.clone(),
+        target_channel: update_channel_from_dto(dto.summary.target_channel),
+        is_channel_switch: dto.summary.is_channel_switch,
+        is_msi_downgrade: dto.summary.is_msi_downgrade,
+        package_kind: match dto.package_kind {
+            UpdatePackageKindDto::MsiPerUser => UpdatePackageKind::MsiPerUser,
+            UpdatePackageKindDto::MsiPerMachine => UpdatePackageKind::MsiPerMachine,
+            UpdatePackageKindDto::PortableZip => UpdatePackageKind::PortableZip,
+        },
+        package_name: dto.package_name.clone(),
+        package_size: dto.package_size,
+        expected_sha256: dto.expected_sha256.clone(),
+        active_session_count: dto.active_session_count,
+        restore_session_enabled: dto.restore_session_enabled,
+        config_pinned_channel: dto.config_pinned_channel.map(update_channel_from_dto),
     }
 }

@@ -160,12 +160,16 @@ fn client_and_server_messages_round_trip_all_variants() {
         },
     );
     let config = ConfigUpdateDto {
-        font_family: Some("Cascadia Mono".to_owned()),
-        font_size: 16.0,
-        font_fallback: vec!["Symbols Nerd Font".to_owned(), "Microsoft YaHei".to_owned()],
-        ui_font_family: Some("Segoe UI Variable Text".to_owned()),
-        ui_font_size: 15.0,
-        ui_font_fallback: vec!["Symbols Nerd Font".to_owned()],
+        font: harbor_config::FontSettings {
+            family: Some("Cascadia Mono".to_owned()),
+            size: 16.0,
+            fallback: vec!["Symbols Nerd Font".to_owned(), "Microsoft YaHei".to_owned()],
+            ui: harbor_config::UiFontSettings {
+                family: Some("Segoe UI Variable Text".to_owned()),
+                size: 15.0,
+                fallback: vec!["Symbols Nerd Font".to_owned()],
+            },
+        },
         palette: Palette::default(),
         cursor: harbor_config::CursorSettings {
             shape: harbor_config::CursorShape::Bar,
@@ -190,7 +194,16 @@ fn client_and_server_messages_round_trip_all_variants() {
             program: r"C:\Tools\Code.exe".to_owned(),
             args: vec!["--reuse-window".to_owned(), "{path}".to_owned()],
         }),
-        diagnostics: vec![(false, "minor notice".to_owned())],
+        diagnostics: vec![
+            harbor_config::Diagnostic {
+                level: harbor_config::DiagnosticLevel::Warning,
+                message: "minor notice".to_owned(),
+            },
+            harbor_config::Diagnostic {
+                level: harbor_config::DiagnosticLevel::Error,
+                message: "fatal notice".to_owned(),
+            },
+        ],
     };
     let topology = WorkspaceTopologyDto {
         groups: vec![TabGroupDto {
@@ -840,4 +853,66 @@ fn palette_selection_foreground_roundtrips() {
         let decoded = Palette::decode(&mut cursor).unwrap();
         assert_eq!(decoded, palette);
     }
+}
+
+#[test]
+fn config_types_and_pane_geometry_preserve_v29_wire_layout() {
+    use harbor_config::{Diagnostic, DiagnosticLevel, FontSettings, UiFontSettings};
+    use harbor_terminal::render::{RenderTarget, TextMetrics};
+
+    // DiagnosticLevel tags must match the historical (is_error: bool) wire encoding (0=Warning, 1=Error).
+    let mut warn_wire = Vec::new();
+    DiagnosticLevel::Warning.encode(&mut warn_wire).unwrap();
+    assert_eq!(warn_wire, [0]);
+    let mut err_wire = Vec::new();
+    DiagnosticLevel::Error.encode(&mut err_wire).unwrap();
+    assert_eq!(err_wire, [1]);
+
+    let diags = vec![
+        Diagnostic {
+            level: DiagnosticLevel::Warning,
+            message: "warn".to_owned(),
+        },
+        Diagnostic {
+            level: DiagnosticLevel::Error,
+            message: "err".to_owned(),
+        },
+    ];
+    let mut diag_buf = Vec::new();
+    diags.encode(&mut diag_buf).unwrap();
+    let legacy_diags = vec![(false, "warn".to_owned()), (true, "err".to_owned())];
+    let mut legacy_diag_buf = Vec::new();
+    legacy_diags.encode(&mut legacy_diag_buf).unwrap();
+    assert_eq!(diag_buf, legacy_diag_buf);
+
+    let font = FontSettings {
+        family: Some("JetBrains Mono".to_owned()),
+        size: 15.5,
+        fallback: vec!["Symbols Nerd Font".to_owned()],
+        ui: UiFontSettings {
+            family: Some("Segoe UI".to_owned()),
+            size: 14.0,
+            fallback: vec!["Microsoft YaHei".to_owned()],
+        },
+    };
+    let mut font_buf = Vec::new();
+    font.encode(&mut font_buf).unwrap();
+    let mut cursor = Cursor::new(&font_buf);
+    assert_eq!(FontSettings::decode(&mut cursor).unwrap(), font);
+    assert_eq!(cursor.remaining(), 0);
+
+    let target = RenderTarget::new_with_scale((12.0, 24.0), (800, 600), (1600, 1200), 1.5);
+    let metrics = TextMetrics {
+        cell_width: 9.0,
+        line_height: 18.0,
+        ascent: 14.0,
+        underline_position: 2.0,
+        underline_thickness: 1.5,
+        strikethrough_position: 6.0,
+        strikethrough_thickness: 1.0,
+    };
+    let dto = PaneGeometryDto::from_render_geometry(SessionIdDto(7), target, &metrics);
+    let (roundtrip_target, roundtrip_metrics): (RenderTarget, TextMetrics) = dto.into();
+    assert_eq!(roundtrip_target, target);
+    assert_eq!(roundtrip_metrics, metrics);
 }

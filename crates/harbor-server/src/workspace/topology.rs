@@ -6,9 +6,9 @@ use std::time::Instant;
 use anyhow::{Result, anyhow};
 use harbor_config::ProfileId;
 use harbor_ipc::protocol::{
-    GroupActionDto, GroupIdDto, PaneActionDto, PaneIdDto, PaneNodeDto, RailItemDto,
-    ScratchpadActionDto, ScratchpadSummaryDto, SessionIdDto, SplitAxisDto, TabActionDto, TabIdDto,
-    TabSummaryDto, WorkspaceTopologyDto,
+    GroupActionDto, GroupIdDto, PaneActionDto, PaneIdDto, RailItemDto, ScratchpadActionDto,
+    ScratchpadSummaryDto, SessionIdDto, SplitAxisDto, TabActionDto, TabIdDto, TabSummaryDto,
+    WorkspaceTopologyDto,
 };
 use harbor_pty::ShellCommand;
 use harbor_terminal::TerminalSize;
@@ -1153,7 +1153,16 @@ impl ServerWorkspace {
                     program_status,
                     needs_attention,
                     broadcast_input: tab.broadcast_input,
-                    tree: stamp_remote_ssh(&tab.tree, &self.sessions),
+                    tree: tab.tree.to_dto(&|session_id| {
+                        self.sessions.get(&session_id).is_some_and(|session| {
+                            super::path_escape::is_ssh_program(
+                                session
+                                    .terminal
+                                    .launch_provenance()
+                                    .and_then(|p| p.program.to_str()),
+                            )
+                        })
+                    }),
                 }
             })
             .collect();
@@ -1187,43 +1196,5 @@ impl ServerWorkspace {
             return session.window_title();
         }
         "Harbor".to_owned()
-    }
-}
-
-fn stamp_remote_ssh(
-    node: &PaneNodeDto,
-    sessions: &std::collections::HashMap<SessionIdDto, super::ServerSession>,
-) -> PaneNodeDto {
-    match node {
-        PaneNodeDto::Leaf {
-            pane_id,
-            session_id,
-            ..
-        } => {
-            let is_remote_ssh = sessions.get(session_id).is_some_and(|session| {
-                super::path_escape::is_ssh_program(
-                    session
-                        .terminal
-                        .launch_provenance()
-                        .and_then(|p| p.program.to_str()),
-                )
-            });
-            PaneNodeDto::Leaf {
-                pane_id: *pane_id,
-                session_id: *session_id,
-                is_remote_ssh,
-            }
-        }
-        PaneNodeDto::Split {
-            axis,
-            ratio,
-            first,
-            second,
-        } => PaneNodeDto::Split {
-            axis: *axis,
-            ratio: *ratio,
-            first: Box::new(stamp_remote_ssh(first, sessions)),
-            second: Box::new(stamp_remote_ssh(second, sessions)),
-        },
     }
 }

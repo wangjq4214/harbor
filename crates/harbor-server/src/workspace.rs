@@ -7,10 +7,10 @@ use std::time::Instant;
 
 use crate::runtime::ServerControl;
 
-use harbor_config::{Osc52WritePolicy, ProfileId, Settings, SettingsLoad};
+use harbor_config::{Diagnostic, Osc52WritePolicy, ProfileId, Settings, SettingsLoad};
 use harbor_ipc::protocol::{
-    ConfigUpdateDto, GroupIdDto, HostEffectDto, PaneIdDto, PaneNodeDto, ServerMessage,
-    SessionIdDto, TabGroupDto, TabIdDto,
+    ConfigUpdateDto, GroupIdDto, HostEffectDto, PaneIdDto, ServerMessage, SessionIdDto,
+    TabGroupDto, TabIdDto,
 };
 use harbor_terminal::events::{
     ClipboardDelivery, CommandStatus, ProgramStatusKind, ProgressState, WorkingDirectoryMetadata,
@@ -81,7 +81,7 @@ struct ServerTab {
     focused_pane: PaneIdDto,
     maximized_pane: Option<PaneIdDto>,
     broadcast_input: bool,
-    tree: PaneNodeDto,
+    tree: pane_tree::PaneTree,
     panes: Vec<ServerPane>,
 }
 
@@ -97,10 +97,9 @@ impl ServerTab {
             group_id,
             pane_id,
             None,
-            PaneNodeDto::Leaf {
+            pane_tree::PaneTree::Leaf {
                 pane_id,
                 session_id,
-                is_remote_ssh: false,
             },
         )
     }
@@ -110,7 +109,7 @@ impl ServerTab {
         group_id: Option<GroupIdDto>,
         focused_pane: PaneIdDto,
         maximized_pane: Option<PaneIdDto>,
-        tree: PaneNodeDto,
+        tree: pane_tree::PaneTree,
     ) -> Self {
         let mut tab = Self {
             id,
@@ -163,7 +162,7 @@ impl ServerTab {
         true
     }
 
-    pub(super) fn replace_tree(&mut self, new_tree: PaneNodeDto) {
+    pub(super) fn replace_tree(&mut self, new_tree: pane_tree::PaneTree) {
         self.tree = new_tree;
         self.sync_panes_from_tree();
         self.clear_broadcast_if_single_or_maximized();
@@ -289,20 +288,6 @@ impl ServerSession {
     }
 }
 
-pub(super) fn map_config_diagnostics(
-    diagnostics: &[harbor_config::Diagnostic],
-) -> Vec<(bool, String)> {
-    diagnostics
-        .iter()
-        .map(|d| {
-            (
-                d.level == harbor_config::DiagnosticLevel::Error,
-                d.message.clone(),
-            )
-        })
-        .collect()
-}
-
 /// OS tray notification queued by `ServerWorkspace` for `harbor-server`'s tray host.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TrayNotification {
@@ -329,7 +314,7 @@ pub struct ServerWorkspace {
     settings: Settings,
     config_path: Option<PathBuf>,
     persistence: persistence::PersistenceCoordinator,
-    config_diagnostics: Vec<(bool, String)>,
+    config_diagnostics: Vec<Diagnostic>,
     backdrop_available: bool,
     search: search::WorkspaceSearch,
     scratchpad_search: search::WorkspaceSearch,
@@ -350,7 +335,7 @@ impl ServerWorkspace {
         loaded: SettingsLoad,
         instance_key: Option<&str>,
     ) -> Self {
-        let config_diagnostics = map_config_diagnostics(&loaded.diagnostics);
+        let config_diagnostics = loaded.diagnostics;
         let resume = resume::ResumeCoordinator::load(config_path.as_deref(), instance_key);
         let (persistence, restored) = persistence::PersistenceCoordinator::from_config_path(
             config_path.as_deref(),
@@ -403,12 +388,7 @@ impl ServerWorkspace {
 
     pub fn config_dto(&self) -> ConfigUpdateDto {
         ConfigUpdateDto {
-            font_family: self.settings.font.family.clone(),
-            font_size: self.settings.font.size,
-            font_fallback: self.settings.font.fallback.clone(),
-            ui_font_family: self.settings.font.ui.family.clone(),
-            ui_font_size: self.settings.font.ui.size,
-            ui_font_fallback: self.settings.font.ui.fallback.clone(),
+            font: self.settings.font.clone(),
             palette: self.settings.colors,
             cursor: self.settings.cursor,
             gpu: self.settings.gpu,
@@ -432,10 +412,12 @@ impl ServerWorkspace {
             PersistedWorkspaceGroup,
         };
 
-        fn map_tree(node: &PaneNodeDto) -> PersistedPaneNode {
+        fn map_tree(node: &pane_tree::PaneTree) -> PersistedPaneNode {
             match node {
-                PaneNodeDto::Leaf { pane_id, .. } => PersistedPaneNode::Leaf { pane_id: *pane_id },
-                PaneNodeDto::Split {
+                pane_tree::PaneTree::Leaf { pane_id, .. } => {
+                    PersistedPaneNode::Leaf { pane_id: *pane_id }
+                }
+                pane_tree::PaneTree::Split {
                     axis,
                     ratio,
                     first,

@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -25,6 +25,49 @@ use crate::workspace::ServerWorkspace;
 
 /// Environment variable disabling the system tray icon in headless server runs.
 pub const NO_TRAY_ENV_VAR: &str = "HARBOR_SERVER_NO_TRAY";
+
+const MAX_CONCURRENT_CONTROL_WORKERS: usize = 16;
+
+#[derive(Clone)]
+struct ControlWorkerPool {
+    active: Arc<AtomicUsize>,
+    max_workers: usize,
+}
+
+impl ControlWorkerPool {
+    fn new(max_workers: usize) -> Self {
+        Self {
+            active: Arc::new(AtomicUsize::new(0)),
+            max_workers,
+        }
+    }
+
+    fn try_acquire(&self) -> Option<ControlWorkerPermit> {
+        self.active
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                (current < self.max_workers).then_some(current + 1)
+            })
+            .ok()?;
+        Some(ControlWorkerPermit {
+            active: Arc::clone(&self.active),
+        })
+    }
+
+    #[cfg(test)]
+    fn active_count(&self) -> usize {
+        self.active.load(Ordering::Acquire)
+    }
+}
+
+struct ControlWorkerPermit {
+    active: Arc<AtomicUsize>,
+}
+
+impl Drop for ControlWorkerPermit {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// Configuration options for starting `harbor-server`.
 #[derive(Clone, Debug)]
@@ -276,6 +319,30 @@ impl ServerState {
             records,
             open_overlay,
         });
+    }
+
+    fn start_update_check(&mut self) {
+        let settings = self.workspace.update_settings();
+        if let Err(err) = self
+            .updater
+            .start_manual_check(settings, true, &self.control_tx)
+        {
+            self.send_update_notice(true, err);
+        } else {
+            self.send_update_status();
+        }
+    }
+
+    fn start_update_channel_switch(&mut self, channel: harbor_ipc::protocol::UpdateChannelDto) {
+        let settings = self.workspace.update_settings();
+        if let Err(err) =
+            self.updater
+                .start_channel_switch(settings, from_channel_dto(channel), &self.control_tx)
+        {
+            self.send_update_notice(true, err);
+        } else {
+            self.send_update_status();
+        }
     }
 
     fn handle_control_spawn(
@@ -770,28 +837,9 @@ impl ServerState {
                     open_overlay: false,
                 });
             }
-            ClientMessage::CheckForUpdates => {
-                let settings = self.workspace.update_settings();
-                if let Err(err) = self
-                    .updater
-                    .start_manual_check(settings, true, &self.control_tx)
-                {
-                    self.send_update_notice(true, err);
-                } else {
-                    self.send_update_status();
-                }
-            }
+            ClientMessage::CheckForUpdates => self.start_update_check(),
             ClientMessage::SwitchUpdateChannel { channel } => {
-                let settings = self.workspace.update_settings();
-                if let Err(err) = self.updater.start_channel_switch(
-                    settings,
-                    from_channel_dto(channel),
-                    &self.control_tx,
-                ) {
-                    self.send_update_notice(true, err);
-                } else {
-                    self.send_update_status();
-                }
+                self.start_update_channel_switch(channel);
             }
             ClientMessage::RequestInstallUpdate => {
                 match self.updater.request_install_available(
@@ -987,27 +1035,11 @@ impl ServerState {
     }
 
     fn handle_tray_check_for_updates(&mut self) {
-        let settings = self.workspace.update_settings();
-        if let Err(err) = self
-            .updater
-            .start_manual_check(settings, true, &self.control_tx)
-        {
-            self.send_update_notice(true, err);
-        } else {
-            self.send_update_status();
-        }
+        self.start_update_check();
     }
 
     fn handle_tray_switch_channel(&mut self, channel: harbor_ipc::protocol::UpdateChannelDto) {
-        let settings = self.workspace.update_settings();
-        if let Err(err) =
-            self.updater
-                .start_channel_switch(settings, from_channel_dto(channel), &self.control_tx)
-        {
-            self.send_update_notice(true, err);
-        } else {
-            self.send_update_status();
-        }
+        self.start_update_channel_switch(channel);
     }
 
     fn handle_update_event(&mut self, event: UpdateWorkerEvent) -> bool {
@@ -1165,6 +1197,7 @@ fn run_server_loop(
     let accept_listener = Arc::clone(&listener);
     let accept_tx = control_tx.clone();
     let accept_quitting = Arc::clone(&quitting);
+    let control_workers = ControlWorkerPool::new(MAX_CONCURRENT_CONTROL_WORKERS);
     let accept_handle = thread::Builder::new()
         .name("harbor-server-accept".into())
         .spawn(move || {
@@ -1203,10 +1236,21 @@ fn run_server_loop(
                     if server_send_hello(&mut stream, HandshakeOutcome::Accepted).is_err() {
                         continue;
                     }
+                    let Some(permit) = control_workers.try_acquire() else {
+                        let _ = write_message(
+                            &mut stream,
+                            &ControlResponse::Error {
+                                message: "server busy: too many concurrent control requests"
+                                    .to_owned(),
+                            },
+                        );
+                        continue;
+                    };
                     let ctrl_tx = accept_tx.clone();
-                    let _ = thread::Builder::new()
+                    if let Err(err) = thread::Builder::new()
                         .name("harbor-server-ctl".into())
                         .spawn(move || {
+                            let _permit = permit;
                             let request: ControlRequest = match read_message(&mut stream) {
                                 Ok(req) => req,
                                 Err(err) => {
@@ -1230,7 +1274,10 @@ fn run_server_loop(
                                     message: "server control request timed out".to_owned(),
                                 });
                             let _ = write_message(&mut stream, &response);
-                        });
+                        })
+                    {
+                        tracing::warn!(%err, "failed to spawn control worker thread");
+                    }
                     continue;
                 }
                 let (reply_tx, reply_rx) = mpsc::channel();
@@ -1658,5 +1705,24 @@ mod tests {
                 event: TerminalEvent::Pointer(p),
             } if p.position == (30.0, 40.0)
         ));
+    }
+
+    #[test]
+    fn control_worker_pool_enforces_cap_and_releases_on_drop() {
+        let pool = ControlWorkerPool::new(2);
+        assert_eq!(pool.active_count(), 0);
+
+        let p1 = pool.try_acquire().expect("first permit");
+        let p2 = pool.try_acquire().expect("second permit");
+        assert_eq!(pool.active_count(), 2);
+        assert!(pool.try_acquire().is_none(), "pool must reject over cap");
+
+        drop(p1);
+        assert_eq!(pool.active_count(), 1);
+        let p3 = pool.try_acquire().expect("reacquired after drop");
+        assert_eq!(pool.active_count(), 2);
+        drop(p2);
+        drop(p3);
+        assert_eq!(pool.active_count(), 0);
     }
 }

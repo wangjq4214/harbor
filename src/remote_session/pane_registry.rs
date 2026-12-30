@@ -29,7 +29,7 @@ use harbor_widget::scene::primitive::ExternalDrawId;
 use harbor_widget::winit::{SharedGpu, WinitWindowHost};
 
 use super::convert;
-use super::ipc_slot::{IpcSessionSlot, send_via_slot};
+use super::ipc_slot::send_via_slot;
 use crate::ipc_client::IpcClient;
 use crate::window_helpers::format_window_title;
 
@@ -76,6 +76,12 @@ pub(super) fn next_zoom_font_size(
         FontZoomAction::Reset => baseline.clamp(FONT_SIZE_MIN, FONT_SIZE_MAX),
     };
     ((target - current).abs() > f32::EPSILON).then_some(target)
+}
+
+pub(super) struct PaneAllocationSync {
+    pub(super) geometries: Vec<PaneGeometryDto>,
+    pub(super) resizes: Vec<PaneResizeDto>,
+    pub(super) next_deadline: Option<Instant>,
 }
 
 pub(super) struct RemotePaneEntry {
@@ -710,8 +716,7 @@ impl RemotePaneRegistry {
         &mut self,
         workspace_ui: &WorkspaceUiController,
         host: &WinitWindowHost,
-        ipc: &IpcSessionSlot,
-    ) -> Option<Instant> {
+    ) -> PaneAllocationSync {
         let now = Instant::now();
         let viewport = host.viewport();
         let scale = viewport.scale_factor;
@@ -773,20 +778,7 @@ impl RemotePaneRegistry {
             let geom_key = (scale, surface, rect);
             if entry.last_sent_geom != Some(geom_key) {
                 entry.last_sent_geom = Some(geom_key);
-                geometries.push(PaneGeometryDto {
-                    session_id: sid,
-                    allocation_origin: target.allocation_origin,
-                    allocation_size: target.allocation_size,
-                    surface_size: target.surface_size,
-                    scale_factor: target.scale_factor,
-                    cell_width: metrics.cell_width,
-                    line_height: metrics.line_height,
-                    ascent: metrics.ascent,
-                    underline_position: metrics.underline_position,
-                    underline_thickness: metrics.underline_thickness,
-                    strikethrough_position: metrics.strikethrough_position,
-                    strikethrough_thickness: metrics.strikethrough_thickness,
-                });
+                geometries.push(PaneGeometryDto::from_render_geometry(sid, target, &metrics));
             }
         }
 
@@ -796,13 +788,11 @@ impl RemotePaneRegistry {
             }
         }
 
-        if !geometries.is_empty() {
-            ipc.send(&ClientMessage::SetPaneGeometry(geometries));
+        PaneAllocationSync {
+            geometries,
+            resizes,
+            next_deadline: earliest_deadline,
         }
-        if !resizes.is_empty() {
-            ipc.send(&ClientMessage::ResizePanes(resizes));
-        }
-        earliest_deadline
     }
 
     fn active_tab(&self) -> Option<&harbor_ipc::protocol::TabSummaryDto> {

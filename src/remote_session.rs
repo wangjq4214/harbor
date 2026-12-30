@@ -15,12 +15,12 @@ use anyhow::Result;
 use harbor_app::command::resolve_keybindings;
 use harbor_app::tab_manager::{PaneId, SessionId};
 use harbor_app::workspace::WorkspaceUiController;
-use harbor_config::{FontSettings, UiFontSettings};
+use harbor_config::UiFontSettings;
 use harbor_ipc::endpoint::PipeEndpoint;
 use harbor_ipc::protocol::{
     ClientMessage, ConfigUpdateDto, HostEffectDto, PaneIdDto, SearchOptionsDto, SearchScopeDto,
     SearchStatusDto, ServerMessage, SessionIdDto, SessionSearchSpansDto, TerminalProjectionDto,
-    UpdateChannelDto, UpdateConfirmationDto, UpdatePackageKindDto, WorkspaceTopologyDto,
+    WorkspaceTopologyDto,
 };
 
 const SEARCH_BUSY_DELAY: Duration = Duration::from_millis(200);
@@ -98,85 +98,6 @@ impl FileDropState {
     }
 }
 
-fn format_update_confirmation(dto: &UpdateConfirmationDto) -> (String, String, &'static str) {
-    let channel_name = |c: UpdateChannelDto| match c {
-        UpdateChannelDto::Stable => "stable",
-        UpdateChannelDto::Nightly => "nightly",
-    };
-    let current_ch = dto
-        .summary
-        .current_channel
-        .map(channel_name)
-        .unwrap_or("dev");
-    let target_ch = channel_name(dto.summary.target_channel);
-    let pkg_label = match dto.package_kind {
-        UpdatePackageKindDto::MsiPerUser => "MSI (current-user scope)",
-        UpdatePackageKindDto::MsiPerMachine => "MSI (all-users scope)",
-        UpdatePackageKindDto::PortableZip => "Portable ZIP (harbor.portable)",
-    };
-    let title = if dto.summary.is_msi_downgrade {
-        format!(
-            "Downgrade Harbor to {} ({})?",
-            dto.summary.target_display_version, target_ch
-        )
-    } else if dto.summary.is_channel_switch {
-        format!(
-            "Switch Harbor to {} ({})?",
-            dto.summary.target_display_version, target_ch
-        )
-    } else {
-        format!(
-            "Update Harbor to {} ({})?",
-            dto.summary.target_display_version, target_ch
-        )
-    };
-    let size_mb = (dto.package_size as f64) / (1024.0 * 1024.0);
-    let mut lines = vec![
-        format!(
-            "Current: {} ({current_ch})",
-            dto.summary.current_display_version
-        ),
-        format!(
-            "Target:  {} ({target_ch})",
-            dto.summary.target_display_version
-        ),
-        format!("Package: {} ({pkg_label})", dto.package_name),
-        format!("Size:    {size_mb:.2} MiB ({} bytes)", dto.package_size),
-        format!("SHA-256: {} (verified before apply)", dto.expected_sha256),
-        if dto.restore_session_enabled {
-            format!(
-                "Active sessions: {} (will close on restart; session restore is enabled)",
-                dto.active_session_count
-            )
-        } else {
-            format!(
-                "Active sessions: {} (will close on restart)",
-                dto.active_session_count
-            )
-        },
-    ];
-    if dto.summary.is_msi_downgrade {
-        lines.push(String::new());
-        lines.push(
-            "Warning: Target stable version is lower than the installed nightly MSI. Harbor will uninstall the current MSI and immediately install the target stable MSI in the same scope and directory while preserving ~/.harbor/config.toml."
-                .to_owned(),
-        );
-    }
-    if let Some(pinned) = dto.config_pinned_channel {
-        lines.push(String::new());
-        lines.push(format!(
-            "Note: config.toml pins [update].channel = \"{}\". Future restarts will follow config.toml unless changed or set back to \"auto\".",
-            channel_name(pinned)
-        ));
-    }
-    let confirm_label = if dto.summary.is_msi_downgrade {
-        "Downgrade & Restart"
-    } else {
-        "Download & Update"
-    };
-    (title, lines.join("\n"), confirm_label)
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SearchTarget {
     Main,
@@ -196,19 +117,6 @@ pub(crate) struct RemoteSessionCoordinator {
     scratchpad_search: RemoteSearchState,
     file_drop: FileDropState,
     pending_update_confirmation: Option<(u64, u64)>,
-}
-
-fn font_settings_from_dto(config: &ConfigUpdateDto) -> FontSettings {
-    FontSettings {
-        family: config.font_family.clone(),
-        size: config.font_size,
-        fallback: config.font_fallback.clone(),
-        ui: UiFontSettings {
-            family: config.ui_font_family.clone(),
-            size: config.ui_font_size,
-            fallback: config.ui_font_fallback.clone(),
-        },
-    }
 }
 
 struct PasteState {
@@ -526,7 +434,7 @@ impl RemoteSessionCoordinator {
                 crate::clipboard_image::cleanup_expired_images(&cleanup_dir, now);
                 crate::external_editor::cleanup_expired_snapshots(&cleanup_editor_dir, now);
             });
-        let font_settings = font_settings_from_dto(&initial.config);
+        let font_settings = initial.config.font.clone();
         let ui_fonts = font_settings.ui.clone();
         let paste_confirmation = PasteConfirmationState::new();
         let panes = RemotePaneRegistry::new(
@@ -651,7 +559,7 @@ impl RemoteSessionCoordinator {
     ) -> harbor_app::command::ResolvedKeybindings {
         self.paste.image_path = config.paste_image_path;
         self.editor.settings = config.editor.clone();
-        let next_fonts = font_settings_from_dto(config);
+        let next_fonts = config.font.clone();
         self.ui_fonts = next_fonts.ui.clone();
         self.panes.apply_config(next_fonts);
         self.panes
@@ -668,7 +576,7 @@ impl RemoteSessionCoordinator {
             let text = config
                 .diagnostics
                 .iter()
-                .map(|(_, m)| m.as_str())
+                .map(|d| d.message.as_str())
                 .collect::<Vec<_>>()
                 .join("; ");
             self.workspace_ui.publish_configuration_notice(
@@ -756,8 +664,15 @@ impl RemoteSessionCoordinator {
     }
 
     pub(crate) fn sync_pane_allocations(&mut self, host: &WinitWindowHost) -> Option<Instant> {
-        self.panes
-            .sync_pane_allocations(&self.workspace_ui, host, &self.ipc)
+        let sync = self.panes.sync_pane_allocations(&self.workspace_ui, host);
+        if !sync.geometries.is_empty() {
+            self.ipc
+                .send(&ClientMessage::SetPaneGeometry(sync.geometries));
+        }
+        if !sync.resizes.is_empty() {
+            self.ipc.send(&ClientMessage::ResizePanes(sync.resizes));
+        }
+        sync.next_deadline
     }
 
     fn search_state_mut(&mut self, target: SearchTarget) -> &mut RemoteSearchState {
@@ -1044,18 +959,7 @@ impl RemoteSessionCoordinator {
                 }
             },
             ServerMessage::FocusWindow => {
-                let window = host.window();
-                window.set_minimized(false);
-                window.set_visible(true);
-                window.focus_window();
-                #[cfg(windows)]
-                if let Some(hwnd) = crate::chrome::win32_hwnd(window) {
-                    unsafe {
-                        let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(
-                            windows::Win32::Foundation::HWND(hwnd as *mut std::ffi::c_void),
-                        );
-                    }
-                }
+                crate::window_helpers::focus_and_raise_window(host.window());
                 effects = HostEffects::frame();
             }
             ServerMessage::LastTabClosed | ServerMessage::ServerQuitting => {
@@ -1171,12 +1075,9 @@ impl RemoteSessionCoordinator {
                 effects = HostEffects::frame();
             }
             ServerMessage::UpdateConfirmationRequested(dto) => {
-                let (title, preview, confirm_label) = format_update_confirmation(&dto);
-                let req = harbor_app::confirmation::ConfirmationRequest::update(
-                    title,
-                    preview,
-                    confirm_label,
-                );
+                let details = convert::update_confirmation_details(&dto);
+                let req =
+                    harbor_app::confirmation::ConfirmationRequest::from_update_details(&details);
                 let (ui_gen, focus) = self.workspace_ui.open_confirmation(req);
                 self.pending_update_confirmation = Some((ui_gen, dto.generation));
                 effects = HostEffects::focus_and_frame(focus);
@@ -1229,13 +1130,16 @@ impl RemoteSessionCoordinator {
 }
 
 fn map_config_diagnostics(
-    diagnostics: &[(bool, String)],
+    diagnostics: &[harbor_config::Diagnostic],
 ) -> Vec<crate::diagnostics::DiagnosticConfigNotice> {
     diagnostics
         .iter()
-        .map(|(is_err, msg)| crate::diagnostics::DiagnosticConfigNotice {
-            level: if *is_err { "error" } else { "warning" },
-            message: msg.clone(),
+        .map(|diag| crate::diagnostics::DiagnosticConfigNotice {
+            level: match diag.level {
+                harbor_config::DiagnosticLevel::Error => "error",
+                harbor_config::DiagnosticLevel::Warning => "warning",
+            },
+            message: diag.message.clone(),
         })
         .collect()
 }
@@ -1247,8 +1151,14 @@ mod tests {
     #[test]
     fn map_config_diagnostics_preserves_error_and_warning_levels() {
         let mapped = map_config_diagnostics(&[
-            (true, "bad font".to_owned()),
-            (false, "fallback applied".to_owned()),
+            harbor_config::Diagnostic {
+                level: harbor_config::DiagnosticLevel::Error,
+                message: "bad font".to_owned(),
+            },
+            harbor_config::Diagnostic {
+                level: harbor_config::DiagnosticLevel::Warning,
+                message: "fallback applied".to_owned(),
+            },
         ]);
         assert_eq!(mapped.len(), 2);
         assert_eq!(mapped[0].level, "error");
@@ -1302,6 +1212,7 @@ mod tests {
 
     #[test]
     fn system_font_reload_updates_text_metrics_without_gpu() {
+        use harbor_config::FontSettings;
         let small = harbor_terminal::render::load_system_fonts(&FontSettings {
             family: None,
             size: 12.0,

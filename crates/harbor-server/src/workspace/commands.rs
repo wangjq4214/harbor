@@ -206,21 +206,7 @@ impl ServerWorkspace {
     pub fn set_pane_geometries(&mut self, geometries: Vec<PaneGeometryDto>) {
         for geom in geometries {
             if let Some(session) = self.sessions.get_mut(&geom.session_id) {
-                let target = RenderTarget::new_with_scale(
-                    geom.allocation_origin,
-                    geom.allocation_size,
-                    geom.surface_size,
-                    geom.scale_factor,
-                );
-                let metrics = TextMetrics {
-                    cell_width: geom.cell_width,
-                    line_height: geom.line_height,
-                    ascent: geom.ascent,
-                    underline_position: geom.underline_position,
-                    underline_thickness: geom.underline_thickness,
-                    strikethrough_position: geom.strikethrough_position,
-                    strikethrough_thickness: geom.strikethrough_thickness,
-                };
+                let (target, metrics): (RenderTarget, TextMetrics) = geom.into();
                 session.terminal.set_input_geometry(target, &metrics);
             }
         }
@@ -359,7 +345,7 @@ impl ServerWorkspace {
         } else if prev_restore && !next_restore {
             self.persistence.clear_deadline();
         }
-        self.config_diagnostics = super::map_config_diagnostics(&loaded.diagnostics);
+        self.config_diagnostics = loaded.diagnostics;
         let dto = self.config_dto();
 
         let mut updates = Vec::new();

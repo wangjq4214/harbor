@@ -3,6 +3,7 @@ use std::time::Instant;
 use harbor_ipc::protocol::{GroupActionDto, PaneResizeDto, RailItemDto, SplitAxisDto};
 use harbor_terminal::events::TerminalOutputEvent;
 
+use super::pane_tree::PaneTree;
 use super::*;
 
 fn canonical_dos_path(path: &std::path::Path) -> PathBuf {
@@ -53,10 +54,9 @@ fn test_workspace_with_headless_session() -> (ServerWorkspace, SessionIdDto) {
         focused_pane: pane_id,
         maximized_pane: None,
         broadcast_input: false,
-        tree: PaneNodeDto::Leaf {
+        tree: PaneTree::Leaf {
             pane_id,
             session_id: sid,
-            is_remote_ssh: false,
         },
         panes: vec![ServerPane {
             id: pane_id,
@@ -879,10 +879,9 @@ fn add_headless_tab(
         focused_pane: pane_id,
         maximized_pane: None,
         broadcast_input: false,
-        tree: PaneNodeDto::Leaf {
+        tree: PaneTree::Leaf {
             pane_id,
             session_id: sid,
-            is_remote_ssh: false,
         },
         panes: vec![ServerPane {
             id: pane_id,
@@ -1891,15 +1890,14 @@ fn clear_scrollback_and_reset_terminal_preserve_working_directory_and_reset_sess
     assert_eq!(session.working_directory, cwd);
 }
 
-fn workspace_with_tree(tree: PaneNodeDto, focused: PaneIdDto) -> ServerWorkspace {
-    fn collect_leaves(node: &PaneNodeDto, out: &mut Vec<(PaneIdDto, SessionIdDto)>) {
+fn workspace_with_tree(tree: PaneTree, focused: PaneIdDto) -> ServerWorkspace {
+    fn collect_leaves(node: &PaneTree, out: &mut Vec<(PaneIdDto, SessionIdDto)>) {
         match node {
-            PaneNodeDto::Leaf {
+            PaneTree::Leaf {
                 pane_id,
                 session_id,
-                ..
             } => out.push((*pane_id, *session_id)),
-            PaneNodeDto::Split { first, second, .. } => {
+            PaneTree::Split { first, second, .. } => {
                 collect_leaves(first, out);
                 collect_leaves(second, out);
             }
@@ -1962,11 +1960,10 @@ fn workspace_with_tree(tree: PaneNodeDto, focused: PaneIdDto) -> ServerWorkspace
     ws
 }
 
-fn leaf(id: u64) -> PaneNodeDto {
-    PaneNodeDto::Leaf {
+fn leaf(id: u64) -> PaneTree {
+    PaneTree::Leaf {
         pane_id: PaneIdDto(id),
         session_id: SessionIdDto(id),
-        is_remote_ssh: false,
     }
 }
 
@@ -1981,19 +1978,19 @@ fn spatial_focus_navigates_asymmetric_splits_prefers_overlap_and_clamps_edges() 
     // Right (0.4..1.0): split horizontally 0.5 ->
     //   Middle (0.4..0.7): split vertically 0.7 -> P3 (top, 0..0.7), P4 (bottom, 0.7..1.0)
     //   FarRight (0.7..1.0): P5 (full height, 0..1.0)
-    let tree = PaneNodeDto::Split {
+    let tree = PaneTree::Split {
         axis: SplitAxisDto::Horizontal,
         ratio: 0.4,
-        first: Box::new(PaneNodeDto::Split {
+        first: Box::new(PaneTree::Split {
             axis: SplitAxisDto::Vertical,
             ratio: 0.3,
             first: Box::new(leaf(1)),
             second: Box::new(leaf(2)),
         }),
-        second: Box::new(PaneNodeDto::Split {
+        second: Box::new(PaneTree::Split {
             axis: SplitAxisDto::Horizontal,
             ratio: 0.5,
-            first: Box::new(PaneNodeDto::Split {
+            first: Box::new(PaneTree::Split {
                 axis: SplitAxisDto::Vertical,
                 ratio: 0.7,
                 first: Box::new(leaf(3)),
@@ -2119,11 +2116,11 @@ fn keyboard_resize_and_set_split_ratio_clamp_target_nearest_ancestor_and_persist
     let (wake_tx, _wake_rx) = std::sync::mpsc::channel();
 
     // Root: Horizontal(0.5) -> Left: P1, Right: Horizontal(0.5) -> P2, P3.
-    let tree = PaneNodeDto::Split {
+    let tree = PaneTree::Split {
         axis: SplitAxisDto::Horizontal,
         ratio: 0.5,
         first: Box::new(leaf(1)),
-        second: Box::new(PaneNodeDto::Split {
+        second: Box::new(PaneTree::Split {
             axis: SplitAxisDto::Horizontal,
             ratio: 0.5,
             first: Box::new(leaf(2)),
@@ -2159,9 +2156,9 @@ fn keyboard_resize_and_set_split_ratio_clamp_target_nearest_ancestor_and_persist
         (true, false)
     );
     match &ws.topology.tabs[0].tree {
-        PaneNodeDto::Split { ratio, second, .. } => {
+        PaneTree::Split { ratio, second, .. } => {
             assert!((*ratio - 0.5).abs() < 1e-5);
-            let PaneNodeDto::Split { ratio: inner, .. } = &**second else {
+            let PaneTree::Split { ratio: inner, .. } = &**second else {
                 panic!("expected inner split");
             };
             assert!((*inner - 0.55).abs() < 1e-5);
@@ -2179,10 +2176,10 @@ fn keyboard_resize_and_set_split_ratio_clamp_target_nearest_ancestor_and_persist
             &wake_tx,
         );
     }
-    let PaneNodeDto::Split { second, .. } = &ws.topology.tabs[0].tree else {
+    let PaneTree::Split { second, .. } = &ws.topology.tabs[0].tree else {
         unreachable!();
     };
-    let PaneNodeDto::Split { ratio: inner, .. } = &**second else {
+    let PaneTree::Split { ratio: inner, .. } = &**second else {
         unreachable!();
     };
     assert!((*inner - 0.05).abs() < 1e-5);
@@ -2236,7 +2233,7 @@ fn keyboard_resize_and_set_split_ratio_clamp_target_nearest_ancestor_and_persist
     // Closing P3 collapses the inner split while preserving the authoritative 0.72 root ratio.
     assert_eq!(ws.remove_session_pane(SessionIdDto(3)), (true, false));
     match &ws.topology.tabs[0].tree {
-        PaneNodeDto::Split { ratio, .. } => assert!((*ratio - 0.72).abs() < 1e-5),
+        PaneTree::Split { ratio, .. } => assert!((*ratio - 0.72).abs() < 1e-5),
         _ => panic!("expected surviving root split"),
     }
 }
@@ -2246,10 +2243,9 @@ fn adaptive_keyboard_resize_scales_with_viewport_nested_containers_and_fallbacks
     use harbor_ipc::protocol::{PaneActionDto, PaneDirectionDto};
 
     let (wake_tx, _) = std::sync::mpsc::channel();
-    let leaf = |id: u64| PaneNodeDto::Leaf {
+    let leaf = |id: u64| PaneTree::Leaf {
         pane_id: PaneIdDto(id),
         session_id: SessionIdDto(id),
-        is_remote_ssh: false,
     };
 
     // Single top-level horizontal split: step = clamp(40 / width, 0.01, 0.05).
@@ -2261,7 +2257,7 @@ fn adaptive_keyboard_resize_scales_with_viewport_nested_containers_and_fallbacks
         (2560.0, 40.0 / 2560.0),
         (5120.0, 0.01),
     ] {
-        let tree = PaneNodeDto::Split {
+        let tree = PaneTree::Split {
             axis: SplitAxisDto::Horizontal,
             ratio: 0.5,
             first: Box::new(leaf(1)),
@@ -2282,7 +2278,7 @@ fn adaptive_keyboard_resize_scales_with_viewport_nested_containers_and_fallbacks
             .unwrap(),
             (true, false)
         );
-        let PaneNodeDto::Split { ratio, .. } = &ws.topology.tabs[0].tree else {
+        let PaneTree::Split { ratio, .. } = &ws.topology.tabs[0].tree else {
             unreachable!();
         };
         assert!(
@@ -2294,11 +2290,11 @@ fn adaptive_keyboard_resize_scales_with_viewport_nested_containers_and_fallbacks
 
     // Nested horizontal split scales by its own container extent:
     // viewport width 2000, outer ratio 0.5 -> inner horizontal container is 1000 dp wide -> step = 0.04.
-    let nested_h = PaneNodeDto::Split {
+    let nested_h = PaneTree::Split {
         axis: SplitAxisDto::Horizontal,
         ratio: 0.5,
         first: Box::new(leaf(1)),
-        second: Box::new(PaneNodeDto::Split {
+        second: Box::new(PaneTree::Split {
             axis: SplitAxisDto::Horizontal,
             ratio: 0.5,
             first: Box::new(leaf(2)),
@@ -2321,9 +2317,9 @@ fn adaptive_keyboard_resize_scales_with_viewport_nested_containers_and_fallbacks
         (true, false)
     );
     match &ws.topology.tabs[0].tree {
-        PaneNodeDto::Split { ratio, second, .. } => {
+        PaneTree::Split { ratio, second, .. } => {
             assert!((*ratio - 0.5).abs() < 1e-5);
-            let PaneNodeDto::Split { ratio: inner, .. } = &**second else {
+            let PaneTree::Split { ratio: inner, .. } = &**second else {
                 panic!("expected inner horizontal split");
             };
             assert!((*inner - 0.54).abs() < 1e-5, "got inner={inner}");
@@ -2332,15 +2328,15 @@ fn adaptive_keyboard_resize_scales_with_viewport_nested_containers_and_fallbacks
     }
 
     // Nested vertical split scales by viewport height and vertical ancestor ratios only.
-    let nested_v = PaneNodeDto::Split {
+    let nested_v = PaneTree::Split {
         axis: SplitAxisDto::Horizontal,
         ratio: 0.25,
         first: Box::new(leaf(1)),
-        second: Box::new(PaneNodeDto::Split {
+        second: Box::new(PaneTree::Split {
             axis: SplitAxisDto::Vertical,
             ratio: 0.5,
             first: Box::new(leaf(2)),
-            second: Box::new(PaneNodeDto::Split {
+            second: Box::new(PaneTree::Split {
                 axis: SplitAxisDto::Vertical,
                 ratio: 0.5,
                 first: Box::new(leaf(3)),
@@ -2366,9 +2362,9 @@ fn adaptive_keyboard_resize_scales_with_viewport_nested_containers_and_fallbacks
         (true, false)
     );
     match &ws_v.topology.tabs[0].tree {
-        PaneNodeDto::Split { ratio, second, .. } => {
+        PaneTree::Split { ratio, second, .. } => {
             assert!((*ratio - 0.25).abs() < 1e-5);
-            let PaneNodeDto::Split {
+            let PaneTree::Split {
                 ratio: outer_v,
                 second: inner_v,
                 ..
@@ -2377,7 +2373,7 @@ fn adaptive_keyboard_resize_scales_with_viewport_nested_containers_and_fallbacks
                 panic!("expected outer vertical split");
             };
             assert!((*outer_v - 0.5).abs() < 1e-5);
-            let PaneNodeDto::Split { ratio: inner_v, .. } = &**inner_v else {
+            let PaneTree::Split { ratio: inner_v, .. } = &**inner_v else {
                 panic!("expected inner vertical split");
             };
             assert!((*inner_v - 0.46).abs() < 1e-5, "got inner_v={inner_v}");
@@ -2405,7 +2401,7 @@ fn adaptive_keyboard_resize_scales_with_viewport_nested_containers_and_fallbacks
             height: 1080.0,
         }),
     ] {
-        let tree = PaneNodeDto::Split {
+        let tree = PaneTree::Split {
             axis: SplitAxisDto::Horizontal,
             ratio: 0.5,
             first: Box::new(leaf(1)),
@@ -2424,14 +2420,14 @@ fn adaptive_keyboard_resize_scales_with_viewport_nested_containers_and_fallbacks
                 .unwrap(),
             (true, false)
         );
-        let PaneNodeDto::Split { ratio, .. } = &ws_fb.topology.tabs[0].tree else {
+        let PaneTree::Split { ratio, .. } = &ws_fb.topology.tabs[0].tree else {
             unreachable!();
         };
         assert!((*ratio - 0.55).abs() < 1e-5, "viewport={viewport_size:?}");
     }
 
     // Split ratio clamping enforces [0.05, 0.95] under fine adaptive stepping.
-    let tree = PaneNodeDto::Split {
+    let tree = PaneTree::Split {
         axis: SplitAxisDto::Horizontal,
         ratio: 0.945,
         first: Box::new(leaf(1)),
@@ -2453,7 +2449,7 @@ fn adaptive_keyboard_resize_scales_with_viewport_nested_containers_and_fallbacks
             .unwrap(),
         (true, false)
     );
-    let PaneNodeDto::Split { ratio, .. } = &ws_clamp.topology.tabs[0].tree else {
+    let PaneTree::Split { ratio, .. } = &ws_clamp.topology.tabs[0].tree else {
         unreachable!();
     };
     assert!((*ratio - 0.95).abs() < 1e-5);
@@ -2554,7 +2550,7 @@ fn broadcast_input_routes_keyboard_ime_paste_isolates_other_events_and_auto_shut
         focused_pane: PaneIdDto(1),
         maximized_pane: None,
         broadcast_input: false,
-        tree: PaneNodeDto::Split {
+        tree: PaneTree::Split {
             axis: SplitAxisDto::Horizontal,
             ratio: 0.5,
             first: Box::new(leaf(1)),
@@ -2786,10 +2782,9 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
             },
         );
     }
-    let leaf = |id: u64| PaneNodeDto::Leaf {
+    let leaf = |id: u64| PaneTree::Leaf {
         pane_id: PaneIdDto(id),
         session_id: SessionIdDto(id),
-        is_remote_ssh: false,
     };
     ws.topology.tabs.push(ServerTab {
         id: TabIdDto(1),
@@ -2797,7 +2792,7 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
         focused_pane: pane_2,
         maximized_pane: None,
         broadcast_input: false,
-        tree: PaneNodeDto::Split {
+        tree: PaneTree::Split {
             axis: SplitAxisDto::Horizontal,
             ratio: 0.5,
             first: Box::new(leaf(1)),
@@ -2850,10 +2845,10 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
     assert_eq!(ws.topology.tabs[0].focused_pane, pane_3);
     assert_eq!(
         ws.topology.tabs[0].tree,
-        PaneNodeDto::Split {
+        PaneTree::Split {
             axis: SplitAxisDto::Horizontal,
             ratio: 0.5,
-            first: Box::new(PaneNodeDto::Split {
+            first: Box::new(PaneTree::Split {
                 axis: SplitAxisDto::Vertical,
                 ratio: 0.5,
                 first: Box::new(leaf(1)),
@@ -2886,7 +2881,7 @@ fn maximize_auto_restores_on_pane_commands_and_supports_targeted_maximize_and_cl
     use std::sync::mpsc;
 
     let (wake_tx, _wake_rx) = mpsc::channel();
-    let tree = PaneNodeDto::Split {
+    let tree = PaneTree::Split {
         axis: SplitAxisDto::Horizontal,
         ratio: 0.5,
         first: Box::new(leaf(1)),
@@ -2950,7 +2945,7 @@ fn maximize_auto_restores_on_pane_commands_and_supports_targeted_maximize_and_cl
     );
     assert_eq!(ws.topology.tabs[0].maximized_pane, None);
     match &ws.topology.tabs[0].tree {
-        PaneNodeDto::Split { ratio, .. } => assert!((*ratio - 0.55).abs() < 1e-5),
+        PaneTree::Split { ratio, .. } => assert!((*ratio - 0.55).abs() < 1e-5),
         _ => panic!("expected split"),
     }
 
@@ -3012,11 +3007,11 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
     use std::sync::mpsc;
 
     let (wake_tx, _wake_rx) = mpsc::channel();
-    let tree = PaneNodeDto::Split {
+    let tree = PaneTree::Split {
         axis: SplitAxisDto::Horizontal,
         ratio: 0.30,
         first: Box::new(leaf(1)),
-        second: Box::new(PaneNodeDto::Split {
+        second: Box::new(PaneTree::Split {
             axis: SplitAxisDto::Vertical,
             ratio: 0.65,
             first: Box::new(leaf(2)),
@@ -3080,11 +3075,11 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
     );
     assert_eq!(
         ws.topology.tabs[0].tree,
-        PaneNodeDto::Split {
+        PaneTree::Split {
             axis: SplitAxisDto::Horizontal,
             ratio: 0.30,
             first: Box::new(leaf(3)),
-            second: Box::new(PaneNodeDto::Split {
+            second: Box::new(PaneTree::Split {
                 axis: SplitAxisDto::Vertical,
                 ratio: 0.65,
                 first: Box::new(leaf(2)),
@@ -3108,11 +3103,11 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
     );
     assert_eq!(
         ws.topology.tabs[0].tree,
-        PaneNodeDto::Split {
+        PaneTree::Split {
             axis: SplitAxisDto::Vertical,
             ratio: 0.65,
             first: Box::new(leaf(2)),
-            second: Box::new(PaneNodeDto::Split {
+            second: Box::new(PaneTree::Split {
                 axis: SplitAxisDto::Vertical,
                 ratio: 0.5,
                 first: Box::new(leaf(3)),
@@ -3313,18 +3308,18 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
     assert_eq!(target_after.focused_pane, extra_pane_2);
     assert!(matches!(
         &target_after.tree,
-        PaneNodeDto::Split {
+        PaneTree::Split {
             first,
             ..
         } if matches!(
             &**first,
-            PaneNodeDto::Split {
+            PaneTree::Split {
                 axis: SplitAxisDto::Horizontal,
                 first: left,
                 second: right,
                 ..
-            } if matches!(&**left, PaneNodeDto::Leaf { pane_id: PaneIdDto(1), .. })
-                && matches!(&**right, PaneNodeDto::Leaf { pane_id: PaneIdDto(11), .. })
+            } if matches!(&**left, PaneTree::Leaf { pane_id: PaneIdDto(1), .. })
+                && matches!(&**right, PaneTree::Leaf { pane_id: PaneIdDto(11), .. })
         )
     ));
 }
@@ -3869,18 +3864,16 @@ fn close_tab_and_retire_all_clear_notification_limiter_and_cycle_respects_maximi
     let s2 = SessionIdDto(2);
     let p1 = PaneIdDto(1);
     let p2 = PaneIdDto(2);
-    let tree = PaneNodeDto::Split {
+    let tree = PaneTree::Split {
         axis: SplitAxisDto::Vertical,
         ratio: 0.5,
-        first: Box::new(PaneNodeDto::Leaf {
+        first: Box::new(PaneTree::Leaf {
             pane_id: p1,
             session_id: s1,
-            is_remote_ssh: false,
         }),
-        second: Box::new(PaneNodeDto::Leaf {
+        second: Box::new(PaneTree::Leaf {
             pane_id: p2,
             session_id: s2,
-            is_remote_ssh: false,
         }),
     };
     let mut ws = workspace_with_tree(tree, p1);
@@ -4367,7 +4360,7 @@ fn workspace_restore_reconciles_groups_resets_broadcast_advances_ids_and_ignores
     assert!(!tab9.broadcast_input);
     assert!(matches!(
         &tab9.tree,
-        PaneNodeDto::Split {
+        PaneTree::Split {
             axis: SplitAxisDto::Horizontal,
             ratio,
             ..
@@ -5072,7 +5065,7 @@ fn drop_paths_focuses_target_and_isolates_broadcast_while_paste_image_broadcasts
         focused_pane: PaneIdDto(1),
         maximized_pane: None,
         broadcast_input: true,
-        tree: PaneNodeDto::Split {
+        tree: PaneTree::Split {
             axis: SplitAxisDto::Horizontal,
             ratio: 0.5,
             first: Box::new(leaf(1)),
@@ -5696,23 +5689,22 @@ fn resize_intent_separation_cancel_and_configuration_barrier_precedence() {
     ws.retire_all();
 }
 
-fn leaf_dto(pane: u64, session: u64, is_remote_ssh: bool) -> PaneNodeDto {
-    PaneNodeDto::Leaf {
+fn test_leaf(pane: u64, session: u64) -> PaneTree {
+    PaneTree::Leaf {
         pane_id: PaneIdDto(pane),
         session_id: SessionIdDto(session),
-        is_remote_ssh,
     }
 }
 
-fn collect_norm_rects(node: &PaneNodeDto) -> Vec<(PaneIdDto, (f32, f32, f32, f32))> {
+fn collect_norm_rects(node: &PaneTree) -> Vec<(PaneIdDto, (f32, f32, f32, f32))> {
     fn visit(
-        node: &PaneNodeDto,
+        node: &PaneTree,
         rect: (f32, f32, f32, f32),
         out: &mut Vec<(PaneIdDto, (f32, f32, f32, f32))>,
     ) {
         match node {
-            PaneNodeDto::Leaf { pane_id, .. } => out.push((*pane_id, rect)),
-            PaneNodeDto::Split {
+            PaneTree::Leaf { pane_id, .. } => out.push((*pane_id, rect)),
+            PaneTree::Split {
                 axis,
                 ratio,
                 first,
@@ -5739,13 +5731,13 @@ fn collect_norm_rects(node: &PaneNodeDto) -> Vec<(PaneIdDto, (f32, f32, f32, f32
     out
 }
 
-fn build_skewed_chain(count: usize, axis: SplitAxisDto) -> PaneNodeDto {
-    let mut node = leaf_dto(count as u64, count as u64, count == 2);
+fn build_skewed_chain(count: usize, axis: SplitAxisDto) -> PaneTree {
+    let mut node = test_leaf(count as u64, count as u64);
     for idx in (1..count).rev() {
-        node = PaneNodeDto::Split {
+        node = PaneTree::Split {
             axis,
             ratio: 0.5,
-            first: Box::new(leaf_dto(idx as u64, idx as u64, idx == 2)),
+            first: Box::new(test_leaf(idx as u64, idx as u64)),
             second: Box::new(node),
         };
     }
@@ -5779,20 +5771,20 @@ fn quick_layout_presets_cover_2_to_6_panes_and_preserve_order_and_identity() {
     }
 
     // Equalize on nested mixed-axis tree preserves structure and weights by same-axis span.
-    let nested = PaneNodeDto::Split {
+    let nested = PaneTree::Split {
         axis: SplitAxisDto::Horizontal,
         ratio: 0.2,
-        first: Box::new(PaneNodeDto::Split {
+        first: Box::new(PaneTree::Split {
             axis: SplitAxisDto::Vertical,
             ratio: 0.8,
-            first: Box::new(leaf_dto(1, 1, false)),
-            second: Box::new(leaf_dto(2, 2, true)),
+            first: Box::new(test_leaf(1, 1)),
+            second: Box::new(test_leaf(2, 2)),
         }),
-        second: Box::new(PaneNodeDto::Split {
+        second: Box::new(PaneTree::Split {
             axis: SplitAxisDto::Horizontal,
             ratio: 0.75,
-            first: Box::new(leaf_dto(3, 3, false)),
-            second: Box::new(leaf_dto(4, 4, false)),
+            first: Box::new(test_leaf(3, 3)),
+            second: Box::new(test_leaf(4, 4)),
         }),
     };
     let eq_nested =
@@ -5880,23 +5872,24 @@ fn quick_layout_presets_cover_2_to_6_panes_and_preserve_order_and_identity() {
         assert_eq!(r_focus[0].0, focused);
     }
 
-    // Preserve is_remote_ssh flag on reconstructed leaves.
+    // Projecting reconstructed leaves preserves session identity and stamps is_remote_ssh.
     let remote_check = apply_layout_preset(
         &build_skewed_chain(4, SplitAxisDto::Horizontal),
         PaneLayoutPresetDto::Grid,
         PaneIdDto(1),
         None,
     )
-    .unwrap();
+    .unwrap()
+    .to_dto(&|sid| sid == SessionIdDto(2));
     let mut leaves = Vec::new();
-    fn gather(n: &PaneNodeDto, out: &mut Vec<(PaneIdDto, bool)>) {
+    fn gather(n: &harbor_ipc::protocol::PaneNodeDto, out: &mut Vec<(PaneIdDto, bool)>) {
         match n {
-            PaneNodeDto::Leaf {
+            harbor_ipc::protocol::PaneNodeDto::Leaf {
                 pane_id,
                 is_remote_ssh,
                 ..
             } => out.push((*pane_id, *is_remote_ssh)),
-            PaneNodeDto::Split { first, second, .. } => {
+            harbor_ipc::protocol::PaneNodeDto::Split { first, second, .. } => {
                 gather(first, out);
                 gather(second, out);
             }
@@ -5910,7 +5903,7 @@ fn quick_layout_presets_cover_2_to_6_panes_and_preserve_order_and_identity() {
     );
 
     // Gating: 1 and 7 panes rejected; Grid rejected for 2..=3; MainStack rejected for 2.
-    let one = leaf_dto(1, 1, false);
+    let one = test_leaf(1, 1);
     let two = build_skewed_chain(2, SplitAxisDto::Horizontal);
     let three = build_skewed_chain(3, SplitAxisDto::Horizontal);
     let seven = build_skewed_chain(7, SplitAxisDto::Horizontal);
@@ -6378,7 +6371,7 @@ fn broadcast_input_isolates_backpressured_pane_and_keeps_session_alive() {
         focused_pane: PaneIdDto(1),
         maximized_pane: None,
         broadcast_input: false,
-        tree: PaneNodeDto::Split {
+        tree: PaneTree::Split {
             axis: SplitAxisDto::Horizontal,
             ratio: 0.5,
             first: Box::new(leaf(1)),

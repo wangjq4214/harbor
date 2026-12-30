@@ -436,6 +436,23 @@ impl WorkspaceUiController {
         )
     }
 
+    /// Host-agnostic one-shot palette admission reading the current tab state internally.
+    pub fn take_palette_request(
+        &self,
+        request: AppCommandRequest,
+        is_session_live: impl Fn(SessionId) -> bool,
+        input_blocked: bool,
+    ) -> Result<(), &'static str> {
+        let tabs_state = self.tabs.state().read().clone();
+        self.take_palette_request_with(
+            request,
+            &tabs_state.snapshots,
+            tabs_state.active_bridge.as_ref(),
+            is_session_live,
+            input_blocked,
+        )
+    }
+
     /// Host-agnostic one-shot palette admission for remote sessions.
     pub fn take_palette_request_with(
         &self,
