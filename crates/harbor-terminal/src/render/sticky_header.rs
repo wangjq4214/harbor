@@ -356,7 +356,7 @@ impl StickyHeader {
         self.dirty = false;
     }
 
-    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass) {
+    pub(crate) fn draw_with_clip(&self, pass: &mut wgpu::RenderPass, clip_group: &wgpu::BindGroup) {
         if !self.active {
             return;
         }
@@ -364,8 +364,11 @@ impl StickyHeader {
             return;
         };
         layers.background.draw(pass);
+        pass.set_bind_group(0, clip_group, &[]);
         layers.boxes.draw(pass);
+        pass.set_bind_group(1, clip_group, &[]);
         layers.text.draw_cells(pass);
+        pass.set_bind_group(0, clip_group, &[]);
         layers.decoration.draw(pass);
         pass.set_pipeline(&self.colored_quad_pipeline);
         pass.set_vertex_buffer(0, layers.separator_buffer.slice(..));

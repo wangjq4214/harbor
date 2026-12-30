@@ -662,9 +662,10 @@ impl SequenceLayer {
         scalar_damage
     }
 
-    pub fn draw(&self, pass: &mut wgpu::RenderPass) {
+    pub fn draw(&self, pass: &mut wgpu::RenderPass, clip_group: &wgpu::BindGroup) {
         let shared_color = self.color.borrow();
         if let Some(color) = &shared_color.gpu {
+            pass.set_bind_group(1, clip_group, &[]);
             for row in &self.rows {
                 if let Some(quads) = &row.quads {
                     quads.draw(pass, &color.pipeline, Some(&color.atlas.bind_group));
@@ -675,7 +676,7 @@ impl SequenceLayer {
         if let Some(cue) = &self.missing {
             for row in &self.rows {
                 if let Some(quads) = &row.cues {
-                    quads.draw(pass, &cue.pipeline, None);
+                    quads.draw(pass, &cue.pipeline, Some(clip_group));
                 }
             }
         }
@@ -710,7 +711,13 @@ struct Out { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> 
 @group(0) @binding(0) var atlas: texture_2d<f32>;
 @group(0) @binding(1) var atlas_sampler: sampler;
 @vertex fn vs_main(i: In) -> Out { var o: Out; o.position = vec4<f32>(i.position, 0.0, 1.0); o.uv = i.uv; return o; }
-@fragment fn fs_main(i: Out) -> @location(0) vec4<f32> { return textureSample(atlas, atlas_sampler, i.uv); }
+@fragment fn fs_main(i: Out) -> @location(0) vec4<f32> {
+    let clip_alpha = rounded_clip_alpha(i.position.xy);
+    if clip_alpha <= 0.0 {
+        discard;
+    }
+    return textureSample(atlas, atlas_sampler, i.uv) * clip_alpha;
+}
 "#;
 
 fn sync_color_gpu(

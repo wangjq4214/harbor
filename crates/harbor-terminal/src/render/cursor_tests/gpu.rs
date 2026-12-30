@@ -30,6 +30,8 @@ mod gpu {
             allocation_origin: origin,
             allocation_size: (WIDTH, HEIGHT),
             surface_size: (WIDTH, HEIGHT),
+            rounded_clip: None,
+            rounded_clip_hard_edge: false,
         }
     }
 
@@ -71,6 +73,10 @@ mod gpu {
                 timestamp_writes: None,
                 multiview_mask: None,
             });
+            let vp_layout = crate::render::gpu::create_viewport_bind_group_layout(device);
+            let unclipped =
+                crate::render::gpu::ViewportUniformBuffer::unclipped(device, &vp_layout);
+            pass.set_bind_group(0, unclipped.bind_group(), &[]);
             draw(&mut pass);
         }
         crate::test_gpu::readback::read(

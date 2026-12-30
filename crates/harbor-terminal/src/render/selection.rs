@@ -303,6 +303,8 @@ mod tests {
             allocation_origin: (0.0, 0.0),
             allocation_size: (80, 60),
             surface_size: (80, 60),
+            rounded_clip: None,
+            rounded_clip_hard_edge: false,
         }
     }
 

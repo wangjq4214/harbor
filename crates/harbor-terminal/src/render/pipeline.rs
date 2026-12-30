@@ -45,6 +45,7 @@ pub struct TerminalRenderPipeline {
     prev_view_start: u64,
     prev_is_alt: bool,
     prev_palette: Palette,
+    clip_uniform: super::gpu::ViewportUniformBuffer,
 }
 
 impl TerminalRenderPipeline {
@@ -116,6 +117,7 @@ impl TerminalRenderPipeline {
             scrollbar_pipeline,
             image_cache,
             background,
+            clip_uniform,
         ) = {
             let mut state = shared.inner.borrow_mut();
             let colored_quad_pipeline = Arc::clone(&state.colored_quad_pipeline);
@@ -132,12 +134,25 @@ impl TerminalRenderPipeline {
                 palette,
                 &mut state.colored_instance_staging,
             );
+            let clip_uniform = super::gpu::ViewportUniformBuffer::new(
+                gpu.device(),
+                &state.viewport_bind_group_layout,
+                super::gpu::ViewportUniform::from_viewport_ext(
+                    &viewport,
+                    0,
+                    0,
+                    0,
+                    false,
+                    gpu.format().is_srgb(),
+                ),
+            );
             (
                 state.font_revision,
                 colored_quad_pipeline,
                 scrollbar_pipeline,
                 image_cache,
                 background,
+                clip_uniform,
             )
         };
 
@@ -194,6 +209,7 @@ impl TerminalRenderPipeline {
             prev_view_start: snap.view_start_generation(),
             prev_is_alt: snap.is_alt,
             prev_palette: palette,
+            clip_uniform,
         })
     }
 
@@ -440,6 +456,17 @@ impl TerminalRenderPipeline {
         self.grid = (snap.rows, snap.cols);
         self.sync_palette(update.appearance.palette());
         let viewport = self.viewport;
+        self.clip_uniform.sync_uniform(
+            gpu,
+            super::gpu::ViewportUniform::from_viewport_ext(
+                &viewport,
+                0,
+                0,
+                0,
+                false,
+                gpu.format().is_srgb(),
+            ),
+        );
         let dirty_ranges = update_dirty_ranges(update);
         let visible_selection = update
             .selection
@@ -480,10 +507,13 @@ impl TerminalRenderPipeline {
             std::borrow::Cow::Borrowed(dirty_ranges.as_ref())
         };
         let tint = update.appearance.clear_rgba(update.backdrop_available);
-        let scroll_fast = if grid_unchanged
+        let scroll_fast = if !selection_changed
+            && !preedit_changed
             && !snap.is_alt
             && !self.prev_is_alt
             && self.prev_palette == update.appearance.palette()
+            && grid_unchanged
+            && !self.background.is_dirty()
             && let Some(prev) = &self.prev_cells
         {
             let next_start = snap.view_start_generation();
@@ -622,18 +652,25 @@ impl TerminalRenderPipeline {
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass) {
+        let clip = self.clip_uniform.bind_group();
         self.background.draw(pass);
+        pass.set_bind_group(1, clip, &[]);
         self.images.draw_below_text(pass);
+        pass.set_bind_group(0, clip, &[]);
         self.highlights.draw(pass);
         self.selection.draw(pass);
         self.boxes.draw(pass);
+        pass.set_bind_group(1, clip, &[]);
         self.text.draw_cells(pass);
+        pass.set_bind_group(0, clip, &[]);
         self.decoration.draw(pass);
+        pass.set_bind_group(1, clip, &[]);
         self.images.draw_above_text(pass);
         self.text.draw_ime(pass);
+        pass.set_bind_group(0, clip, &[]);
         self.cursor.draw(pass);
-        self.sticky_header.draw(pass);
-        self.scrollbar.draw(pass);
+        self.sticky_header.draw_with_clip(pass, clip);
+        self.scrollbar.draw_with_clip(pass, clip);
     }
 
     #[cfg(test)]

@@ -58,7 +58,11 @@ fn vs_main_srgb(in: VertexInput) -> VertexOutput {
 }
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let alpha = textureSample(glyph_atlas, glyph_sampler, in.tex_coords).r;
+    let clip_alpha = rounded_clip_alpha(in.position.xy);
+    if clip_alpha <= 0.0 {
+        discard;
+    }
+    let alpha = textureSample(glyph_atlas, glyph_sampler, in.tex_coords).r * clip_alpha;
     return vec4<f32>(in.color.rgb, in.color.a * alpha);
 }
 "#;
@@ -420,7 +424,14 @@ impl Text {
             let viewport_uniform = gpu::ViewportUniformBuffer::new(
                 gpu.device(),
                 &state.viewport_bind_group_layout,
-                gpu::ViewportUniform::from_viewport_ring(viewport, rows as u32, cols as u32, 0),
+                gpu::ViewportUniform::from_viewport_ext(
+                    viewport,
+                    rows as u32,
+                    cols as u32,
+                    0,
+                    false,
+                    false,
+                ),
             );
             (
                 state.metrics,
@@ -972,11 +983,13 @@ impl Text {
                         self.ring_head = next_ring;
                         self.viewport_uniform.sync_uniform(
                             gpu,
-                            gpu::ViewportUniform::from_viewport_ring(
+                            gpu::ViewportUniform::from_viewport_ext(
                                 viewport,
                                 self.rows as u32,
                                 self.cols as u32,
                                 self.ring_head as u32,
+                                false,
+                                false,
                             ),
                         );
                         let extra = self.sequences.prepare_with_dirty(
@@ -1167,11 +1180,13 @@ impl Text {
             self.ring_head = 0;
             self.viewport_uniform.sync_uniform(
                 gpu,
-                gpu::ViewportUniform::from_viewport_ring(
+                gpu::ViewportUniform::from_viewport_ext(
                     viewport,
                     snap.rows as u32,
                     snap.cols as u32,
                     0,
+                    false,
+                    false,
                 ),
             );
         }
@@ -1219,11 +1234,13 @@ impl Text {
     ) -> bool {
         self.viewport_uniform.sync_uniform(
             gpu,
-            gpu::ViewportUniform::from_viewport_ring(
+            gpu::ViewportUniform::from_viewport_ext(
                 viewport,
                 snap.rows as u32,
                 snap.cols as u32,
                 self.ring_head as u32,
+                false,
+                false,
             ),
         );
         let metrics_key = (
@@ -1474,7 +1491,9 @@ impl Text {
                 pass.draw(0..4, first..end);
             }
         }
-        self.sequences.draw(pass);
+        let clip = self.viewport_uniform.bind_group();
+        self.sequences.draw(pass, clip);
+        pass.set_bind_group(1, clip, &[]);
         self.cell_overlays
             .draw(pass, &state.text_pipeline, state.scalar_gpu.bind_group());
     }
@@ -1485,6 +1504,7 @@ impl Text {
         self.ime_overlay.draw(
             pass,
             &state.colored_quad_pipeline,
+            self.viewport_uniform.bind_group(),
             &state.text_pipeline,
             state.scalar_gpu.bind_group(),
         );
@@ -1596,7 +1616,9 @@ impl Text {
         pass.set_bind_group(1, self.viewport_uniform.bind_group(), &[]);
         pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
         pass.draw(0..4, 0..(grid_vertices / 6));
-        self.sequences.draw(pass);
+        let clip = self.viewport_uniform.bind_group();
+        self.sequences.draw(pass, clip);
+        pass.set_bind_group(1, clip, &[]);
         overlays.draw(pass, &state.text_pipeline, state.scalar_gpu.bind_group());
     }
 }
@@ -2246,6 +2268,6 @@ mod tests {
         assert_eq!(std::mem::size_of::<gpu::ColoredInstance>(), 20);
         assert_eq!(std::mem::size_of::<gpu::TexturedInstance>(), 28);
         assert_eq!(std::mem::size_of::<gpu::PackedColoredVertex>(), 12);
-        assert_eq!(std::mem::size_of::<gpu::ViewportUniform>(), 32);
+        assert_eq!(std::mem::size_of::<gpu::ViewportUniform>(), 80);
     }
 }

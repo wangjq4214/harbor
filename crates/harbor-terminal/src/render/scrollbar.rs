@@ -83,7 +83,11 @@ fn scrollbar_alpha(in: Varyings) -> f32 {
 
 @fragment
 fn fs_main(in: Varyings) -> @location(0) vec4<f32> {
-    return vec4<f32>(in.color.rgb, in.color.a * scrollbar_alpha(in));
+    let clip_alpha = rounded_clip_alpha(in.position.xy);
+    if clip_alpha <= 0.0 {
+        discard;
+    }
+    return vec4<f32>(in.color.rgb, in.color.a * scrollbar_alpha(in) * clip_alpha);
 }
 "#;
 
@@ -300,9 +304,10 @@ impl Scrollbar {
     }
 
     fn create_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+        let full_source = format!("{}\n{SCROLLBAR_SHADER}", gpu::ROUNDED_CLIP_GROUP_1_WGSL);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("scrollbar shader"),
-            source: wgpu::ShaderSource::Wgsl(SCROLLBAR_SHADER.into()),
+            source: wgpu::ShaderSource::Wgsl(full_source.into()),
         });
 
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -319,9 +324,10 @@ impl Scrollbar {
             }],
         });
 
+        let viewport_layout = gpu::create_viewport_bind_group_layout(device);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("scrollbar pipeline layout"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
+            bind_group_layouts: &[Some(&bind_group_layout), Some(&viewport_layout)],
             immediate_size: 0,
         });
 
@@ -438,17 +444,19 @@ impl Scrollbar {
     }
 
     /// Draw the scrollbar pass/fail marks and thumb (no-op when hidden).
-    pub fn draw(&self, pass: &mut wgpu::RenderPass) {
+    pub(crate) fn draw_with_clip(&self, pass: &mut wgpu::RenderPass, clip_group: &wgpu::BindGroup) {
         if !self.visible {
             return;
         }
         if self.mark_vertex_count > 0 {
             pass.set_pipeline(&self.mark_pipeline);
+            pass.set_bind_group(0, clip_group, &[]);
             pass.set_vertex_buffer(0, self.mark_vertex_buffer.slice(..));
             pass.draw(0..self.mark_vertex_count, 0..1);
         }
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_bind_group(1, clip_group, &[]);
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         pass.draw(0..6, 0..1);
     }
@@ -956,7 +964,10 @@ mod tests {
                     timestamp_writes: None,
                     multiview_mask: None,
                 });
-                scrollbar.draw(&mut pass);
+                let vp_layout = crate::render::gpu::create_viewport_bind_group_layout(&device);
+                let unclipped =
+                    crate::render::gpu::ViewportUniformBuffer::unclipped(&device, &vp_layout);
+                scrollbar.draw_with_clip(&mut pass, unclipped.bind_group());
             }
             queue.submit([encoder.finish()]);
             let _ = device.poll(wgpu::PollType::wait_indefinitely());

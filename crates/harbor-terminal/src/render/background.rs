@@ -108,10 +108,18 @@ impl Background {
         palette: Palette,
         staging: &mut Vec<ColoredInstance>,
     ) -> Self {
+        let is_srgb_premul_bg = gpu.format().is_srgb() && viewport.rounded_clip.is_some();
         let viewport_uniform = gpu::ViewportUniformBuffer::new(
             gpu.device(),
             viewport_layout,
-            gpu::ViewportUniform::from_viewport(viewport),
+            gpu::ViewportUniform::from_viewport_ext(
+                viewport,
+                0,
+                0,
+                0,
+                is_srgb_premul_bg,
+                gpu.format().is_srgb(),
+            ),
         );
         let initial_cap = 16usize;
         let instance_buffer =
@@ -369,7 +377,18 @@ impl Background {
         tint: [f32; 4],
         staging: &mut Vec<ColoredInstance>,
     ) {
-        self.viewport_uniform.sync(gpu, viewport);
+        let is_srgb_premul_bg = gpu.format().is_srgb() && viewport.rounded_clip.is_some();
+        self.viewport_uniform.sync_uniform(
+            gpu,
+            gpu::ViewportUniform::from_viewport_ext(
+                viewport,
+                0,
+                0,
+                0,
+                is_srgb_premul_bg,
+                gpu.format().is_srgb(),
+            ),
+        );
         let resized = snap.rows != self.rows || snap.cols != self.cols;
         let metrics_key = cell_metrics_key(viewport);
         let metrics_changed = metrics_key != self.last_cell_metrics;
@@ -424,7 +443,18 @@ impl Background {
             self.prepare_with_dirty_and_staging(gpu, snap, &[], viewport, tint, staging);
             return;
         }
-        self.viewport_uniform.sync(gpu, viewport);
+        let is_srgb_premul_bg = gpu.format().is_srgb() && viewport.rounded_clip.is_some();
+        self.viewport_uniform.sync_uniform(
+            gpu,
+            gpu::ViewportUniform::from_viewport_ext(
+                viewport,
+                0,
+                0,
+                0,
+                is_srgb_premul_bg,
+                gpu.format().is_srgb(),
+            ),
+        );
         let alloc_size_changed = viewport.allocation_size != self.last_allocation_size;
         let tint_changed = tint != self.tint;
         if tint_changed {
@@ -730,6 +760,8 @@ mod tests {
             allocation_origin: (50.0, 30.0),
             allocation_size: (200, 100),
             surface_size: (800, 600),
+            rounded_clip: None,
+            rounded_clip_hard_edge: false,
         };
         let tint = [0.36, 0.20, 0.08, 0.25];
 

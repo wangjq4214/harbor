@@ -138,9 +138,41 @@ fn plan_external_draw(
     eligible: bool,
     commit: bool,
 ) -> Option<ExternalDrawInvocation> {
-    plan_external_draw_for_format(id, rect, clips, viewport, eligible, commit, true)
+    plan_external_draw_for_format(id, rect, clips, viewport, eligible, commit, true, false)
 }
 
+fn single_rounded_clip_phys(
+    clips: &[RoundedClip],
+    viewport: &Viewport,
+) -> Option<Option<crate::scene::primitive::ExternalRoundedClip>> {
+    let mut found: Option<crate::scene::primitive::ExternalRoundedClip> = None;
+    let scale = viewport.scale_factor;
+    for clip in clips {
+        if clip.behavior() == ClipBehavior::None {
+            continue;
+        }
+        let radii = clip.radii().as_array();
+        if radii.iter().any(|&r| r > 0.0) {
+            if found.is_some() {
+                return None; // More than 1 active rounded clip: fall back to ExternalComposite.
+            }
+            let r = clip.rect();
+            found = Some(crate::scene::primitive::ExternalRoundedClip {
+                rect: [
+                    r.min.x * scale,
+                    r.min.y * scale,
+                    r.max.x * scale,
+                    r.max.y * scale,
+                ],
+                radii: radii.map(|v| v * scale),
+                hard_edge: clip.behavior() == ClipBehavior::HardEdge,
+            });
+        }
+    }
+    Some(found)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn plan_external_draw_for_format(
     id: impl Into<ExternalDrawId>,
     rect: Rect,
@@ -149,21 +181,33 @@ fn plan_external_draw_for_format(
     eligible: bool,
     commit: bool,
     is_srgb: bool,
+    self_clipped: bool,
 ) -> Option<ExternalDrawInvocation> {
     let id = id.into();
     match ExternalClipPlan::from_with_format(rect, clips, viewport, is_srgb) {
         ExternalClipPlan::Skip => None,
         ExternalClipPlan::Draw {
             scissor,
-            apply_rounded_mask,
-        } => Some(ExternalDrawInvocation {
-            id,
-            context: ExternalDrawContext::new(rect, viewport.clone()),
-            mode: ExternalDrawMode::from_eligibility(eligible, commit),
-            scissor,
-            apply_rounded_mask,
-            mask_slot: 0,
-        }),
+            mut apply_rounded_mask,
+        } => {
+            let mut rounded_clip = None;
+            if self_clipped
+                && apply_rounded_mask
+                && let Some(single) = single_rounded_clip_phys(clips, viewport)
+            {
+                apply_rounded_mask = false;
+                rounded_clip = single;
+            }
+            Some(ExternalDrawInvocation {
+                id,
+                context: ExternalDrawContext::new(rect, viewport.clone())
+                    .with_rounded_clip(rounded_clip),
+                mode: ExternalDrawMode::from_eligibility(eligible, commit),
+                scissor,
+                apply_rounded_mask,
+                mask_slot: 0,
+            })
+        }
     }
 }
 
@@ -174,6 +218,7 @@ pub(crate) struct EncodeScene<'a> {
     pub(crate) external_draws: &'a HashMap<ExternalDrawId, Arc<ExternalDrawFn<'static>>>,
     pub(crate) external_damage: &'a HashMap<ExternalDrawId, Arc<ExternalDamageFn>>,
     pub(crate) external_eligible: &'a HashMap<ExternalDrawId, bool>,
+    pub(crate) external_self_clipped: &'a hashbrown::HashSet<ExternalDrawId>,
     pub(crate) auto_tone_darkness: &'a HashMap<u64, f32>,
     pub(crate) commit: bool,
 }
@@ -1259,6 +1304,7 @@ impl FrameEncoder {
                 continue;
             }
             let eligible = scene.external_eligible.get(draw).copied().unwrap_or(true);
+            let self_clipped = scene.external_self_clipped.contains(draw);
             let Some(mut invocation) = plan_external_draw_for_format(
                 *draw,
                 *rect,
@@ -1267,6 +1313,7 @@ impl FrameEncoder {
                 eligible,
                 scene.commit,
                 gpu.target_format().is_srgb(),
+                self_clipped,
             ) else {
                 continue;
             };

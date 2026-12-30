@@ -64,6 +64,10 @@ fn gpu_color_upload_is_untinted_linear_premultiplied_and_cell_bounded() {
         let mut quads = VertexBuffer::new(&device);
         quads.write(gpu, &quad);
         let pixels = crate::render::text::sequence_tests::read_draw(&device, &queue, |pass| {
+            let vp_layout = crate::render::gpu::create_viewport_bind_group_layout(&device);
+            let unclipped =
+                crate::render::gpu::ViewportUniformBuffer::unclipped(&device, &vp_layout);
+            pass.set_bind_group(1, unclipped.bind_group(), &[]);
             quads.draw(pass, &color.pipeline, Some(&color.atlas.bind_group))
         });
         let sample = &pixels[(40 * 256 + 30) * 4..(40 * 256 + 30) * 4 + 4];
@@ -116,7 +120,11 @@ fn unsupported_missing_cue_is_visible_bounded_and_not_complete_color() {
     assert!(layer.tile_cells.contains(&0));
     assert_eq!(snap.cells[0].raw_text(), source);
     assert_eq!(snap.cells[0].grid_width(), 2);
-    let pixels = crate::render::text::sequence_tests::read_draw(&device, &queue, |p| layer.draw(p));
+    let vp_layout = crate::render::gpu::create_viewport_bind_group_layout(&device);
+    let unclipped = crate::render::gpu::ViewportUniformBuffer::unclipped(&device, &vp_layout);
+    let pixels = crate::render::text::sequence_tests::read_draw(&device, &queue, |p| {
+        layer.draw(p, unclipped.bind_group())
+    });
     let clear = crate::render::text::sequence_tests::read_draw(&device, &queue, |_| {});
     assert_ne!(pixels, clear, "missing glyph cannot be invisible");
     for (i, (actual, expected)) in pixels
@@ -210,6 +218,9 @@ fn srgb_target_preserves_color_atlas_midtone_bytes() {
             })],
             ..Default::default()
         });
+        let vp_layout = crate::render::gpu::create_viewport_bind_group_layout(&device);
+        let unclipped = crate::render::gpu::ViewportUniformBuffer::unclipped(&device, &vp_layout);
+        pass.set_bind_group(1, unclipped.bind_group(), &[]);
         quads.draw(&mut pass, &color.pipeline, Some(&color.atlas.bind_group));
     }
     let pixels = crate::test_gpu::readback::read(

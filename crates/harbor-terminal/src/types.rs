@@ -374,6 +374,11 @@ pub struct RenderTarget {
     pub surface_size: (u32, u32),
     /// Scale used to convert widget logical pointer coordinates to pixels.
     pub scale_factor: f32,
+    /// Optional rounded clip `(rect_px [x0, y0, x1, y1], radii_px [tl, tr, br, bl])`
+    /// applied directly inside terminal shaders to avoid offscreen mask passes.
+    pub rounded_clip: Option<([f32; 4], [f32; 4])>,
+    /// When `true`, `rounded_clip` uses binary hard-edge coverage instead of anti-aliasing.
+    pub rounded_clip_hard_edge: bool,
 }
 
 impl RenderTarget {
@@ -397,7 +402,21 @@ impl RenderTarget {
             allocation_size,
             surface_size,
             scale_factor: scale_factor.max(0.001),
+            rounded_clip: None,
+            rounded_clip_hard_edge: false,
         }
+    }
+
+    /// Attaches a physical-pixel rounded clip `(rect [x0,y0,x1,y1], radii [tl,tr,br,bl])`
+    /// so the terminal pipeline can clip directly in its fragment shaders.
+    pub fn with_rounded_clip(mut self, clip: Option<([f32; 4], [f32; 4])>) -> Self {
+        self.rounded_clip = clip;
+        self
+    }
+    /// Configures whether [`Self::rounded_clip`] uses binary `HardEdge` coverage.
+    pub fn with_rounded_clip_hard_edge(mut self, hard_edge: bool) -> Self {
+        self.rounded_clip_hard_edge = hard_edge;
+        self
     }
 }
 
