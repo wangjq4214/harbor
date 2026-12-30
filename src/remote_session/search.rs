@@ -32,7 +32,7 @@ pub(super) struct RemoteSearchState {
     pub(super) busy: SearchBusyState,
     last_total: usize,
     last_active_index: Option<usize>,
-    pub(super) pending_navigation: bool,
+    pending_navigation: bool,
 }
 
 impl RemoteSearchState {
@@ -56,12 +56,21 @@ impl RemoteSearchState {
         }
     }
 
-    fn clear(&mut self) -> Vec<SessionIdDto> {
+    pub(super) fn clear(&mut self) -> Vec<SessionIdDto> {
         let stale = self.highlighted_sessions.drain().collect();
         self.busy = SearchBusyState::Idle;
         self.last_total = 0;
         self.last_active_index = None;
+        self.pending_navigation = false;
         stale
+    }
+
+    pub(super) fn mark_pending_navigation(&mut self) {
+        self.pending_navigation = true;
+    }
+
+    pub(super) fn take_pending_navigation(&mut self) -> bool {
+        std::mem::replace(&mut self.pending_navigation, false)
     }
 
     /// Returns `(published_label, next_deadline)`. Transitions `Pending -> Published`
@@ -166,19 +175,33 @@ impl RemoteSessionCoordinator {
         }
     }
 
-    pub(super) fn cancel_scratchpad_search(&mut self) {
-        self.clear_search_highlights(SearchTarget::Scratchpad);
-        if let Some(sp_sid) = self.panes.scratchpad_session_id() {
-            self.panes.clear_highlight_spans(&sp_sid);
+    pub(super) fn cancel_search(&mut self, target: SearchTarget) {
+        self.clear_search_highlights(target);
+        let (session_id, scope) = match target {
+            SearchTarget::Main => (self.panes.active_session_id(), SearchScopeDto::default()),
+            SearchTarget::Scratchpad => (
+                self.panes.scratchpad_session_id(),
+                SearchScopeDto::CurrentPane,
+            ),
+        };
+        if let Some(sid) = session_id {
+            if target == SearchTarget::Scratchpad {
+                self.panes.clear_highlight_spans(&sid);
+            }
             self.ipc.send(&ClientMessage::SearchQuery {
-                session_id: sp_sid,
+                session_id: sid,
                 query: None,
                 options: SearchOptionsDto::default(),
-                scope: SearchScopeDto::CurrentPane,
+                scope,
                 step: None,
             });
         }
-        self.workspace_ui.scratchpad().close_search();
+        match target {
+            SearchTarget::Main => self.workspace_ui.close_search(),
+            SearchTarget::Scratchpad => {
+                let _ = self.workspace_ui.scratchpad().close_search();
+            }
+        }
     }
 
     pub(super) fn apply_search_matches(

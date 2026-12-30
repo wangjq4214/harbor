@@ -50,9 +50,8 @@ impl RemoteSessionCoordinator {
                         preview,
                     );
                     let (generation, focus) = self.workspace_ui.open_confirmation(req);
-                    self.paste
-                        .confirmation
-                        .open(generation, sid, raw_text, from_palette);
+                    self.confirmation
+                        .open_paste(generation, sid, raw_text, from_palette);
                     CommandEffect::focus_and_frame(focus)
                 }
             };

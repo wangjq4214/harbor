@@ -10,8 +10,7 @@ use harbor_app::tab_model::SessionId;
 use harbor_app::tab_rail::view::TabCommand;
 use harbor_ipc::protocol::{
     ClientMessage, GroupActionDto, GroupIdDto, LogicalSizeDto, ScratchpadActionDto,
-    ScrollActionDto, SearchOptionsDto, SearchScopeDto, SearchStepDto, SessionActionDto,
-    SessionIdDto, UpdateChannelDto,
+    ScrollActionDto, SearchStepDto, SessionActionDto, SessionIdDto, UpdateChannelDto,
 };
 use harbor_terminal::input::{
     TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
@@ -316,11 +315,10 @@ impl RemoteSessionCoordinator {
                     return CommandEffect::default();
                 };
                 let focus = if self.workspace_ui.scratchpad().is_expanded() {
-                    self.cancel_scratchpad_search();
+                    self.cancel_search(super::SearchTarget::Scratchpad);
                     self.workspace_ui.scratchpad().focus_handle()
                 } else {
-                    self.clear_search_highlights(super::SearchTarget::Main);
-                    self.workspace_ui.close_search();
+                    self.cancel_search(super::SearchTarget::Main);
                     self.workspace_ui.terminal_focus()
                 };
                 self.ipc.send(&ClientMessage::SessionAction {
@@ -412,7 +410,7 @@ impl RemoteSessionCoordinator {
         match command {
             AppCommand::ToggleScratchpad => {
                 let effect = if self.workspace_ui.scratchpad().is_expanded() {
-                    self.cancel_scratchpad_search();
+                    self.cancel_search(super::SearchTarget::Scratchpad);
                     self.workspace_ui.scratchpad().minimize(Instant::now());
                     CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus())
                 } else if self.workspace_ui.scratchpad().has_live_session() {
@@ -432,7 +430,7 @@ impl RemoteSessionCoordinator {
                 effect
             }
             AppCommand::MinimizeScratchpad => {
-                self.cancel_scratchpad_search();
+                self.cancel_search(super::SearchTarget::Scratchpad);
                 if self.workspace_ui.scratchpad().minimize(Instant::now()) {
                     CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus())
                 } else {
@@ -441,7 +439,7 @@ impl RemoteSessionCoordinator {
             }
             AppCommand::PromoteScratchpadToTab | AppCommand::CloseScratchpad => {
                 if self.workspace_ui.scratchpad().has_live_session() {
-                    self.cancel_scratchpad_search();
+                    self.cancel_search(super::SearchTarget::Scratchpad);
                     let action = if command == AppCommand::PromoteScratchpadToTab {
                         ScratchpadActionDto::PromoteToTab
                     } else {
@@ -527,27 +525,16 @@ impl RemoteSessionCoordinator {
                 self.complete_palette(command, from_palette, CommandCompletion::Applied);
                 CommandEffect::focus_and_frame(focus)
             }
-            AppCommand::SearchClose => match target {
-                super::SearchTarget::Scratchpad => {
-                    self.cancel_scratchpad_search();
-                    CommandEffect::focus_and_frame(self.workspace_ui.scratchpad().focus_handle())
-                }
-                super::SearchTarget::Main => {
-                    self.clear_search_highlights(super::SearchTarget::Main);
-                    self.search.pending_navigation = false;
-                    if let Some(sid) = self.panes.active_session_id() {
-                        self.ipc.send(&ClientMessage::SearchQuery {
-                            session_id: sid,
-                            query: None,
-                            options: SearchOptionsDto::default(),
-                            scope: SearchScopeDto::default(),
-                            step: None,
-                        });
+            AppCommand::SearchClose => {
+                self.cancel_search(target);
+                let focus = match target {
+                    super::SearchTarget::Scratchpad => {
+                        self.workspace_ui.scratchpad().focus_handle()
                     }
-                    self.workspace_ui.close_search();
-                    CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus())
-                }
-            },
+                    super::SearchTarget::Main => self.workspace_ui.terminal_focus(),
+                };
+                CommandEffect::focus_and_frame(focus)
+            }
             AppCommand::SearchChanged => {
                 self.send_current_search_query(target, None);
                 CommandEffect::default()
@@ -595,7 +582,7 @@ impl RemoteSessionCoordinator {
                     SearchStepDto::Previous
                 };
                 if target == super::SearchTarget::Main {
-                    self.search.pending_navigation = true;
+                    self.search.mark_pending_navigation();
                 }
                 self.send_current_search_query(target, Some(step));
                 CommandEffect::default()
@@ -885,40 +872,44 @@ impl RemoteSessionCoordinator {
         let CommandSource::Popup { generation } = request.source else {
             return CommandEffect::default();
         };
+        let Some(pending) = self.confirmation.take_if_matching(generation) else {
+            return CommandEffect::default();
+        };
         let confirmed = matches!(request.command, AppCommand::ConfirmConfirmation);
-        if let Some((ui_gen, server_gen)) = self.pending_update_confirmation
-            && ui_gen == generation
-        {
-            self.pending_update_confirmation = None;
-            self.workspace_ui.close_confirmation(generation);
-            self.ipc.send(&ClientMessage::RespondUpdateConfirmation {
-                generation: server_gen,
-                confirmed,
-            });
-            return CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus());
-        }
-        if let Some((sid, raw_text, from_palette)) =
-            self.paste.confirmation.take_if_matching(generation)
-        {
-            self.workspace_ui.close_confirmation(generation);
-            if confirmed {
-                self.ipc.send(&ClientMessage::PasteText {
-                    session_id: sid,
-                    text: raw_text,
+        self.workspace_ui.close_confirmation(generation);
+        match pending {
+            super::PendingConfirmation::Update {
+                server_generation, ..
+            } => {
+                self.ipc.send(&ClientMessage::RespondUpdateConfirmation {
+                    generation: server_generation,
+                    confirmed,
                 });
             }
-            self.complete_palette(
-                AppCommand::Paste,
+            super::PendingConfirmation::Paste {
+                session_id,
+                raw_text,
                 from_palette,
+                ..
+            } => {
                 if confirmed {
-                    CommandCompletion::Applied
-                } else {
-                    CommandCompletion::Unchanged
-                },
-            );
-            return CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus());
+                    self.ipc.send(&ClientMessage::PasteText {
+                        session_id,
+                        text: raw_text,
+                    });
+                }
+                self.complete_palette(
+                    AppCommand::Paste,
+                    from_palette,
+                    if confirmed {
+                        CommandCompletion::Applied
+                    } else {
+                        CommandCompletion::Unchanged
+                    },
+                );
+            }
         }
-        CommandEffect::default()
+        CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus())
     }
 
     fn dispatch_session_action(

@@ -91,21 +91,58 @@ fn system_font_reload_updates_text_metrics_without_gpu() {
 }
 
 #[test]
-fn paste_confirmation_state_clear_releases_input_gate_and_pending_payload() {
+fn confirmation_state_clear_releases_input_gate_and_pending_payload() {
     use std::sync::atomic::Ordering;
-    let mut state = PasteConfirmationState::new();
+    let mut state = ConfirmationState::new();
     let gate = state.input_gate();
     assert!(!gate.load(Ordering::Acquire));
 
-    state.open(7, SessionIdDto(1), "line1\nline2".into(), true);
+    state.open_paste(7, SessionIdDto(1), "line1\nline2".into(), true);
     assert!(gate.load(Ordering::Acquire));
     assert!(state.take_if_matching(6).is_none());
     assert!(gate.load(Ordering::Acquire));
 
+    // Opening an update confirmation replaces paste cleanly and keeps input gated.
+    state.open_update(8, 42);
+    assert!(gate.load(Ordering::Acquire));
+    assert!(state.take_if_matching(7).is_none());
+
     let ui = WorkspaceUiController::new(Vec::new(), None, 800.0);
     state.clear(&ui);
     assert!(!gate.load(Ordering::Acquire));
-    assert!(state.take_if_matching(7).is_none());
+    assert!(state.take_if_matching(8).is_none());
+
+    // Resolving an update confirmation releases the gate and yields server_generation.
+    state.open_update(9, 77);
+    assert!(gate.load(Ordering::Acquire));
+    match state.take_if_matching(9) {
+        Some(PendingConfirmation::Update {
+            ui_generation: 9,
+            server_generation: 77,
+        }) => {}
+        _ => panic!("expected matching update confirmation"),
+    }
+    assert!(!gate.load(Ordering::Acquire));
+}
+
+#[test]
+fn remote_search_state_clear_resets_pending_navigation() {
+    let mut search = RemoteSearchState::default();
+    search.mark_pending_navigation();
+    assert!(search.take_pending_navigation());
+    assert!(!search.take_pending_navigation());
+
+    search.mark_pending_navigation();
+    search.apply_matches(
+        SearchStatusDto::Complete,
+        Some(0),
+        1,
+        HashSet::new(),
+        Instant::now(),
+    );
+    let cleared = search.clear();
+    assert!(cleared.is_empty());
+    assert!(!search.take_pending_navigation());
 }
 
 #[test]

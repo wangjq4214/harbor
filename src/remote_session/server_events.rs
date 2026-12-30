@@ -28,7 +28,7 @@ impl RemoteSessionCoordinator {
         harbor_app::scratchpad::ScratchpadSyncOutcome,
         harbor_app::command::ResolvedKeybindings,
     ) {
-        self.paste.confirmation.clear(&self.workspace_ui);
+        self.confirmation.clear(&self.workspace_ui);
         self.clear_file_drop_highlight();
         let resolved_keys = self.apply_config_dto(&config, false);
         let sync_outcome = self.panes.apply_workspace_snapshot(
@@ -113,9 +113,8 @@ impl RemoteSessionCoordinator {
                 };
             }
             ServerMessage::WorkspaceTopologyChanged(topology) => {
-                let preserve_search =
-                    self.search.pending_navigation && self.workspace_ui.search_query().is_some();
-                self.search.pending_navigation = false;
+                let preserve_search = self.search.take_pending_navigation()
+                    && self.workspace_ui.search_query().is_some();
                 self.clear_file_drop_highlight();
                 let sp_sync = self.panes.apply_topology_changed(
                     topology,
@@ -353,7 +352,7 @@ impl RemoteSessionCoordinator {
                         &details,
                     );
                 let (ui_gen, focus) = self.workspace_ui.open_confirmation(req);
-                self.pending_update_confirmation = Some((ui_gen, dto.generation));
+                self.confirmation.open_update(ui_gen, dto.generation);
                 effects = HostEffects::focus_and_frame(focus);
             }
         }

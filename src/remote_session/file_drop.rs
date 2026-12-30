@@ -75,7 +75,7 @@ impl FileDropState {
 
 impl RemoteSessionCoordinator {
     fn is_file_drop_blocked(&self) -> bool {
-        self.paste.confirmation.is_blocked() || self.workspace_ui.popup_is_open()
+        self.confirmation.is_blocked() || self.workspace_ui.popup_is_open()
     }
 
     pub(crate) fn clear_file_drop_highlight(&mut self) -> bool {

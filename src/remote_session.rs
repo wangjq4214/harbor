@@ -45,16 +45,15 @@ pub(crate) struct RemoteSessionCoordinator {
     pub(crate) workspace_ui: WorkspaceUiController,
     ui_fonts: UiFontSettings,
     paste: PasteState,
+    confirmation: ConfirmationState,
     editor: EditorState,
     config_diagnostics: Vec<crate::diagnostics::DiagnosticConfigNotice>,
     search: RemoteSearchState,
     scratchpad_search: RemoteSearchState,
     file_drop: FileDropState,
-    pending_update_confirmation: Option<(u64, u64)>,
 }
 
 struct PasteState {
-    confirmation: PasteConfirmationState,
     image_path: bool,
     clipboard_images_dir: PathBuf,
 }
@@ -153,12 +152,34 @@ impl HostEffects {
     }
 }
 
-struct PasteConfirmationState {
-    input_gate: Arc<AtomicBool>,
-    pending: Option<(u64, SessionIdDto, String, bool)>,
+enum PendingConfirmation {
+    Paste {
+        generation: u64,
+        session_id: SessionIdDto,
+        raw_text: String,
+        from_palette: bool,
+    },
+    Update {
+        ui_generation: u64,
+        server_generation: u64,
+    },
 }
 
-impl PasteConfirmationState {
+impl PendingConfirmation {
+    fn ui_generation(&self) -> u64 {
+        match self {
+            Self::Paste { generation, .. } => *generation,
+            Self::Update { ui_generation, .. } => *ui_generation,
+        }
+    }
+}
+
+struct ConfirmationState {
+    input_gate: Arc<AtomicBool>,
+    pending: Option<PendingConfirmation>,
+}
+
+impl ConfirmationState {
     fn new() -> Self {
         Self {
             input_gate: Arc::new(AtomicBool::new(false)),
@@ -174,7 +195,7 @@ impl PasteConfirmationState {
         self.input_gate.load(Ordering::Acquire)
     }
 
-    fn open(
+    fn open_paste(
         &mut self,
         generation: u64,
         session_id: SessionIdDto,
@@ -182,16 +203,29 @@ impl PasteConfirmationState {
         from_palette: bool,
     ) {
         self.input_gate.store(true, Ordering::Release);
-        self.pending = Some((generation, session_id, raw_text, from_palette));
+        self.pending = Some(PendingConfirmation::Paste {
+            generation,
+            session_id,
+            raw_text,
+            from_palette,
+        });
     }
 
-    fn take_if_matching(&mut self, generation: u64) -> Option<(SessionIdDto, String, bool)> {
-        let (pending_gen, sid, raw_text, from_palette) = self.pending.take()?;
-        if pending_gen == generation {
+    fn open_update(&mut self, ui_generation: u64, server_generation: u64) {
+        self.input_gate.store(true, Ordering::Release);
+        self.pending = Some(PendingConfirmation::Update {
+            ui_generation,
+            server_generation,
+        });
+    }
+
+    fn take_if_matching(&mut self, generation: u64) -> Option<PendingConfirmation> {
+        let pending = self.pending.take()?;
+        if pending.ui_generation() == generation {
             self.input_gate.store(false, Ordering::Release);
-            Some((sid, raw_text, from_palette))
+            Some(pending)
         } else {
-            self.pending = Some((pending_gen, sid, raw_text, from_palette));
+            self.pending = Some(pending);
             None
         }
     }
@@ -244,7 +278,7 @@ impl RemoteSessionCoordinator {
             });
         let font_settings = initial.config.font.clone();
         let ui_fonts = font_settings.ui.clone();
-        let paste_confirmation = PasteConfirmationState::new();
+        let confirmation = ConfirmationState::new();
         let panes = RemotePaneRegistry::new(
             &gpu,
             format,
@@ -252,7 +286,7 @@ impl RemoteSessionCoordinator {
             scale_factor,
             backdrop_available,
             ipc.writer_handle(),
-            paste_confirmation.input_gate(),
+            confirmation.input_gate(),
         )?;
 
         let mut coordinator = Self {
@@ -261,10 +295,10 @@ impl RemoteSessionCoordinator {
             workspace_ui: WorkspaceUiController::new(Vec::new(), None, logical_width),
             ui_fonts,
             paste: PasteState {
-                confirmation: paste_confirmation,
                 image_path: initial.config.paste_image_path,
                 clipboard_images_dir,
             },
+            confirmation,
             editor: EditorState {
                 settings: initial.config.editor.clone(),
                 snapshots_dir: editor_snapshots_dir,
@@ -273,7 +307,6 @@ impl RemoteSessionCoordinator {
             search: RemoteSearchState::default(),
             scratchpad_search: RemoteSearchState::default(),
             file_drop: FileDropState::default(),
-            pending_update_confirmation: None,
         };
 
         coordinator
@@ -295,7 +328,7 @@ impl RemoteSessionCoordinator {
     }
 
     pub(super) fn is_confirmation_blocked(&self) -> bool {
-        self.paste.confirmation.is_blocked() || self.workspace_ui.confirmation_is_open()
+        self.confirmation.is_blocked() || self.workspace_ui.confirmation_is_open()
     }
 
     pub(super) fn config_diagnostics_snapshot(
@@ -305,7 +338,7 @@ impl RemoteSessionCoordinator {
     }
 
     pub(crate) fn detach_and_close(&mut self) {
-        self.paste.confirmation.clear(&self.workspace_ui);
+        self.confirmation.clear(&self.workspace_ui);
         self.panes.clear_all_images();
         self.ipc.detach_and_close();
     }
@@ -410,7 +443,7 @@ impl RemoteSessionCoordinator {
         if !self.ipc.handle_disconnect() {
             return None;
         }
-        self.paste.confirmation.clear(&self.workspace_ui);
+        self.confirmation.clear(&self.workspace_ui);
         self.workspace_ui.set_disconnected(Some(reason));
         let mut wait = None;
         HostEffects::focus_and_frame(self.workspace_ui.disconnect_focus()).apply(host, &mut wait);
