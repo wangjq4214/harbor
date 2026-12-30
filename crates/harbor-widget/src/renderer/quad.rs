@@ -40,12 +40,107 @@ fn gradient_offset(paint: GradientPaint, index: u32) -> f32 {
     return paint.offsets[index / 4u][index % 4u];
 }
 
-fn paint_color(local: vec2<f32>, size: vec2<f32>, solid: vec4<f32>, index: u32) -> vec4<f32> {
+struct PaintSample {
+    color: vec4<f32>,
+    interpolated: bool,
+}
+
+fn linear_to_srgb(v: vec3<f32>) -> vec3<f32> {
+    let c = clamp(v, vec3<f32>(0.0), vec3<f32>(1.0));
+    return select(
+        c * 12.92,
+        1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055,
+        c > vec3<f32>(0.0031308),
+    );
+}
+
+fn srgb_to_linear(v: vec3<f32>) -> vec3<f32> {
+    let c = clamp(v, vec3<f32>(0.0), vec3<f32>(1.0));
+    return select(
+        c / 12.92,
+        pow((c + 0.055) / 1.055, vec3<f32>(2.4)),
+        c > vec3<f32>(0.04045),
+    );
+}
+
+fn ign_dither(pos: vec2<f32>) -> f32 {
+    return (fract(52.9829189 * fract(dot(floor(pos), vec2<f32>(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+}
+
+fn erf_approx(x: f32) -> f32 {
+    let s = sign(x);
+    let a = abs(x);
+    let t = 1.0 + a * (0.278393 + a * (0.230389 + a * (0.000972 + 0.078108 * a)));
+    let t2 = t * t;
+    return s - s / (t2 * t2);
+}
+
+fn rounded_box_shadow_x(
+    x: f32,
+    y: f32,
+    sigma: f32,
+    radii: vec4<f32>,
+    half_size: vec2<f32>,
+) -> f32 {
+    let max_r = min(half_size.x, half_size.y);
+    let left_r = min(select(radii.x, radii.w, y >= 0.0), max_r);
+    let right_r = min(select(radii.y, radii.z, y >= 0.0), max_r);
+    let delta_l = min(half_size.y - left_r - abs(y), 0.0);
+    let delta_r = min(half_size.y - right_r - abs(y), 0.0);
+    let x_min = -half_size.x + left_r - sqrt(max(0.0, left_r * left_r - delta_l * delta_l));
+    let x_max = half_size.x - right_r + sqrt(max(0.0, right_r * right_r - delta_r * delta_r));
+    let inv_s = 1.0 / (1.41421356 * sigma);
+    return 0.5 * (erf_approx((x - x_min) * inv_s) - erf_approx((x - x_max) * inv_s));
+}
+
+fn rounded_box_shadow(
+    lower: vec2<f32>,
+    upper: vec2<f32>,
+    point: vec2<f32>,
+    sigma: f32,
+    radii: vec4<f32>,
+) -> f32 {
+    let center = (lower + upper) * 0.5;
+    let half_size = (upper - lower) * 0.5;
+    let max_r = min(max(max(radii.x, radii.y), max(radii.z, radii.w)), min(half_size.x, half_size.y));
+    let p = point - center;
+    let low = max(-half_size.y, p.y - 3.0 * sigma);
+    let high = min(half_size.y, p.y + 3.0 * sigma);
+    if high <= low {
+        return 0.0;
+    }
+    if max_r <= 0.0 || (low >= -half_size.y + max_r && high <= half_size.y - max_r) {
+        let inv_s = 1.0 / (1.41421356 * sigma);
+        let x_cov = 0.5 * (erf_approx((point.x - lower.x) * inv_s) - erf_approx((point.x - upper.x) * inv_s));
+        let y_cov = 0.5 * (erf_approx((point.y - lower.y) * inv_s) - erf_approx((point.y - upper.y) * inv_s));
+        return clamp(x_cov * y_cov, 0.0, 1.0);
+    }
+    let mid = 0.5 * (low + high);
+    let span = 0.5 * (high - low);
+    let gl_x = array<f32, 6>(
+        -0.93246951, -0.66120939, -0.23861919, 0.23861919, 0.66120939, 0.93246951,
+    );
+    let gl_w = array<f32, 6>(
+        0.17132449, 0.36076157, 0.46791393, 0.46791393, 0.36076157, 0.17132449,
+    );
+    let gauss_norm = 0.39894228 / sigma;
+    var acc = 0.0;
+    for (var i = 0u; i < 6u; i += 1u) {
+        let y = mid + span * gl_x[i];
+        let dy = p.y - y;
+        let g = exp(-0.5 * (dy * dy) / (sigma * sigma)) * gauss_norm;
+        acc += gl_w[i] * g * rounded_box_shadow_x(p.x, y, sigma, radii, half_size);
+    }
+    return clamp(acc * span, 0.0, 1.0);
+}
+
+fn paint_color(local: vec2<f32>, size: vec2<f32>, solid: vec4<f32>, index: u32) -> PaintSample {
     let paint = paints[index];
-    if paint.stop_info.x == 0u { return solid; }
+    if paint.stop_info.x == 0u { return PaintSample(solid, false); }
     let direction = paint.endpoints.zw - paint.endpoints.xy;
     let t = dot(local / size - paint.endpoints.xy, direction) / dot(direction, direction);
     var color = paint.colors[paint.stop_info.x - 1u];
+    var interpolated = false;
     if t <= gradient_offset(paint, 0u) {
         color = paint.colors[0u];
     } else {
@@ -53,15 +148,19 @@ fn paint_color(local: vec2<f32>, size: vec2<f32>, solid: vec4<f32>, index: u32) 
             let offset = gradient_offset(paint, i);
             if t <= offset {
                 let before = gradient_offset(paint, i - 1u);
-                color = mix(paint.colors[i - 1u], paint.colors[i], clamp((t - before) / (offset - before), 0.0, 1.0));
+                let c_lo = paint.colors[i - 1u];
+                let c_hi = paint.colors[i];
+                let f = clamp((t - before) / (offset - before), 0.0, 1.0);
+                color = mix(c_lo, c_hi, f);
+                interpolated = dot(abs(c_hi - c_lo), vec4<f32>(1.0)) > 1e-4;
                 break;
             }
         }
     }
     // The existing pipeline uses straight-alpha blending. Unpremultiply only
     // after interpolation; transparent stop RGB must not bleed into the ramp.
-    if color.a <= 0.0 { return vec4<f32>(0.0); }
-    return vec4<f32>(color.rgb / color.a, color.a);
+    if color.a <= 0.0 { return PaintSample(vec4<f32>(0.0), false); }
+    return PaintSample(vec4<f32>(color.rgb / color.a, color.a), interpolated);
 }
 
 struct VertexInput {
@@ -338,19 +437,24 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(inst.color.rgb, inst.color.a * coverage * clip_alpha);
     }
     if inst.mode == 1u {
-        let distance = rounded_box_distance(
-            in.local - inst.shape_rect.xy,
-            inst.shape_rect.zw,
-            inst.radii,
-        );
         var coverage = 1.0;
         let blur_radius = inst.params.y;
         if blur_radius <= 0.0 {
+            let distance = rounded_box_distance(
+                in.local - inst.shape_rect.xy,
+                inst.shape_rect.zw,
+                inst.radii,
+            );
             let aa = stable_distance_aa(distance, in.local);
             coverage = 1.0 - smoothstep(-aa, aa, distance);
         } else {
-            let blur_extent = max(blur_radius * 3.0, 0.001);
-            coverage = 1.0 - smoothstep(0.0, blur_extent, distance);
+            let sigma = max(blur_radius * 0.5, 0.5);
+            let lower = inst.shape_rect.xy;
+            let upper = inst.shape_rect.xy + inst.shape_rect.zw;
+            coverage = rounded_box_shadow(lower, upper, in.local, sigma, inst.radii);
+            if coverage > (1.0 / 255.0) && coverage < (254.0 / 255.0) {
+                coverage = clamp(coverage + ign_dither(in.pos.xy), 0.0, 1.0);
+            }
         }
         let occluder_distance = rounded_box_distance(
             in.local - inst.occluder_rect.xy,
@@ -368,7 +472,31 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     var color = inst.color;
     if inst.mode == 65536u {
-        color = paint_color(in.local, size, inst.color, inst.paint_slot);
+        let sample = paint_color(in.local, size, inst.color, inst.paint_slot);
+        color = sample.color;
+        if sample.interpolated {
+            let d = ign_dither(in.pos.xy);
+            let lo = 1.0 / 255.0;
+            let hi = 254.0 / 255.0;
+            var rgb = color.rgb;
+            if TARGET_IS_SRGB {
+                var s = linear_to_srgb(rgb);
+                s = vec3<f32>(
+                    select(s.r, clamp(s.r + d, 0.0, 1.0), s.r > lo && s.r < hi),
+                    select(s.g, clamp(s.g + d, 0.0, 1.0), s.g > lo && s.g < hi),
+                    select(s.b, clamp(s.b + d, 0.0, 1.0), s.b > lo && s.b < hi),
+                );
+                rgb = srgb_to_linear(s);
+            } else {
+                rgb = vec3<f32>(
+                    select(rgb.r, clamp(rgb.r + d, 0.0, 1.0), rgb.r > lo && rgb.r < hi),
+                    select(rgb.g, clamp(rgb.g + d, 0.0, 1.0), rgb.g > lo && rgb.g < hi),
+                    select(rgb.b, clamp(rgb.b + d, 0.0, 1.0), rgb.b > lo && rgb.b < hi),
+                );
+            }
+            let a = select(color.a, clamp(color.a + d, 0.0, 1.0), color.a > lo && color.a < hi);
+            color = vec4<f32>(rgb, a);
+        }
     }
     let outer_distance = rounded_box_distance(in.local, size, inst.radii);
     // Derivatives express the signed-distance transition in framebuffer
@@ -392,7 +520,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     );
     let inner_aa = stable_distance_aa(inner_distance, in.local);
     let inner_alpha = 1.0 - smoothstep(-inner_aa, inner_aa, inner_distance);
-    return vec4<f32>(color.rgb, color.a * outer_alpha * (1.0 - inner_alpha) * clip_alpha);
+    return vec4<f32>(color.rgb, color.a * clamp(outer_alpha - inner_alpha, 0.0, 1.0) * clip_alpha);
 }
 "#;
 
@@ -735,9 +863,14 @@ impl QuadRenderer {
         }
     }
 
-    fn create_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
+    fn create_shader(device: &wgpu::Device, is_srgb: bool) -> wgpu::ShaderModule {
+        let srgb_const = if is_srgb {
+            "const TARGET_IS_SRGB: bool = true;"
+        } else {
+            "const TARGET_IS_SRGB: bool = false;"
+        };
         let shader_source = format!(
-            "{}\n{GPU_CLIP_WGSL}\n{QUAD_SHADER}",
+            "{srgb_const}\n{}\n{GPU_CLIP_WGSL}\n{QUAD_SHADER}",
             super::ROUNDED_CLIP_WGSL
         );
         device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -770,7 +903,7 @@ impl QuadRenderer {
         let identity_order_buffer = Self::create_identity_order_buffer(device, instance_capacity);
         let paint_order_buffer =
             Self::create_order_buffer(device, "widget-quad-paint-order", instance_capacity);
-        let shader = Self::create_shader(device);
+        let shader = Self::create_shader(device, format.is_srgb());
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("widget-quad-bind-layout"),
             entries: &[
@@ -1219,7 +1352,7 @@ impl QuadRenderer {
         let layout = &self.bind_group_layout;
         let paint_buffer = &self.paint_buffer;
         let clip_mask = self.clip_mask.get_or_insert_with(|| {
-            let shader = Self::create_shader(device);
+            let shader = Self::create_shader(device, false);
             let pipeline_layout = Self::create_pipeline_layout(device, layout);
             let pipeline = Self::create_quad_pipeline(
                 device,

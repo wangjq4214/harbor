@@ -33,7 +33,11 @@ fn should_render_outer_shadow_only_outside_the_shape_with_soft_and_hard_edges() 
     // no separate fill is rendered.
     assert!(pixel(&soft, 20, 16)[3] <= 1);
     assert!(pixel(&soft, 15, 16)[2] >= pixel(&soft, 3, 16)[2]);
-    assert!(pixel(&soft, 15, 16)[2] > 100);
+    assert!(pixel(&soft, 15, 16)[2] > 64);
+    assert!(
+        pixel(&soft, 15, 16)[2] > pixel(&soft, 13, 16)[2],
+        "analytical Gaussian erf shadow must fall off monotonically"
+    );
     assert!(pixel(&soft, 3, 16)[3] <= 1);
 
     let hard = render_quad_item(&device, &queue, shadow(0.0), Viewport::new(32, 32, 1.0), 32);
