@@ -336,8 +336,8 @@ impl Fixture {
             .unwrap()
             .rect;
         Point::new(
-            rect.min.x + (16.0 + col as f32 * 8.0 + 1.0) / self.scale,
-            rect.min.y + (16.0 + row as f32 * 16.0 + 1.0) / self.scale,
+            rect.min.x + harbor_config::TEXT_PADDING + (col as f32 * 8.0 + 1.0) / self.scale,
+            rect.min.y + harbor_config::TEXT_PADDING + (row as f32 * 16.0 + 1.0) / self.scale,
         )
     }
 

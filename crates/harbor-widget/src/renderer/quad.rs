@@ -71,20 +71,8 @@ struct VertexInput {
 
 struct VertexOutput {
     @builtin(position) pos: vec4<f32>,
-    @location(0) color: vec4<f32>,
-    @location(1) local: vec2<f32>,
-    @location(2) size: vec2<f32>,
-    @location(3) radii: vec4<f32>,
-    @location(4) border_width: f32,
-    @location(5) shape_origin: vec2<f32>,
-    @location(6) shape_size: vec2<f32>,
-    @location(7) blur_radius: f32,
-    @interpolate(flat) @location(8) mode: u32,
-    @interpolate(flat) @location(9) logical_origin: vec2<f32>,
-    @interpolate(flat) @location(10) clip_index: u32,
-    @interpolate(flat) @location(11) paint_slot: u32,
-    @location(12) occluder_rect: vec4<f32>,
-    @location(13) occluder_radii: vec4<f32>,
+    @location(0) local: vec2<f32>,
+    @interpolate(flat) @location(1) slot: u32,
 }
 
 @vertex
@@ -95,20 +83,8 @@ fn vs_main(vert: VertexInput) -> VertexOutput {
     let y = inst.rect.y + unit.y * inst.rect.w;
     return VertexOutput(
         vec4<f32>(x, y, 0.0, 1.0),
-        inst.color,
         unit * inst.logical_geom.zw,
-        inst.logical_geom.zw,
-        inst.radii,
-        inst.params.x,
-        inst.shape_rect.xy,
-        inst.shape_rect.zw,
-        inst.params.y,
-        inst.mode,
-        inst.logical_geom.xy,
-        inst.clip_index,
-        inst.paint_slot,
-        inst.occluder_rect,
-        inst.occluder_radii,
+        vert.slot,
     );
 }
 
@@ -325,57 +301,61 @@ fn lucide_distance(p: vec2<f32>, mode: u32) -> f32 {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    if in.size.x <= 0.0 || in.size.y <= 0.0 {
+    let inst = instances[in.slot];
+    let size = inst.logical_geom.zw;
+    if size.x <= 0.0 || size.y <= 0.0 {
         discard;
     }
+    let logical_origin = inst.logical_geom.xy;
     var clip_alpha = 1.0;
-    if in.clip_index != 0u {
-        let clip = clips[in.clip_index];
+    if inst.clip_index != 0u {
+        let clip = clips[inst.clip_index];
         if clip.clip_meta.x > 0u {
-            let local_rect0 = vec4<f32>(clip.rect0.xy - in.logical_origin, clip.rect0.zw);
+            let local_rect0 = vec4<f32>(clip.rect0.xy - logical_origin, clip.rect0.zw);
             clip_alpha *= rounded_clip_coverage(in.local, local_rect0, clip.radii0, clip.clip_meta.y);
         }
         if clip.clip_meta.x > 1u {
-            let local_rect1 = vec4<f32>(clip.rect1.xy - in.logical_origin, clip.rect1.zw);
+            let local_rect1 = vec4<f32>(clip.rect1.xy - logical_origin, clip.rect1.zw);
             clip_alpha *= rounded_clip_coverage(in.local, local_rect1, clip.radii1, clip.clip_meta.z);
         }
     }
-    if in.mode == 2u {
+    if inst.mode == 2u {
         return vec4<f32>(clip_alpha);
     }
     if clip_alpha <= 0.0 {
         discard;
     }
-    if in.mode >= 3u && in.mode < 65536u {
+    if inst.mode >= 3u && inst.mode < 65536u {
         // Fit a square viewBox, preserving aspect ratio for direct primitives too.
-        let side = min(in.size.x, in.size.y);
-        let p = (in.local - (in.size - vec2<f32>(side)) * 0.5) * (24.0 / side);
-        let distance = lucide_distance(p, in.mode);
+        let side = min(size.x, size.y);
+        let p = (in.local - (size - vec2<f32>(side)) * 0.5) * (24.0 / side);
+        let distance = lucide_distance(p, inst.mode);
         // One physical pixel of coverage, not smoothstep's two-pixel halo.
         // Coordinate derivatives stay stable where min/abs distance gradients
         // cancel across thin strokes, joins, or the quad's triangle boundary.
         let pixel_width = max(max(fwidth(p.x), fwidth(p.y)), 0.001);
         let coverage = clamp(0.5 - distance / pixel_width, 0.0, 1.0);
-        return vec4<f32>(in.color.rgb, in.color.a * coverage * clip_alpha);
+        return vec4<f32>(inst.color.rgb, inst.color.a * coverage * clip_alpha);
     }
-    if in.mode == 1u {
+    if inst.mode == 1u {
         let distance = rounded_box_distance(
-            in.local - in.shape_origin,
-            in.shape_size,
-            in.radii,
+            in.local - inst.shape_rect.xy,
+            inst.shape_rect.zw,
+            inst.radii,
         );
         var coverage = 1.0;
-        if in.blur_radius <= 0.0 {
+        let blur_radius = inst.params.y;
+        if blur_radius <= 0.0 {
             let aa = stable_distance_aa(distance, in.local);
             coverage = 1.0 - smoothstep(-aa, aa, distance);
         } else {
-            let blur_extent = max(in.blur_radius * 3.0, 0.001);
+            let blur_extent = max(blur_radius * 3.0, 0.001);
             coverage = 1.0 - smoothstep(0.0, blur_extent, distance);
         }
         let occluder_distance = rounded_box_distance(
-            in.local - in.occluder_rect.xy,
-            in.occluder_rect.zw,
-            in.occluder_radii,
+            in.local - inst.occluder_rect.xy,
+            inst.occluder_rect.zw,
+            inst.occluder_radii,
         );
         let occluder_aa = stable_distance_aa(occluder_distance, in.local);
         let exterior = smoothstep(-occluder_aa, occluder_aa, occluder_distance);
@@ -383,29 +363,30 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         if coverage <= 0.0 {
             discard;
         }
-        return vec4<f32>(in.color.rgb, in.color.a * coverage * clip_alpha);
+        return vec4<f32>(inst.color.rgb, inst.color.a * coverage * clip_alpha);
     }
 
-    var color = in.color;
-    if in.mode == 65536u {
-        color = paint_color(in.local, in.size, in.color, in.paint_slot);
+    var color = inst.color;
+    if inst.mode == 65536u {
+        color = paint_color(in.local, size, inst.color, inst.paint_slot);
     }
-    let outer_distance = rounded_box_distance(in.local, in.size, in.radii);
+    let outer_distance = rounded_box_distance(in.local, size, inst.radii);
     // Derivatives express the signed-distance transition in framebuffer
     // pixels, so the antialiasing width follows both DPI and perspective.
     let outer_aa = stable_distance_aa(outer_distance, in.local);
     let outer_alpha = 1.0 - smoothstep(-outer_aa, outer_aa, outer_distance);
-    if in.border_width <= 0.0 {
+    let border_width = inst.params.x;
+    if border_width <= 0.0 {
         return vec4<f32>(color.rgb, color.a * outer_alpha * clip_alpha);
     }
 
-    let inset_size = max(in.size - vec2<f32>(2.0 * in.border_width), vec2<f32>(0.0));
+    let inset_size = max(size - vec2<f32>(2.0 * border_width), vec2<f32>(0.0));
     if inset_size.x <= 0.0 || inset_size.y <= 0.0 {
         return vec4<f32>(color.rgb, color.a * outer_alpha * clip_alpha);
     }
-    let inner_radii = max(in.radii - vec4<f32>(in.border_width), vec4<f32>(0.0));
-        let inner_distance = rounded_box_distance(
-        in.local - vec2<f32>(in.border_width),
+    let inner_radii = max(inst.radii - vec4<f32>(border_width), vec4<f32>(0.0));
+    let inner_distance = rounded_box_distance(
+        in.local - vec2<f32>(border_width),
         inset_size,
         inner_radii,
     );
@@ -574,9 +555,13 @@ pub struct QuadRenderer {
     paint_order_buffer: wgpu::Buffer,
     paint_order_capacity: u32,
     paint_order_staging: Vec<u32>,
+    paint_order_prev: Vec<u32>,
+    paint_order_staging_ids: Vec<u64>,
+    paint_order_prev_ids: Vec<u64>,
     paint_order_index: hashbrown::HashMap<u64, u32>,
     device: wgpu::Device,
     instance_buffer: wgpu::Buffer,
+    cpu_instances: Vec<QuadInstance>,
     clip_mask: Option<ClipMaskResources>,
     instance_count: u32,
     instance_capacity: u32,
@@ -803,7 +788,7 @@ impl QuadRenderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::VERTEX,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
@@ -863,9 +848,13 @@ impl QuadRenderer {
             paint_order_buffer,
             paint_order_capacity: instance_capacity,
             paint_order_staging: Vec::new(),
+            paint_order_prev: Vec::new(),
+            paint_order_staging_ids: Vec::new(),
+            paint_order_prev_ids: Vec::new(),
             paint_order_index: hashbrown::HashMap::new(),
             device: device.clone(),
             instance_buffer,
+            cpu_instances: Vec::new(),
             clip_mask: None,
             instance_count: 0,
             instance_capacity,
@@ -976,7 +965,13 @@ impl QuadRenderer {
 
     /// Re-uploads retained instances when viewport conversion changes without
     /// changing renderer-neutral scene primitives.
-    pub fn refresh_viewport(&self, queue: &wgpu::Queue, items: &[SceneItem], viewport: &Viewport) {
+    pub fn refresh_viewport(
+        &mut self,
+        queue: &wgpu::Queue,
+        items: &[SceneItem],
+        viewport: &Viewport,
+    ) {
+        let mut max_written = 0usize;
         for item in items {
             if let Some(slot) = self.id_to_slot.get(&item.id).copied()
                 && let Some((mut instance, _)) = self.item_to_instance(item, viewport)
@@ -985,8 +980,20 @@ impl QuadRenderer {
                     self.slot_meta.get(slot as usize).copied().unwrap_or((0, 0));
                 instance.clip_index = clip_index;
                 instance.paint_slot = paint_slot;
-                self.write_instance(queue, slot, instance);
+                let idx = slot as usize;
+                if idx >= self.cpu_instances.len() {
+                    self.cpu_instances.resize(idx + 1, QuadInstance::zeroed());
+                }
+                self.cpu_instances[idx] = instance;
+                max_written = max_written.max(idx + 1);
             }
+        }
+        if max_written > 0 {
+            queue.write_buffer(
+                &self.instance_buffer,
+                0,
+                bytemuck::cast_slice(&self.cpu_instances[..max_written]),
+            );
         }
     }
 
@@ -995,27 +1002,47 @@ impl QuadRenderer {
     /// `free_slots` fragmentation.
     pub(crate) fn sync_paint_order(&mut self, queue: &wgpu::Queue, items: &[SceneItem]) {
         self.paint_order_staging.clear();
-        self.paint_order_index.clear();
+        self.paint_order_staging_ids.clear();
         for item in items {
             if let Some(&slot) = self.id_to_slot.get(&item.id) {
-                let order_idx = self.paint_order_staging.len() as u32;
                 self.paint_order_staging.push(slot);
-                self.paint_order_index.insert(item.id, order_idx);
+                self.paint_order_staging_ids.push(item.id);
             }
         }
         let needed = self.paint_order_staging.len() as u32;
+        let mut grew = false;
         if needed > self.paint_order_capacity {
             let new_cap = self.paint_order_capacity.saturating_mul(2).max(needed);
             self.paint_order_buffer =
                 Self::create_order_buffer(&self.device, "widget-quad-paint-order", new_cap);
             self.paint_order_capacity = new_cap;
+            grew = true;
         }
-        if !self.paint_order_staging.is_empty() {
-            queue.write_buffer(
-                &self.paint_order_buffer,
-                0,
-                bytemuck::cast_slice(&self.paint_order_staging),
-            );
+        let slots_changed = grew || self.paint_order_staging != self.paint_order_prev;
+        let ids_changed = self.paint_order_staging_ids != self.paint_order_prev_ids;
+        if !slots_changed && !ids_changed {
+            return;
+        }
+        if ids_changed || slots_changed {
+            self.paint_order_index.clear();
+            for (order_idx, &id) in self.paint_order_staging_ids.iter().enumerate() {
+                self.paint_order_index.insert(id, order_idx as u32);
+            }
+            self.paint_order_prev_ids.clear();
+            self.paint_order_prev_ids
+                .extend_from_slice(&self.paint_order_staging_ids);
+        }
+        if slots_changed {
+            self.paint_order_prev.clear();
+            self.paint_order_prev
+                .extend_from_slice(&self.paint_order_staging);
+            if !self.paint_order_staging.is_empty() {
+                queue.write_buffer(
+                    &self.paint_order_buffer,
+                    0,
+                    bytemuck::cast_slice(&self.paint_order_staging),
+                );
+            }
         }
     }
 
@@ -1395,7 +1422,12 @@ impl QuadRenderer {
         );
     }
 
-    fn write_instance(&self, queue: &wgpu::Queue, slot: u32, instance: QuadInstance) {
+    fn write_instance(&mut self, queue: &wgpu::Queue, slot: u32, instance: QuadInstance) {
+        let idx = slot as usize;
+        if idx >= self.cpu_instances.len() {
+            self.cpu_instances.resize(idx + 1, QuadInstance::zeroed());
+        }
+        self.cpu_instances[idx] = instance;
         queue.write_buffer(
             &self.instance_buffer,
             slot as u64 * std::mem::size_of::<QuadInstance>() as u64,
@@ -1415,6 +1447,9 @@ impl QuadRenderer {
                 self.slot_meta[slot as usize] = (0, 0);
             }
             self.free_slots.push(slot);
+            if let Some(entry) = self.cpu_instances.get_mut(slot as usize) {
+                *entry = QuadInstance::zeroed();
+            }
             queue.write_buffer(
                 &self.instance_buffer,
                 slot as u64 * std::mem::size_of::<QuadInstance>() as u64,

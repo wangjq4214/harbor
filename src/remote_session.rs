@@ -491,6 +491,7 @@ pub(crate) struct RemoteSurfaceInit {
     pub(crate) gpu: Arc<SharedGpu>,
     pub(crate) format: wgpu::TextureFormat,
     pub(crate) surface_size: (u32, u32),
+    pub(crate) scale_factor: f32,
     pub(crate) backdrop_available: bool,
     pub(crate) logical_width: f64,
 }
@@ -506,6 +507,7 @@ impl RemoteSessionCoordinator {
             gpu,
             format,
             surface_size,
+            scale_factor,
             backdrop_available,
             logical_width,
         } = surface;
@@ -531,6 +533,7 @@ impl RemoteSessionCoordinator {
             &gpu,
             format,
             font_settings,
+            scale_factor,
             backdrop_available,
             ipc.writer_handle(),
             paste_confirmation.input_gate(),
@@ -746,6 +749,10 @@ impl RemoteSessionCoordinator {
     pub(crate) fn sync_renderer_visibility(&mut self, host: &WinitWindowHost) {
         self.panes
             .sync_renderer_visibility(host.viewport().physical_size, &self.workspace_ui);
+    }
+
+    pub(crate) fn sync_scale_factor(&mut self, host: &WinitWindowHost) -> bool {
+        self.panes.sync_scale_factor(host.viewport().scale_factor)
     }
 
     pub(crate) fn sync_pane_allocations(&mut self, host: &WinitWindowHost) -> Option<Instant> {

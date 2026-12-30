@@ -167,9 +167,9 @@ fn mixed_panes_present_simultaneous_output_clip_and_suspend_hidden_draw_and_blin
                 .expect("candidate geometry");
             let rect = allocation(&f.ui, *binding).rect;
             assert!(
-                (position.x - (rect.min.x + (16.0 + 3.0 * metrics.cell_width) / scale)).abs() < 1.0
+                (position.x - (rect.min.x + 16.0 + (3.0 * metrics.cell_width) / scale)).abs() < 1.0
             );
-            assert!((position.y - (rect.min.y + (16.0 + metrics.line_height) / scale)).abs() < 1.0);
+            assert!((position.y - (rect.min.y + 16.0 + metrics.line_height / scale)).abs() < 1.0);
             for (other, pane) in f.panes.iter().enumerate() {
                 if other != index {
                     assert!(pane.terminal.lock().unwrap().preedit().is_none());

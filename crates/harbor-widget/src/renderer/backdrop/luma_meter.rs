@@ -1,16 +1,20 @@
 use super::BYTES_PER_PIXEL;
 use super::pyramid::{PyramidPool, mip_size_at};
 use crate::scene::primitive::ScissorRect;
+use hashbrown::HashMap;
 use std::sync::{
     Arc,
     atomic::{AtomicU8, Ordering},
 };
+use std::time::{Duration, Instant};
 
 const LUMA_RING_SLOTS: usize = 8;
 const LUMA_MIN_SLOT_BYTES: u64 = 4096;
 const LUMA_READY_PENDING: u8 = 0;
 const LUMA_READY_OK: u8 = 1;
 const LUMA_READY_ERR: u8 = 2;
+const LUMA_MIN_INTERVAL: Duration = Duration::from_millis(80);
+const LUMA_BURST_ALLOW: u8 = 2;
 
 enum LumaSlotState {
     Idle,
@@ -44,7 +48,9 @@ struct LumaSlot {
 /// after queue submission, and polls completions with `wgpu::PollType::Poll` (never blocking).
 pub(super) struct LumaMeter {
     is_bgra: bool,
+    is_srgb: bool,
     slots: Vec<LumaSlot>,
+    last_recorded: HashMap<u64, (Instant, u8)>,
 }
 
 impl LumaMeter {
@@ -55,12 +61,18 @@ impl LumaMeter {
         );
         Self {
             is_bgra,
+            is_srgb: format.is_srgb(),
             slots: Vec::new(),
+            last_recorded: HashMap::new(),
         }
     }
 
     pub(super) fn clear(&mut self) {
         self.slots.clear();
+        self.last_recorded.clear();
+    }
+    pub(super) fn retain_ids(&mut self, live_ids: &hashbrown::HashSet<u64>) {
+        self.last_recorded.retain(|id, _| live_ids.contains(id));
     }
 
     pub(super) fn has_pending(&self) -> bool {
@@ -126,6 +138,19 @@ impl LumaMeter {
         if self.has_in_flight_for(surface_id) || crop.is_empty() || shape_scissor.is_empty() {
             return;
         }
+        let now = Instant::now();
+        let next_throttle = match self.last_recorded.get(&surface_id).copied() {
+            Some((last, burst)) => {
+                if now.saturating_duration_since(last) >= LUMA_MIN_INTERVAL {
+                    (now, 1)
+                } else if burst < LUMA_BURST_ALLOW {
+                    (last, burst + 1)
+                } else {
+                    return;
+                }
+            }
+            None => (now, 1),
+        };
         let lowest_mip = lowest_mip.min(pyramid.mip_count.saturating_sub(1));
         let (lw, lh) = mip_size_at((crop.width, crop.height), lowest_mip);
         let (tex_lw, tex_lh) = mip_size_at(pyramid.size, lowest_mip);
@@ -189,6 +214,7 @@ impl LumaMeter {
             padded_bytes_per_row,
             byte_len,
         };
+        self.last_recorded.insert(surface_id, next_throttle);
     }
 
     pub(super) fn begin_pending_maps(&mut self) {
@@ -256,12 +282,13 @@ impl LumaMeter {
                         .get_mapped_range()
                         .ok()
                         .and_then(|view| {
-                            crate::glass::compute_premultiplied_luma(
+                            crate::glass::tone::compute_premultiplied_luma_for_format(
                                 &view,
                                 width,
                                 height,
                                 padded_bytes_per_row,
                                 self.is_bgra,
+                                self.is_srgb,
                             )
                         });
                     slot.buffer.unmap();

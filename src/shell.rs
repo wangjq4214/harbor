@@ -586,6 +586,15 @@ impl ActiveSession {
                     .wait,
             );
         }
+        if scale_changed && self.remote.sync_scale_factor(&self.main_host) {
+            merge_wait(
+                &mut wait,
+                self.main_host
+                    .invalidate_external(harbor_widget::effects::ExternalInvalidation::new())
+                    .wait,
+            );
+            merge_wait(&mut wait, self.main_host.request_frame().wait);
+        }
         merge_wait(&mut wait, outcome.wait);
         if !matches!(
             &event,
@@ -792,6 +801,7 @@ impl Shell {
                         gpu: std::sync::Arc::clone(context.shared_gpu()),
                         format: surface.format,
                         surface_size: surface.physical_size,
+                        scale_factor: context.window().scale_factor() as f32,
                         backdrop_available: context.backdrop_available(),
                         logical_width: logical_window_width(context.window()),
                     },
