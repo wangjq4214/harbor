@@ -25,6 +25,14 @@ impl ProjectReview {
         .is_ok()
     }
 
+    /// Returns whether the applied project's recognized agent arguments contain suspected credentials.
+    pub fn agent_has_suspected_credentials(&self) -> bool {
+        self.applied
+            .as_ref()
+            .and_then(|project| project.agent.as_ref())
+            .is_some_and(|agent| harbor_config::project::suspected_credentials(&agent.args))
+    }
+
     pub(super) fn new(project: Option<ProjectRecipe>) -> Self {
         // Invalid recognition must be corrected, but agent safety is a separate gate.
         let editing = project

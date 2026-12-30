@@ -49,8 +49,6 @@ pub(crate) struct ActiveSession {
     last_reconciled_ui_fonts: Option<harbor_config::UiFontSettings>,
     #[cfg(windows)]
     taskbar: crate::taskbar::TaskbarProgress,
-    #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
-    hmr_root_inputs: Rc<RefCell<Option<MainWindowRootInputs>>>,
     main_host: WinitWindowHost,
 }
 
@@ -266,12 +264,11 @@ impl ActiveSession {
             .reconcile_appearance(self.main_host.window(), resolved);
         self.main_host.set_surface_compositing(effective_backdrop);
         self.remote.set_backdrop_available(effective_backdrop);
+        self.remote.workspace_ui.set_backdrop(
+            effective_backdrop,
+            backdrop_style_for_appearance(resolved).fallback,
+        );
         self.last_reconciled_appearance = Some(resolved);
-        #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
-        if let Some(inputs) = self.hmr_root_inputs.borrow_mut().as_mut() {
-            inputs.backdrop_available = effective_backdrop;
-            inputs.backdrop_fallback = backdrop_style_for_appearance(resolved).fallback;
-        }
     }
 
     fn reconcile_appearance_if_changed(&mut self) -> bool {
@@ -820,13 +817,12 @@ impl Shell {
                 let effective_backdrop =
                     context.backdrop_available() && !resolved.opaque_surfaces();
                 let effective_fallback = backdrop_style_for_appearance(resolved).fallback;
+                remote
+                    .workspace_ui
+                    .set_backdrop(effective_backdrop, effective_fallback);
 
-                let root_inputs = MainWindowRootInputs::new(
-                    remote.workspace_ui.clone(),
-                    effective_backdrop,
-                    effective_fallback,
-                    keybindings,
-                );
+                let root_inputs =
+                    MainWindowRootInputs::new(remote.workspace_ui.clone(), keybindings);
                 #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
                 {
                     *bootstrap_hmr_inputs.borrow_mut() = Some(root_inputs.clone());
@@ -857,8 +853,6 @@ impl Shell {
             last_reconciled_ui_fonts: Some(harbor_config::UiFontSettings::default()),
             #[cfg(windows)]
             taskbar: crate::taskbar::TaskbarProgress::new(),
-            #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
-            hmr_root_inputs,
             main_host,
         };
         session.sync_appearance();

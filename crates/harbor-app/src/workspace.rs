@@ -120,6 +120,8 @@ pub struct WorkspaceUiState {
     pub system_appearance: SystemAppearanceSignals,
     pub window_active: bool,
     pub software_renderer: bool,
+    pub backdrop_available: bool,
+    pub backdrop_fallback: [f32; 3],
     pub notices: ConfigurationNotices,
     pub popups: crate::popups::PopupSlot,
     pub disconnect_reason: Option<String>,
@@ -138,6 +140,8 @@ impl Default for WorkspaceUiState {
             system_appearance: SystemAppearanceSignals::default(),
             window_active: true,
             software_renderer: false,
+            backdrop_available: false,
+            backdrop_fallback: harbor_config::WindowBackdropStyle::default().fallback,
             notices: ConfigurationNotices::default(),
             popups: crate::popups::PopupSlot::default(),
             disconnect_reason: None,
@@ -476,6 +480,18 @@ impl WorkspaceUiController {
         );
     }
 
+    /// Updates the compositor backdrop availability and fallback RGB color reactively.
+    pub fn set_backdrop(&self, available: bool, fallback: [f32; 3]) {
+        self.update_state(|state| {
+            if state.backdrop_available == available && state.backdrop_fallback == fallback {
+                return false;
+            }
+            state.backdrop_available = available;
+            state.backdrop_fallback = fallback;
+            true
+        });
+    }
+
     /// Shows or clears the actionable server-disconnect modal overlay.
     pub fn set_disconnected(&self, reason: Option<String>) {
         self.update_state_with(
@@ -792,22 +808,13 @@ impl WorkspaceUiController {
 #[derive(Clone)]
 pub struct MainWindowRootInputs {
     pub controller: WorkspaceUiController,
-    pub backdrop_available: bool,
-    pub backdrop_fallback: [f32; 3],
     pub keybindings: ResolvedKeybindings,
 }
 
 impl MainWindowRootInputs {
-    pub fn new(
-        controller: WorkspaceUiController,
-        backdrop_available: bool,
-        backdrop_fallback: [f32; 3],
-        keybindings: ResolvedKeybindings,
-    ) -> Self {
+    pub fn new(controller: WorkspaceUiController, keybindings: ResolvedKeybindings) -> Self {
         Self {
             controller,
-            backdrop_available,
-            backdrop_fallback,
             keybindings,
         }
     }
@@ -1028,5 +1035,23 @@ mod tests {
         assert!(controller.tabs().hover().is_idle());
         assert_eq!(controller.advance_rail_hover(t0), (true, None));
         assert!(!controller.tabs().hover().is_idle());
+    }
+
+    #[test]
+    fn set_backdrop_updates_state_reactively_and_ignores_noops() {
+        let controller = WorkspaceUiController::new(vec![], None, 1200.0);
+        let initial = controller.store.state().read().clone();
+        assert!(!initial.backdrop_available);
+
+        // Identical values are a no-op.
+        let before_gen = controller.store.state().read().backdrop_fallback;
+        controller.set_backdrop(false, before_gen);
+        assert!(!controller.store.state().read().backdrop_available);
+
+        // Updating backdrop availability and fallback updates WorkspaceUiState.
+        controller.set_backdrop(true, [0.1, 0.2, 0.3]);
+        let updated = controller.store.state().read().clone();
+        assert!(updated.backdrop_available);
+        assert_eq!(updated.backdrop_fallback, [0.1, 0.2, 0.3]);
     }
 }

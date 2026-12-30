@@ -128,11 +128,6 @@ impl ResumeRecordStore {
         }
     }
 
-    /// Returns the resolved persistence path, if any.
-    pub fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
-    }
-
     /// Returns currently pending records restored from a previous server lifetime.
     pub fn pending_records(&self) -> &[PersistedResumeRecord] {
         &self.pending

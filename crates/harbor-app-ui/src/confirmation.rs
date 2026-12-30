@@ -50,8 +50,7 @@ fn panel(
     let confirm_dispatch = dispatcher.clone();
     let tokens = ProductTokens::resolve(resolved_appearance);
     let glass = GlassAppearance::for_appearance(resolved_appearance, true);
-    let row_height =
-        LineNumberedTextView::row_height(&harbor_widget::runtime::DEFAULT_TEXT_METRICS);
+    let row_height = LineNumberedTextView::default_row_height();
     let cancel_style = design::control_with_tokens(cx, ControlRole::Secondary, &tokens);
     let confirm_style = design::control_with_tokens(cx, ControlRole::Primary, &tokens);
 

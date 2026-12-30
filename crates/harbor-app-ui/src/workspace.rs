@@ -12,7 +12,10 @@ use crate::{
 };
 
 use harbor_app::{
-    command::{AppCommand, AppCommandRequest, CommandSource, PaneCommand, ResolvedKeybindings},
+    command::{
+        AppCommand, AppCommandRequest, CommandSource, PaneCommand, ResolvedKeybindings,
+        command_shortcut_outcome,
+    },
     pane_layout::PaneLayout,
     popups::{ActivePopupRef, PopupSlot},
     tab_view::TabFocusPolicy,
@@ -44,10 +47,12 @@ pub fn tab_workspace(
     controller: WorkspaceUiController,
     backdrop_available: bool,
 ) -> impl Component {
-    main_window_root(MainWindowRootInputs::new(
-        controller,
+    controller.set_backdrop(
         backdrop_available,
         harbor_config::WindowBackdropStyle::default().fallback,
+    );
+    main_window_root(MainWindowRootInputs::new(
+        controller,
         harbor_app::command::resolve_keybindings(&harbor_config::RawKeybindings::default())
             .keybindings,
     ))
@@ -72,12 +77,12 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
     let active_broadcast = active_tab.is_some_and(|tab| tab.broadcast_input);
     let active_maximized = active_tab.is_some_and(|tab| tab.maximized);
     let active_pane_count = active_tab.map_or(0, |tab| tab.pane_count);
-    let effective_backdrop = props.backdrop_available && !resolved_appearance.opaque_surfaces();
+    let effective_backdrop = state.backdrop_available && !resolved_appearance.opaque_surfaces();
     let effective_fallback = if resolved_appearance.preset
         == harbor_app::workspace::ResolvedAppearancePreset::Dark
         && !resolved_appearance.opaque_surfaces()
     {
-        props.backdrop_fallback
+        state.backdrop_fallback
     } else {
         tokens.window_backdrop_fallback
     };
@@ -109,7 +114,12 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
         let outcome = command_bridge
             .as_ref()
             .map_or(ActionOutcome::Consumed, |bridge| {
-                command_outcome(command, bridge, search_open)
+                command_shortcut_outcome(
+                    command,
+                    bridge.has_non_empty_selection(),
+                    bridge.is_alt_screen(),
+                    search_open,
+                )
             });
         if outcome == ActionOutcome::Consumed {
             action_dispatcher.dispatch(AppCommandRequest::shortcut(command));
@@ -628,23 +638,6 @@ fn shortcuts(keybindings: &ResolvedKeybindings) -> ShortcutMap<AppCommand> {
         .fold(ShortcutMap::new(), |shortcuts, (chord, command)| {
             shortcuts.bind(chord, command)
         })
-}
-
-fn command_outcome(
-    command: AppCommand,
-    bridge: &TerminalWidgetBridge,
-    search_open: bool,
-) -> ActionOutcome {
-    match command {
-        AppCommand::CopyOrInterrupt if !bridge.has_non_empty_selection() => {
-            ActionOutcome::PassThrough
-        }
-        cmd if cmd.requires_search_open() && !search_open => ActionOutcome::PassThrough,
-        cmd if cmd.requires_primary_screen() && bridge.is_alt_screen() => {
-            ActionOutcome::PassThrough
-        }
-        _ => ActionOutcome::Consumed,
-    }
 }
 
 #[derive(Clone, Copy)]

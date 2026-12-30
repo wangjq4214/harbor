@@ -7,7 +7,7 @@ edition = "2024"
 default = ["renderer"]
 renderer = ["render-pipeline", "wgpu/default"]
 # Hosts that already select their own wgpu backends need only the pipeline.
-render-pipeline = ["dep:wgpu", "dep:pollster"]
+render-pipeline = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
 
 [dependencies]
 harbor-parser = { workspace = true }
@@ -16,7 +16,7 @@ harbor-config = { workspace = true }
 harbor-text = { workspace = true }
 anyhow = { workspace = true }
 bitvec = { workspace = true }
-bytemuck = { workspace = true }
+bytemuck = { workspace = true, optional = true }
 flate2 = { workspace = true }
 png = { workspace = true }
 regex = { workspace = true }

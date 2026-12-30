@@ -239,7 +239,7 @@ fn source_details_section(
     generation: u64,
     tokens: &ProductTokens,
 ) -> View {
-    let suspicious_source = harbor_config::project::suspected_credentials(&save.draft.launch.args);
+    let suspicious_source = save.draft.has_suspected_credentials();
     let change = ui.clone();
     let quiet_style = design::control_with_tokens(cx, ControlRole::Quiet, tokens);
     let arguments = if suspicious_source {

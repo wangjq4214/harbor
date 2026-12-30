@@ -6,7 +6,7 @@ use crate::appearance::{
     design_system::{self as design, ControlRole, ProductTokens, TextRole},
 };
 use harbor_app::workspace::{ProjectReview, WorkspaceUiController};
-use harbor_config::{ProjectEnvironment, project::suspected_credentials};
+use harbor_config::ProjectEnvironment;
 use harbor_widget::{
     BuildCx, Button, Checkbox, Column, ComponentExt as _, CrossAxisAlignment, DecoratedBox,
     Expanded, Padding, Row, SegmentedControl, TextField, View,
@@ -233,7 +233,7 @@ pub(super) fn panel(
                     .gap(design::FIELD_GAP) => {
                     review_heading("Launch contents", "launch-heading", tokens);
                     if let Some(agent) = &project.agent {
-                        if suspected_credentials(&agent.args) {
+                        if project_review.agent_has_suspected_credentials() {
                             review_message(
                                 "Agent arguments are hidden: suspected credentials. Omit this invocation to save; credentials cannot be persisted.",
                                 "agent-secret-warning",
@@ -281,7 +281,9 @@ pub(super) fn panel(
                             false,
                             tokens,
                         );
-                        if project_review.include_agent && !suspected_credentials(&agent.args) {
+                        if project_review.include_agent
+                            && !project_review.agent_has_suspected_credentials()
+                        {
                             let change = ui.clone();
                             Checkbox::new(
                                 "I checked agent arguments: no passwords/tokens",

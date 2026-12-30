@@ -35,8 +35,6 @@ mod shell_inherit;
 mod topology;
 mod topology_state;
 
-pub use search::SearchQueryOutcome;
-
 const DEFAULT_ROWS: usize = 24;
 const DEFAULT_COLS: usize = 80;
 const MAX_PENDING_UPDATES: usize = 8;
@@ -342,6 +340,7 @@ pub struct ServerWorkspace {
 }
 
 impl ServerWorkspace {
+    #[cfg(test)]
     pub fn new(config_path: Option<PathBuf>, loaded: SettingsLoad) -> Self {
         Self::new_with_instance_key(config_path, loaded, None)
     }
@@ -380,10 +379,12 @@ impl ServerWorkspace {
         self.topology.tab_count()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.topology.is_empty()
     }
 
+    #[cfg(test)]
     pub fn scratchpad_session_id(&self) -> Option<SessionIdDto> {
         self.topology.scratchpad_session_id()
     }
@@ -548,18 +549,6 @@ impl ServerWorkspace {
 
     pub fn resume_policy(&self) -> harbor_config::ResumePolicy {
         self.settings.resume.policy
-    }
-
-    pub fn is_elevated(&self) -> bool {
-        self.resume.is_elevated()
-    }
-
-    pub fn resume_store(&self) -> &crate::resume_state::ResumeRecordStore {
-        self.resume.store()
-    }
-
-    pub fn resume_store_mut(&mut self) -> &mut crate::resume_state::ResumeRecordStore {
-        self.resume.store_mut()
     }
 
     pub fn discard_resume_session(&mut self, session_id: SessionIdDto) {

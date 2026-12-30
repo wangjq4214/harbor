@@ -349,7 +349,6 @@ impl Terminal {
     }
 
     /// Calculates the grid dimensions used by a rendered terminal at an explicit surface size.
-    #[cfg(feature = "render-pipeline")]
     pub fn terminal_size_for(surface_size: (u32, u32), metrics: &TextMetrics) -> TerminalSize {
         RenderViewport::with_surface(
             metrics.cell_width,

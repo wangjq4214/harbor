@@ -8,9 +8,7 @@ use std::sync::atomic::AtomicU64;
 
 #[cfg(test)]
 pub use harbor_diagnostics::RollingFileWriter;
-pub use harbor_diagnostics::{
-    DEFAULT_MAX_CRASH_FILES, DEFAULT_MAX_LOG_BYTES, DEFAULT_MAX_ROTATED_LOGS, DiagnosticsProfile,
-};
+pub use harbor_diagnostics::{DEFAULT_MAX_CRASH_FILES, DiagnosticsProfile};
 use tracing_appender::non_blocking::WorkerGuard;
 
 const SERVER_PROFILE: DiagnosticsProfile = DiagnosticsProfile {
@@ -23,11 +21,6 @@ const SERVER_PROFILE: DiagnosticsProfile = DiagnosticsProfile {
 
 static ACTIVE_LOG_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
 static CRASH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-/// Resolves Harbor server's log directory (`cwd` in debug builds, `~/.harbor/` in release builds).
-pub fn resolve_log_dir() -> Result<PathBuf, String> {
-    harbor_diagnostics::resolve_log_dir()
-}
 
 /// Returns the active log directory recorded during tracing initialization, if writable.
 pub fn active_log_dir() -> Option<PathBuf> {

@@ -13,6 +13,13 @@ pub struct QuickSaveDraft {
     pub launch: ShellSettings,
     pub project: Option<harbor_config::ProjectRecipe>,
 }
+
+impl QuickSaveDraft {
+    /// Returns whether the captured shell launch arguments contain suspected credentials.
+    pub fn has_suspected_credentials(&self) -> bool {
+        harbor_config::project::suspected_credentials(&self.launch.args)
+    }
+}
 #[derive(Clone, Debug)]
 pub struct QuickSaveSubmission {
     pub generation: u64,

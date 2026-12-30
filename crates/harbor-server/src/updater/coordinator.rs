@@ -64,7 +64,7 @@ pub enum UpdateWorkerEvent {
         result: Result<ReleaseManifest, String>,
     },
     DownloadFinished {
-        generation: u64,
+        _generation: u64,
         result: Result<(ApplyUpdatePlan, PathBuf), String>,
     },
 }
@@ -151,10 +151,12 @@ impl UpdateCoordinator {
         self.busy
     }
 
+    #[cfg(test)]
     pub fn session_override(&self) -> Option<ReleaseChannel> {
         self.session_override
     }
 
+    #[cfg(test)]
     pub fn next_check_at(&self) -> Option<Instant> {
         self.next_check_at
     }
@@ -555,7 +557,7 @@ impl UpdateCoordinator {
                 })();
                 let _ = tx.send(ServerControl::UpdateEvent(Box::new(
                     UpdateWorkerEvent::DownloadFinished {
-                        generation,
+                        _generation: generation,
                         result: res,
                     },
                 )));

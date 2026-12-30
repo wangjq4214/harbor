@@ -54,6 +54,7 @@ impl WorkspaceTopology {
         self.tabs.is_empty()
     }
 
+    #[cfg(test)]
     pub(super) fn scratchpad_session_id(&self) -> Option<SessionIdDto> {
         self.scratchpad_session
     }

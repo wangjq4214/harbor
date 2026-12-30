@@ -2758,3 +2758,49 @@ fn pane_pills_keep_preset_unchanged_in_opaque_and_high_contrast_modes() {
         }
     }
 }
+
+#[test]
+fn main_window_root_reacts_when_backdrop_availability_changes_after_mount() {
+    let ui = controller(1200.0, vec![snapshot(1, true, false)], 1);
+    ui.set_backdrop(false, [0.25, 0.5, 0.75]);
+    let keybindings =
+        harbor_app::command::resolve_keybindings(&harbor_config::RawKeybindings::default())
+            .keybindings;
+
+    let mut rt = Runtime::new();
+    rt.set_viewport(Viewport::new(1200, 700, 1.0));
+    rt.set_root(main_window_root(MainWindowRootInputs::new(
+        ui.clone(),
+        keybindings,
+    )));
+    rt.update(Instant::now());
+
+    let full_window = Rect::from_min_size(
+        Point::new(0.0, 0.0),
+        harbor_widget::Size::new(1200.0, 700.0),
+    );
+    let has_opaque_root_quad = |runtime: &Runtime| {
+        let delta = runtime.pending_delta().expect("scene delta");
+        delta.added.iter().chain(&delta.modified).any(
+            |item| matches!(item.primitive, Primitive::Quad { rect, .. } if rect == full_window),
+        )
+    };
+    assert!(
+        has_opaque_root_quad(&rt),
+        "initial opaque fallback should emit full-window root quad"
+    );
+
+    ui.set_backdrop(true, [0.25, 0.5, 0.75]);
+    rt.update(Instant::now());
+    assert!(
+        !has_opaque_root_quad(&rt),
+        "enabling backdrop after mount must clear opaque root fallback quad"
+    );
+
+    ui.set_backdrop(false, [0.25, 0.5, 0.75]);
+    rt.update(Instant::now());
+    assert!(
+        has_opaque_root_quad(&rt),
+        "disabling backdrop after mount must restore opaque root fallback quad"
+    );
+}

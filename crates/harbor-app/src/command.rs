@@ -400,6 +400,28 @@ pub fn command_availability(
     }
 }
 
+/// Evaluates whether a matched workspace shortcut should be consumed by Harbor
+/// or passed through to the focused terminal/application state.
+pub fn command_shortcut_outcome(
+    command: AppCommand,
+    has_non_empty_selection: bool,
+    is_alt_screen: bool,
+    search_open: bool,
+) -> harbor_widget::ActionOutcome {
+    match command {
+        AppCommand::CopyOrInterrupt if !has_non_empty_selection => {
+            harbor_widget::ActionOutcome::PassThrough
+        }
+        cmd if cmd.requires_search_open() && !search_open => {
+            harbor_widget::ActionOutcome::PassThrough
+        }
+        cmd if cmd.requires_primary_screen() && is_alt_screen => {
+            harbor_widget::ActionOutcome::PassThrough
+        }
+        _ => harbor_widget::ActionOutcome::Consumed,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::keybindings::{default_bindings, parse_keybinding};

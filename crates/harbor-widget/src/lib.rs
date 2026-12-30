@@ -56,12 +56,9 @@ pub mod __bench {
 /// Public construction helpers consumed by generated view code.
 #[doc(hidden)]
 pub mod __macro_support {
-    pub use crate::construction::resolve_node;
     pub use crate::construction::{
-        AcceptsChildCount, ChildCardinality, ChildConstructionError, Children, ComponentExt,
-        IntoChildView, Keyed, MultiChild, SingleChild, WithChildren, with_static_children,
+        Children, IntoChildView, WithChildren, resolve_node, with_static_children,
     };
-    pub use crate::view::Component;
 }
 
 pub mod icon;

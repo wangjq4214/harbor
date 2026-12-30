@@ -109,12 +109,8 @@ mod tests {
         let keybindings =
             harbor_app::command::resolve_keybindings(&harbor_config::RawKeybindings::default())
                 .keybindings;
-        let root = build_root(MainWindowRootInputs::new(
-            controller,
-            false,
-            [0.0; 3],
-            keybindings,
-        ));
+        controller.set_backdrop(false, [0.0; 3]);
+        let root = build_root(MainWindowRootInputs::new(controller, keybindings));
         let mut runtime = Runtime::new();
         runtime.set_viewport(Viewport::new(1_200, 600, 1.0));
         runtime.set_root(MountedRoot(root));
