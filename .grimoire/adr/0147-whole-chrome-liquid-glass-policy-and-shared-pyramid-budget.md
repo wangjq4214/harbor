@@ -3,10 +3,11 @@
 **Status:** Active
 **Date:** 2026-12-26 (Revised 2026-12-28: Overlay-Only Liquid Glass Policy)
 **Supersedes:** [0129-whole-chrome-liquid-glass-gate-and-degradation-policy](./0129-whole-chrome-liquid-glass-gate-and-degradation-policy.md)
-**Applies to:** `crates/harbor-widget/src/renderer/backdrop.rs`, `crates/harbor-app-ui/src/appearance.rs`, `crates/harbor-app-ui/src/tab_rail.rs`, `crates/harbor-widget/examples/glass_chrome_bench.rs`
+**Applies to:** `crates/harbor-widget/src/renderer/backdrop.rs`, `crates/harbor-widget/src/renderer/backdrop/`, `crates/harbor-app-ui/src/appearance.rs`, `crates/harbor-app-ui/src/tab_rail.rs`, `crates/harbor-widget/examples/glass_chrome_bench.rs`
 **Enforced by:** `crates/harbor-app-ui/src/workspace/tests/tabs.rs`, `crates/harbor-app-ui/src/workspace/tests/theme_surfaces.rs`, `scripts/profiling/bench_liquid_glass.ps1`
 **Revisit when:** `scripts/profiling/bench_liquid_glass.ps1` exceeds the 2.5 ms p95 / 64 MiB soft targets on hardware GPUs, or Harbor revisits applying in-window Liquid Glass to persistent docked chrome.
 **Related:** [0026-unified-window-backdrop-tint-chain](./0026-unified-window-backdrop-tint-chain.md), [0070-shared-application-glass-presets-with-local-overrides](./0070-shared-application-glass-presets-with-local-overrides.md), [0121-application-appearance-presets-and-accessibility-fallbacks](./0121-application-appearance-presets-and-accessibility-fallbacks.md), [0146-full-native-liquid-glass-engine-and-compositing](./0146-full-native-liquid-glass-engine-and-compositing.md)
+**Note (2026-12-30):** `BackdropRenderer` entry types and `prepare()` staging helpers were split across `crates/harbor-widget/src/renderer/backdrop/{entry,tests}.rs` and `crates/harbor-widget/src/runtime/frame_encoder/{damage,external_clip,text_resources}.rs` with unchanged overlay policy and shared pyramid budgets.
 
 ## Context
 
