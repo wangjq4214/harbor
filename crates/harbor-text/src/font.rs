@@ -52,6 +52,10 @@ impl FontBook {
         self.native.rasterize(key)
     }
 
+    pub(crate) fn rasterize_cjk(&self, key: GlyphKey) -> (GlyphBitmapBounds, Vec<u8>) {
+        self.native.rasterize_cjk(key)
+    }
+
     pub fn resolve<S: Into<FontStyle>>(&self, ch: char, size: f32, style: S) -> GlyphResolution {
         self.native.resolve(ch, size, style.into())
     }

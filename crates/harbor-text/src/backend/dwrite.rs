@@ -23,14 +23,18 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use hashbrown::HashMap;
 use windows::Win32::Globalization::GetUserDefaultLocaleName;
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE,
-    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_GLYPH_METRICS,
-    DWRITE_GLYPH_OFFSET, DWRITE_GLYPH_RUN, DWRITE_GRID_FIT_MODE_ENABLED,
-    DWRITE_MEASURING_MODE_NATURAL, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT,
-    DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-    DWRITE_TEXTURE_ALIASED_1x1, DWriteCreateFactory, IDWriteFactory, IDWriteFactory2,
-    IDWriteFontCollection, IDWriteFontFace, IDWriteFontFace1, IDWriteFontFallback, IDWriteFontFile,
-    IDWriteLocalizedStrings, IDWriteNumberSubstitution, IDWriteTextAnalysisSource,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_SIMULATIONS_OBLIQUE, DWRITE_FONT_STRETCH,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE, DWRITE_FONT_STYLE_ITALIC,
+    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STYLE_OBLIQUE, DWRITE_FONT_WEIGHT,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_GLYPH_METRICS, DWRITE_GLYPH_OFFSET, DWRITE_GLYPH_RUN,
+    DWRITE_GRID_FIT_MODE, DWRITE_GRID_FIT_MODE_DEFAULT, DWRITE_GRID_FIT_MODE_ENABLED,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_OUTLINE_THRESHOLD_ANTIALIASED,
+    DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_RENDERING_MODE, DWRITE_RENDERING_MODE_DEFAULT,
+    DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_RENDERING_MODE_OUTLINE,
+    DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, DWRITE_TEXTURE_ALIASED_1x1, DWriteCreateFactory,
+    IDWriteFactory, IDWriteFactory2, IDWriteFontCollection, IDWriteFontFace, IDWriteFontFace1,
+    IDWriteFontFace2, IDWriteFontFallback, IDWriteFontFile, IDWriteLocalizedStrings,
+    IDWriteNumberSubstitution, IDWriteRenderingParams2, IDWriteTextAnalysisSource,
     IDWriteTextAnalysisSource_Impl,
 };
 #[cfg(test)]
@@ -221,6 +225,11 @@ struct DirectWriteSession {
 struct GlyphResolver {
     session: Rc<DirectWriteSession>,
     resolutions: RefCell<HashMap<ResolutionKey, GlyphResolution>>,
+    /// Lazy lookup of the primary family's true italic/oblique sibling font.
+    /// Outer `None` = not yet queried; inner `None` = no italic sibling exists.
+    primary_italic: RefCell<Option<Option<FaceId>>>,
+    /// Lazy cache of DirectWrite oblique-simulated faces keyed by base `FaceId`.
+    oblique_faces: RefCell<HashMap<FaceId, FaceId>>,
     first_fallback_emitted: Cell<bool>,
     #[cfg(test)]
     map_calls: Cell<u32>,
@@ -230,6 +239,8 @@ struct GlyphResolver {
 struct GlyphRasterizer {
     factory: IDWriteFactory2,
     faces: Rc<RefCell<NativeFaceRegistry>>,
+    /// Neutral linear rendering params matching Direct2D's CJK grayscale path.
+    cjk_rendering_params: Option<IDWriteRenderingParams2>,
 }
 
 /// Small composition root for one DirectWrite font session.
@@ -290,13 +301,17 @@ impl DwriteState {
         let resolver = GlyphResolver {
             session: Rc::clone(&session),
             resolutions: RefCell::new(HashMap::new()),
+            primary_italic: RefCell::new(None),
+            oblique_faces: RefCell::new(HashMap::new()),
             first_fallback_emitted: Cell::new(false),
             #[cfg(test)]
             map_calls: Cell::new(0),
         };
+        let cjk_rendering_params = create_neutral_rendering_params(&session.factory).ok();
         let rasterizer = GlyphRasterizer {
             factory: session.factory.clone(),
             faces,
+            cjk_rendering_params,
         };
         Self {
             session,
@@ -484,6 +499,10 @@ impl DwriteState {
         self.resolver.resolve(ch, size, style.into())
     }
 
+    pub(crate) fn rasterize_cjk(&self, key: GlyphKey) -> (GlyphBitmapBounds, Vec<u8>) {
+        self.rasterizer.rasterize_cjk(key)
+    }
+
     pub fn rasterize(&self, key: GlyphKey) -> (GlyphBitmapBounds, Vec<u8>) {
         self.rasterizer.rasterize(key)
     }
@@ -524,17 +543,42 @@ impl GlyphResolver {
     }
 
     fn resolve_uncached(&self, ch: char, size: FontSize, style: FontStyle) -> GlyphResolution {
-        let primary_glyph = match self.primary_glyph_index(ch) {
-            Ok(glyph) => glyph,
-            Err(_) => return GlyphResolution::Unavailable,
-        };
-        if primary_glyph != 0 {
-            return GlyphResolution::Available(GlyphKey {
-                face_id: PRIMARY_FACE_ID,
-                glyph_id: GlyphId::new(u32::from(primary_glyph)),
-                size,
-                style,
-            });
+        if style.is_italic() {
+            if let Some(italic_id) = self.primary_italic_face_id()
+                && let Ok(glyph) = self.glyph_index_for_face(italic_id, ch)
+                && glyph != 0
+            {
+                return GlyphResolution::Available(GlyphKey {
+                    face_id: italic_id,
+                    glyph_id: GlyphId::new(u32::from(glyph)),
+                    size,
+                    style,
+                });
+            }
+            if let Ok(primary_glyph) = self.primary_glyph_index(ch)
+                && primary_glyph != 0
+            {
+                let oblique_id = self.oblique_face_id(PRIMARY_FACE_ID);
+                return GlyphResolution::Available(GlyphKey {
+                    face_id: oblique_id,
+                    glyph_id: GlyphId::new(u32::from(primary_glyph)),
+                    size,
+                    style,
+                });
+            }
+        } else {
+            let primary_glyph = match self.primary_glyph_index(ch) {
+                Ok(glyph) => glyph,
+                Err(_) => return GlyphResolution::Unavailable,
+            };
+            if primary_glyph != 0 {
+                return GlyphResolution::Available(GlyphKey {
+                    face_id: PRIMARY_FACE_ID,
+                    glyph_id: GlyphId::new(u32::from(primary_glyph)),
+                    size,
+                    style,
+                });
+            }
         }
         if let Some(hit) = self.resolve_configured_fallback(ch, size, style) {
             return hit;
@@ -560,9 +604,14 @@ impl GlyphResolver {
                 && glyph != 0
             {
                 drop(faces);
-                self.emit_first_fallback(ch, face_id);
+                let effective_face_id = if style.is_italic() {
+                    self.oblique_face_id(face_id)
+                } else {
+                    face_id
+                };
+                self.emit_first_fallback(ch, effective_face_id);
                 return Some(GlyphResolution::Available(GlyphKey::new(
-                    face_id,
+                    effective_face_id,
                     GlyphId::new(u32::from(glyph)),
                     size,
                     style,
@@ -592,7 +641,11 @@ impl GlyphResolver {
                 None,
                 family,
                 self.session.descriptor.weight,
-                self.session.descriptor.style,
+                if style.is_italic() {
+                    DWRITE_FONT_STYLE_ITALIC
+                } else {
+                    self.session.descriptor.style
+                },
                 self.session.descriptor.stretch,
                 &mut mapped_length,
                 &mut mapped_font,
@@ -608,10 +661,20 @@ impl GlyphResolver {
         let Some(font) = mapped_font else {
             return GlyphResolution::Unavailable;
         };
-        let face = match unsafe { font.CreateFontFace() } {
+        let mut face = match unsafe { font.CreateFontFace() } {
             Ok(face) => face,
             Err(_) => return GlyphResolution::Unavailable,
         };
+        if style.is_italic() {
+            let font_style = unsafe { font.GetStyle() };
+            let simulations = unsafe { font.GetSimulations() };
+            let has_slant = font_style == DWRITE_FONT_STYLE_ITALIC
+                || font_style == DWRITE_FONT_STYLE_OBLIQUE
+                || (simulations.0 & DWRITE_FONT_SIMULATIONS_OBLIQUE.0) != 0;
+            if !has_slant && let Ok(oblique) = create_oblique_face(&self.session.factory, &face) {
+                face = oblique;
+            }
+        }
         let glyph = match glyph_index_on_face(&face, ch) {
             Ok(glyph) if glyph != 0 => glyph,
             _ => return GlyphResolution::Unavailable,
@@ -653,11 +716,57 @@ impl GlyphResolver {
             .ok_or_else(|| anyhow!("primary face missing from registry"))?;
         glyph_index_on_face(face, ch)
     }
+
+    fn glyph_index_for_face(&self, face_id: FaceId, ch: char) -> Result<u16> {
+        let faces = self.session.faces.borrow();
+        let face = faces
+            .get(face_id)
+            .ok_or_else(|| anyhow!("face {face_id} missing from registry"))?;
+        glyph_index_on_face(face, ch)
+    }
+
+    fn primary_italic_face_id(&self) -> Option<FaceId> {
+        if let Some(cached) = *self.primary_italic.borrow() {
+            return cached;
+        }
+        let d = &self.session.descriptor;
+        let found =
+            select_italic_family_face(&self.session.factory, &d.family_name, d.weight, d.stretch)
+                .and_then(|face| self.session.faces.borrow_mut().register(face).ok())
+                .filter(|&id| id != PRIMARY_FACE_ID);
+        *self.primary_italic.borrow_mut() = Some(found);
+        found
+    }
+
+    fn oblique_face_id(&self, base_id: FaceId) -> FaceId {
+        if let Some(&cached) = self.oblique_faces.borrow().get(&base_id) {
+            return cached;
+        }
+        let base_face = self.session.faces.borrow().get(base_id).cloned();
+        let registered = base_face
+            .and_then(|face| create_oblique_face(&self.session.factory, &face).ok())
+            .and_then(|oblique| self.session.faces.borrow_mut().register(oblique).ok())
+            .unwrap_or(base_id);
+        self.oblique_faces.borrow_mut().insert(base_id, registered);
+        registered
+    }
 }
 
 impl GlyphRasterizer {
     pub fn rasterize(&self, key: GlyphKey) -> (GlyphBitmapBounds, Vec<u8>) {
-        match self.rasterize_inner(key) {
+        self.rasterize_with_mode(key, false)
+    }
+
+    pub fn rasterize_cjk(&self, key: GlyphKey) -> (GlyphBitmapBounds, Vec<u8>) {
+        self.rasterize_with_mode(key, true)
+    }
+
+    fn rasterize_with_mode(
+        &self,
+        key: GlyphKey,
+        use_recommended_mode: bool,
+    ) -> (GlyphBitmapBounds, Vec<u8>) {
+        match self.rasterize_inner(key, use_recommended_mode) {
             Ok(result) => result,
             Err(err) => {
                 tracing::error!(
@@ -680,7 +789,11 @@ impl GlyphRasterizer {
         }
     }
 
-    fn rasterize_inner(&self, key: GlyphKey) -> Result<(GlyphBitmapBounds, Vec<u8>)> {
+    fn rasterize_inner(
+        &self,
+        key: GlyphKey,
+        use_recommended_mode: bool,
+    ) -> Result<(GlyphBitmapBounds, Vec<u8>)> {
         let px = key.size.get();
         let faces = self.faces.borrow();
         let face = faces
@@ -698,6 +811,15 @@ impl GlyphRasterizer {
             }
             let scale = px / f32::from(metrics.designUnitsPerEm);
             design_advance(face, glyph)? * scale
+        };
+
+        let (rendering_mode, grid_fit_mode) = if use_recommended_mode {
+            recommended_cjk_mode(face, px, self.cjk_rendering_params.as_ref())
+        } else {
+            (
+                DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+                DWRITE_GRID_FIT_MODE_ENABLED,
+            )
         };
 
         let glyph_indices = [glyph];
@@ -721,9 +843,9 @@ impl GlyphRasterizer {
             self.factory.CreateGlyphRunAnalysis(
                 &glyph_run,
                 None,
-                DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+                rendering_mode,
                 DWRITE_MEASURING_MODE_NATURAL,
-                DWRITE_GRID_FIT_MODE_ENABLED,
+                grid_fit_mode,
                 DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
                 0.0,
                 0.0,
@@ -756,20 +878,134 @@ impl GlyphRasterizer {
                 .context("CreateAlphaTexture")?;
         }
 
-        let bearing_x = bounds.left;
-        let bearing_y = -bounds.bottom;
+        let bitmap_bounds = GlyphBitmapBounds {
+            width,
+            height,
+            bearing_x: bounds.left,
+            bearing_y: -bounds.bottom,
+            advance_width: advance,
+        };
 
-        Ok((
-            GlyphBitmapBounds {
-                width,
-                height,
-                bearing_x,
-                bearing_y,
-                advance_width: advance,
-            },
-            pixels,
-        ))
+        if use_recommended_mode {
+            Ok(tight_crop_alpha(bitmap_bounds, pixels))
+        } else {
+            Ok((bitmap_bounds, pixels))
+        }
     }
+}
+
+fn create_neutral_rendering_params(factory: &IDWriteFactory2) -> Result<IDWriteRenderingParams2> {
+    unsafe {
+        let defaults = factory
+            .CreateRenderingParams()
+            .context("CreateRenderingParams")?;
+        factory
+            .CreateCustomRenderingParams(
+                1.0,
+                0.0,
+                0.0,
+                defaults.GetClearTypeLevel(),
+                defaults.GetPixelGeometry(),
+                defaults.GetRenderingMode(),
+                DWRITE_GRID_FIT_MODE_DEFAULT,
+            )
+            .context("CreateCustomRenderingParams")
+    }
+}
+
+fn recommended_cjk_mode(
+    face: &IDWriteFontFace,
+    px: f32,
+    params: Option<&IDWriteRenderingParams2>,
+) -> (DWRITE_RENDERING_MODE, DWRITE_GRID_FIT_MODE) {
+    const FALLBACK: (DWRITE_RENDERING_MODE, DWRITE_GRID_FIT_MODE) = (
+        DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+        DWRITE_GRID_FIT_MODE_ENABLED,
+    );
+    let Some(params) = params else {
+        return FALLBACK;
+    };
+    let Ok(face2) = face.cast::<IDWriteFontFace2>() else {
+        return FALLBACK;
+    };
+    let mut rendering_mode = DWRITE_RENDERING_MODE_DEFAULT;
+    let mut grid_fit_mode = DWRITE_GRID_FIT_MODE_DEFAULT;
+    let ok = unsafe {
+        face2
+            .GetRecommendedRenderingMode(
+                px,
+                96.0,
+                96.0,
+                None,
+                false,
+                DWRITE_OUTLINE_THRESHOLD_ANTIALIASED,
+                DWRITE_MEASURING_MODE_NATURAL,
+                params,
+                &mut rendering_mode,
+                &mut grid_fit_mode,
+            )
+            .is_ok()
+    };
+    if !ok {
+        return FALLBACK;
+    }
+    if rendering_mode == DWRITE_RENDERING_MODE_DEFAULT
+        || rendering_mode == DWRITE_RENDERING_MODE_OUTLINE
+    {
+        rendering_mode = DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC;
+    }
+    if grid_fit_mode == DWRITE_GRID_FIT_MODE_DEFAULT {
+        grid_fit_mode = DWRITE_GRID_FIT_MODE_ENABLED;
+    }
+    (rendering_mode, grid_fit_mode)
+}
+
+fn tight_crop_alpha(bounds: GlyphBitmapBounds, pixels: Vec<u8>) -> (GlyphBitmapBounds, Vec<u8>) {
+    let w = bounds.width;
+    let h = bounds.height;
+    let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
+    for y in 0..h {
+        let row = &pixels[y * w..(y + 1) * w];
+        for (x, &alpha) in row.iter().enumerate() {
+            if alpha != 0 {
+                left = left.min(x);
+                top = top.min(y);
+                right = right.max(x + 1);
+                bottom = y + 1;
+            }
+        }
+    }
+    if left == w {
+        return (
+            GlyphBitmapBounds {
+                width: 0,
+                height: 0,
+                bearing_x: 0,
+                bearing_y: 0,
+                advance_width: bounds.advance_width,
+            },
+            Vec::new(),
+        );
+    }
+    if left == 0 && top == 0 && right == w && bottom == h {
+        return (bounds, pixels);
+    }
+    let width = right - left;
+    let height = bottom - top;
+    let mut cropped = Vec::with_capacity(width * height);
+    for y in top..bottom {
+        cropped.extend_from_slice(&pixels[y * w + left..y * w + right]);
+    }
+    (
+        GlyphBitmapBounds {
+            width,
+            height,
+            bearing_x: bounds.bearing_x + left as i32,
+            bearing_y: bounds.bearing_y + (h - bottom) as i32,
+            advance_width: bounds.advance_width,
+        },
+        cropped,
+    )
 }
 
 fn open_factory_fallback_locale() -> Result<(IDWriteFactory2, IDWriteFontFallback, Vec<u16>)> {
@@ -1182,6 +1418,66 @@ fn face_fingerprint(face: &IDWriteFontFace) -> Result<FaceFingerprint> {
         face_index,
         simulations: simulations.0 as u32,
     })
+}
+
+fn select_italic_family_face(
+    factory: &IDWriteFactory2,
+    family_name: &[u16],
+    weight: DWRITE_FONT_WEIGHT,
+    stretch: DWRITE_FONT_STRETCH,
+) -> Option<IDWriteFontFace> {
+    let collection = system_font_collection(factory).ok()?;
+    let mut family_index = 0u32;
+    let mut exists = BOOL::default();
+    unsafe {
+        collection
+            .FindFamilyName(
+                windows::core::PCWSTR(family_name.as_ptr()),
+                &mut family_index,
+                &mut exists,
+            )
+            .ok()?;
+    }
+    if !exists.as_bool() {
+        return None;
+    }
+    let family = unsafe { collection.GetFontFamily(family_index) }.ok()?;
+    let font =
+        unsafe { family.GetFirstMatchingFont(weight, stretch, DWRITE_FONT_STYLE_ITALIC) }.ok()?;
+    let style = unsafe { font.GetStyle() };
+    let simulations = unsafe { font.GetSimulations() };
+    let is_italic = style == DWRITE_FONT_STYLE_ITALIC
+        || style == DWRITE_FONT_STYLE_OBLIQUE
+        || (simulations.0 & DWRITE_FONT_SIMULATIONS_OBLIQUE.0) != 0;
+    if !is_italic {
+        return None;
+    }
+    unsafe { font.CreateFontFace() }.ok()
+}
+
+fn create_oblique_face(
+    factory: &IDWriteFactory2,
+    face: &IDWriteFontFace,
+) -> Result<IDWriteFontFace> {
+    let base: IDWriteFactory = factory.cast().context("cast factory for oblique face")?;
+    let mut number_of_files = 0u32;
+    unsafe {
+        face.GetFiles(&mut number_of_files, None)
+            .context("GetFiles count for oblique face")?;
+    }
+    if number_of_files == 0 {
+        bail!("DirectWrite face reported zero font files");
+    }
+    let mut files: Vec<Option<IDWriteFontFile>> = vec![None; number_of_files as usize];
+    unsafe {
+        face.GetFiles(&mut number_of_files, Some(files.as_mut_ptr()))
+            .context("GetFiles for oblique face")?;
+    }
+    let face_type = unsafe { face.GetType() };
+    let face_index = unsafe { face.GetIndex() };
+    let simulations = unsafe { face.GetSimulations() } | DWRITE_FONT_SIMULATIONS_OBLIQUE;
+    unsafe { base.CreateFontFace(face_type, &files, face_index, simulations) }
+        .context("CreateFontFace oblique")
 }
 
 fn string_from_wide(wide: &[u16]) -> String {
