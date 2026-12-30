@@ -248,6 +248,14 @@ impl FrameScheduler {
         self.drawable
     }
 
+    /// Tightens `runtime_deadline` to at most `deadline` without disturbing `active`.
+    pub(crate) fn arbitrate_runtime_deadline(&mut self, deadline: Instant) {
+        self.runtime_deadline = Some(match self.runtime_deadline {
+            Some(existing) => existing.min(deadline),
+            None => deadline,
+        });
+    }
+
     fn apply_recovery(&mut self, now: Instant, request_redraw: &mut bool) {
         if !self.has_deferred_externals {
             self.recovery_deadline = None;

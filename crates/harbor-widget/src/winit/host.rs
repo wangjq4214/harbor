@@ -364,6 +364,10 @@ where
         let mut presenter = WindowPresenter::from_window(&window);
         let size = window.inner_size();
         let drawable = size.width != 0 && size.height != 0;
+        if drawable {
+            // `WindowSurface::from_surface` already configured the swapchain at `size`.
+            presenter.mark_surface_configured();
+        }
         presenter.set_drawable(drawable);
         runtime.set_viewport(presenter.viewport().clone());
 
@@ -824,12 +828,15 @@ impl WinitWindowHost {
             };
         }
 
-        let size = self.window.inner_size();
+        let physical_size = matches!(event, WindowEvent::ScaleFactorChanged { .. }).then(|| {
+            let size = self.window.inner_size();
+            (size.width, size.height)
+        });
         let outcome = self.presenter.handle_event_with_size(
             &mut self.adapter,
             &mut self.runtime,
             event,
-            Some((size.width, size.height)),
+            physical_size,
         );
         if matches!(event, WindowEvent::Resized(size) if size.width == 0 || size.height == 0) {
             let _ = self.gpu.device().poll(wgpu::PollType::Poll);

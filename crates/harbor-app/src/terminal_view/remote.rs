@@ -182,6 +182,9 @@ impl RemoteTerminalHandle {
         if let Ok(mut state) = self.state.lock() {
             state.dirty = true;
             state.aux_dirty = true;
+            if let Some((_, ref mut projection, _)) = state.projection {
+                projection.damage = harbor_terminal::UpdateDamage::FullUpload;
+            }
         }
     }
 

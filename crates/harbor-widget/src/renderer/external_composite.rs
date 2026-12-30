@@ -140,6 +140,8 @@ pub(crate) struct ExternalComposite {
     device: wgpu::Device,
     instance_buffer: wgpu::Buffer,
     instance_capacity: u32,
+    staging: Vec<ExternalCompositeInstance>,
+    last_uploaded_bytes: Vec<u8>,
     scratch: Option<ScratchTarget>,
 }
 
@@ -273,6 +275,8 @@ impl ExternalComposite {
             device: device.clone(),
             instance_buffer,
             instance_capacity,
+            staging: Vec::new(),
+            last_uploaded_bytes: Vec::new(),
             scratch: None,
         }
     }
@@ -293,6 +297,7 @@ impl ExternalComposite {
         let new_capacity = self.instance_capacity.saturating_mul(2).max(required);
         self.instance_buffer = Self::create_instance_buffer(&self.device, new_capacity);
         self.instance_capacity = new_capacity;
+        self.last_uploaded_bytes.clear();
     }
 
     fn ensure_scratch(&mut self, size: (u32, u32)) {
@@ -347,25 +352,29 @@ impl ExternalComposite {
         self.ensure_scratch(viewport.physical_size);
         self.ensure_instance_capacity(masks.len() as u32);
         let flags = u32::from(self.format.is_srgb());
-        let instances: Vec<ExternalCompositeInstance> = masks
-            .iter()
-            .map(|(clips, rect)| {
-                let size = rect.size();
-                let packed = pack_active_clips(clips, rect.min);
-                ExternalCompositeInstance {
-                    rect: viewport.dp_rect_to_ndc(rect),
-                    logical_size: [size.width, size.height],
-                    flags,
-                    _pad: 0,
-                    clip_rect0: packed.clip_rect0,
-                    clip_radii0: packed.clip_radii0,
-                    clip_rect1: packed.clip_rect1,
-                    clip_radii1: packed.clip_radii1,
-                    clip_meta: packed.clip_meta,
-                }
-            })
-            .collect();
-        queue.write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&instances));
+        self.staging.clear();
+        self.staging.reserve(masks.len());
+        for (clips, rect) in masks {
+            let size = rect.size();
+            let packed = pack_active_clips(clips, rect.min);
+            self.staging.push(ExternalCompositeInstance {
+                rect: viewport.dp_rect_to_ndc(rect),
+                logical_size: [size.width, size.height],
+                flags,
+                _pad: 0,
+                clip_rect0: packed.clip_rect0,
+                clip_radii0: packed.clip_radii0,
+                clip_rect1: packed.clip_rect1,
+                clip_radii1: packed.clip_radii1,
+                clip_meta: packed.clip_meta,
+            });
+        }
+        let bytes: &[u8] = bytemuck::cast_slice(&self.staging);
+        if self.last_uploaded_bytes.as_slice() != bytes {
+            queue.write_buffer(&self.instance_buffer, 0, bytes);
+            self.last_uploaded_bytes.clear();
+            self.last_uploaded_bytes.extend_from_slice(bytes);
+        }
     }
 
     pub(crate) fn release_scratch(&mut self) {
