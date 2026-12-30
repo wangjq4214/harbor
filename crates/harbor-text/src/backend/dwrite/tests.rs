@@ -708,3 +708,49 @@ fn tight_crop_alpha_keeps_tight_bitmap_and_collapses_blank() {
     );
     assert!(empty_pixels.is_empty());
 }
+
+#[test]
+fn terminal_cjk_routing_is_script_specific() {
+    for ch in "置𠀀あカ한ㄅ".chars() {
+        assert!(is_cjk_script(ch), "{ch}");
+    }
+    for ch in "A9ΩЖéشא😀→\u{e0b0}\u{301}".chars() {
+        assert!(!is_cjk_script(ch), "{ch}");
+    }
+}
+
+#[test]
+fn terminal_cjk_caches_recommended_mode_and_italic_fallback_reuses_oblique_face() {
+    let state = DwriteState::open_primary_with_sink(
+        Some("Consolas"),
+        &[],
+        harbor_config::FONT_SIZE,
+        Rc::new(crate::lifecycle::TracingFontLifecycleSink),
+    )
+    .expect("open Consolas");
+
+    let first_cjk =
+        expect_available(state.resolve('中', harbor_config::FONT_SIZE, FontStyle::REGULAR));
+    let second_cjk =
+        expect_available(state.resolve('国', harbor_config::FONT_SIZE, FontStyle::REGULAR));
+    assert_eq!(first_cjk.face_id, second_cjk.face_id);
+    assert!(
+        state
+            .resolver
+            .cjk_faces
+            .borrow()
+            .contains(&first_cjk.face_id)
+    );
+
+    let _ = state.rasterize(first_cjk);
+    let _ = state.rasterize(second_cjk);
+    assert_eq!(state.rasterizer.recommended_modes.borrow().len(), 1);
+
+    let italic_a =
+        expect_available(state.resolve('中', harbor_config::FONT_SIZE, FontStyle::ITALIC));
+    let faces_after_first_italic = state.face_count();
+    let italic_b =
+        expect_available(state.resolve('国', harbor_config::FONT_SIZE, FontStyle::ITALIC));
+    assert_eq!(italic_a.face_id, italic_b.face_id);
+    assert_eq!(state.face_count(), faces_after_first_italic);
+}
