@@ -740,19 +740,9 @@ fn atlas_grows_by_powers_of_two_and_updates_uvs_and_ascii_cache() {
 }
 
 #[test]
-fn terminal_cjk_routing_is_script_specific() {
-    for ch in "置𠀀あカ한ㄅ".chars() {
-        assert!(is_cjk_script(ch), "{ch}");
-    }
-    for ch in "A9ΩЖéشא😀→\u{e0b0}\u{301}".chars() {
-        assert!(!is_cjk_script(ch), "{ch}");
-    }
-}
-
-#[test]
 fn terminal_mixed_styles_keep_scalar_bitmaps_and_survive_repack() {
     let fonts = test_font_book();
-    let mut atlas = GlyphAtlas::for_terminal();
+    let mut atlas = GlyphAtlas::new();
     let mut chars = vec![('A', FontStyle::REGULAR), ('A', FontStyle::ITALIC)];
     for ch in ['中', 'Ω'] {
         for style in [FontStyle::REGULAR, FontStyle::ITALIC] {
@@ -767,24 +757,17 @@ fn terminal_mixed_styles_keep_scalar_bitmaps_and_survive_repack() {
     for &(ch, style) in &chars {
         let glyph = atlas.glyph_by_char_styled(ch, style).unwrap();
         assert_eq!(glyph.key.style, style);
-        let native = ch == '中' && style == FontStyle::REGULAR;
-        assert_eq!(
-            atlas.terminal_cjk.as_ref().unwrap().contains(&glyph.key),
-            native
-        );
         let upload = first
             .uploads
             .iter()
             .find(|u| (u.atlas_x, u.atlas_y) == (glyph.atlas_x, glyph.atlas_y))
             .unwrap();
-        if !native {
-            let (bounds, pixels) = fonts.rasterize_from_key(glyph.key);
-            assert_eq!(upload.pixels, pixels, "{ch} {style:?}");
-            assert_eq!(
-                (glyph.bearing_x, glyph.bearing_y),
-                (bounds.bearing_x, bounds.bearing_y)
-            );
-        }
+        let (bounds, pixels) = fonts.rasterize_from_key(glyph.key);
+        assert_eq!(upload.pixels, pixels, "{ch} {style:?}");
+        assert_eq!(
+            (glyph.bearing_x, glyph.bearing_y),
+            (bounds.bearing_x, bounds.bearing_y)
+        );
         expected.push((glyph.key, upload.pixels.clone()));
     }
     let uploads = atlas.rebuild_by_keys(&fonts, &first.new_keys);

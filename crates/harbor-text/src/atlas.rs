@@ -393,23 +393,11 @@ impl AtlasStore {
 /// responsibility.
 pub struct GlyphAtlas {
     resolution: HashMap<ResolutionKey, GlyphResolution>,
-    // Repacking only has glyph keys, not the original scalars. Keep the
-    // raster choice alongside resolution, without inventing a font style.
-    terminal_cjk: Option<HashSet<GlyphKey>>,
     store: AtlasStore,
     font_size: FontSize,
     ascii_cache: [Option<AtlasGlyph>; 95],
     ascii_italic_cache: [Option<AtlasGlyph>; 95],
     revision: u64,
-}
-
-fn is_cjk_script(ch: char) -> bool {
-    use icu_properties::{CodePointMapData, props::Script};
-    !ch.is_ascii()
-        && matches!(
-            CodePointMapData::<Script>::new().get(ch),
-            Script::Han | Script::Hiragana | Script::Katakana | Script::Hangul | Script::Bopomofo
-        )
 }
 
 impl Default for GlyphAtlas {
@@ -422,21 +410,11 @@ impl GlyphAtlas {
     pub fn new() -> Self {
         Self {
             resolution: HashMap::new(),
-            terminal_cjk: None,
             store: AtlasStore::new(),
             font_size: FontSize::new(FONT_SIZE).expect("default font size must be valid"),
             ascii_cache: [None; 95],
             ascii_italic_cache: [None; 95],
             revision: 0,
-        }
-    }
-
-    /// Terminal cells use font-recommended DirectWrite grayscale coverage for upright CJK glyphs.
-    /// UI atlases retain the default scalar path.
-    pub fn for_terminal() -> Self {
-        Self {
-            terminal_cjk: Some(HashSet::new()),
-            ..Self::new()
         }
     }
 
@@ -447,41 +425,12 @@ impl GlyphAtlas {
                 size,
                 style,
             } = request;
-            let resolved = fonts.resolve(scalar, size.get(), style);
-            if let Some(cjk) = &mut self.terminal_cjk
-                && style == FontStyle::REGULAR
-                && let GlyphResolution::Available(key) = resolved
-                && is_cjk_script(scalar)
-            {
-                cjk.insert(key);
-            }
-            resolved
+            fonts.resolve(scalar, size.get(), style)
         });
         match *resolution {
             GlyphResolution::Available(key) => Some(key),
             GlyphResolution::Unavailable => None,
         }
-    }
-
-    fn rasterize_keys(&self, fonts: &FontBook, keys: &[GlyphKey]) -> Vec<RasterizedGlyph> {
-        keys.iter()
-            .map(|&key| {
-                if self
-                    .terminal_cjk
-                    .as_ref()
-                    .is_some_and(|set| set.contains(&key))
-                {
-                    let (bounds, bitmap) = fonts.rasterize_cjk(key);
-                    RasterizedGlyph {
-                        key,
-                        bounds,
-                        bitmap,
-                    }
-                } else {
-                    RasterizedGlyph::rasterize(fonts, key)
-                }
-            })
-            .collect()
     }
 
     fn set_font_size(&mut self, size: FontSize) {
@@ -552,7 +501,9 @@ impl GlyphAtlas {
         let size = FontSize::new(fonts.size()).expect("configured font size must be valid");
         self.set_font_size(size);
         let retained_keys = self.store.glyph_keys();
-        self.rasterize_styled_at_size_with_retention(fonts, styled_chars, size, |_| retained_keys)
+        self.rasterize_styled_at_size_with_retention(fonts, styled_chars.to_vec(), size, |_| {
+            retained_keys
+        })
     }
 
     /// Adds requested `(char, FontStyle)` glyphs incrementally, collecting the full
@@ -565,7 +516,7 @@ impl GlyphAtlas {
     ) -> RasterizeResult {
         let size = FontSize::new(fonts.size()).expect("configured font size must be valid");
         self.set_font_size(size);
-        self.rasterize_styled_at_size_with_retention(fonts, styled_chars, size, |atlas| {
+        self.rasterize_styled_at_size_with_retention(fonts, styled_chars.to_vec(), size, |atlas| {
             active()
                 .into_iter()
                 .filter_map(|(ch, style)| {
@@ -608,15 +559,23 @@ impl GlyphAtlas {
         size: FontSize,
         retained_keys: impl FnOnce(&mut Self) -> Vec<GlyphKey>,
     ) -> RasterizeResult {
+        if chars.is_empty() {
+            return RasterizeResult {
+                new_keys: Vec::new(),
+                evicted: false,
+                grew_from: None,
+                uploads: Vec::new(),
+            };
+        }
         let styled: Vec<(char, FontStyle)> =
             chars.iter().map(|&ch| (ch, FontStyle::REGULAR)).collect();
-        self.rasterize_styled_at_size_with_retention(fonts, &styled, size, retained_keys)
+        self.rasterize_styled_at_size_with_retention(fonts, styled, size, retained_keys)
     }
 
     fn rasterize_styled_at_size_with_retention(
         &mut self,
         fonts: &FontBook,
-        styled_chars: &[(char, FontStyle)],
+        mut styled_chars: Vec<(char, FontStyle)>,
         size: FontSize,
         retained_keys: impl FnOnce(&mut Self) -> Vec<GlyphKey>,
     ) -> RasterizeResult {
@@ -628,12 +587,11 @@ impl GlyphAtlas {
                 uploads: Vec::new(),
             };
         }
-        let mut styled_chars: Vec<(char, FontStyle)> = styled_chars.to_vec();
         styled_chars.sort_unstable();
         styled_chars.dedup();
 
         // Collect only new available glyphs (not yet cached), deduplicated by GlyphKey.
-        let mut new_keys = Vec::new();
+        let mut new_glyphs: Vec<RasterizedGlyph> = Vec::new();
         let mut queued: HashSet<GlyphKey> = HashSet::new();
         for &(ch, style) in &styled_chars {
             let request = ResolutionKey::new(ch, size, style);
@@ -643,10 +601,10 @@ impl GlyphAtlas {
             if self.store.glyph(key).is_some() || !queued.insert(key) {
                 continue;
             }
-            new_keys.push(key);
+            new_glyphs.push(RasterizedGlyph::rasterize(fonts, key));
         }
 
-        if new_keys.is_empty() {
+        if new_glyphs.is_empty() {
             return RasterizeResult {
                 new_keys: Vec::new(),
                 evicted: false,
@@ -655,7 +613,7 @@ impl GlyphAtlas {
             };
         }
 
-        let new_glyphs = self.rasterize_keys(fonts, &new_keys);
+        let new_keys: Vec<GlyphKey> = new_glyphs.iter().map(|g| g.key).collect();
         let old_side = self.store.side();
 
         tracing::debug!(
@@ -752,7 +710,10 @@ impl GlyphAtlas {
         unique_keys.sort();
         unique_keys.dedup();
 
-        let glyphs = self.rasterize_keys(fonts, &unique_keys);
+        let glyphs = unique_keys
+            .into_iter()
+            .map(|key| RasterizedGlyph::rasterize(fonts, key))
+            .collect();
         let uploads = self.store.rebuild(glyphs);
         self.revision = self
             .revision

@@ -137,7 +137,7 @@ fn cjk_rasterization_does_not_initialize_offscreen_resources() {
             let crate::GlyphResolution::Available(key) = s.resolve(ch, size, 0) else {
                 continue;
             };
-            let (bounds, pixels) = s.rasterize_cjk(key);
+            let (bounds, pixels) = s.rasterize(key);
             assert!(bounds.width > 0 && bounds.height > 0, "{ch}@{size}");
             assert_eq!(pixels.len(), bounds.width * bounds.height);
         }
@@ -145,7 +145,7 @@ fn cjk_rasterization_does_not_initialize_offscreen_resources() {
     let crate::GlyphResolution::Available(space) = s.resolve(' ', 24.0, 0) else {
         panic!("missing space");
     };
-    let (bounds, pixels) = s.rasterize_cjk(space);
+    let (bounds, pixels) = s.rasterize(space);
     assert_eq!((bounds.width, bounds.height), (0, 0));
     assert!(pixels.is_empty());
     assert!(bounds.advance_width > 0.0);
@@ -277,7 +277,7 @@ fn directwrite_cjk_matches_direct2d_grayscale_exactly() {
             let Some((expected_bounds, expected_pixels)) = d2d_raster(key) else {
                 continue;
             };
-            let (actual_bounds, actual_pixels) = s.rasterize_cjk(key);
+            let (actual_bounds, actual_pixels) = s.rasterize(key);
             assert_eq!(
                 (
                     actual_bounds.width,

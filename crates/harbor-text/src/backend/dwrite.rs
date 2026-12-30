@@ -20,7 +20,7 @@ use std::{
 use std::{os::windows::ffi::OsStrExt, path::Path};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 use windows::Win32::Globalization::GetUserDefaultLocaleName;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_SIMULATIONS_OBLIQUE, DWRITE_FONT_STRETCH,
@@ -230,6 +230,8 @@ struct GlyphResolver {
     primary_italic: RefCell<Option<Option<FaceId>>>,
     /// Lazy cache of DirectWrite oblique-simulated faces keyed by base `FaceId`.
     oblique_faces: RefCell<HashMap<FaceId, FaceId>>,
+    sharpen_cjk: bool,
+    cjk_faces: Rc<RefCell<HashSet<FaceId>>>,
     first_fallback_emitted: Cell<bool>,
     #[cfg(test)]
     map_calls: Cell<u32>,
@@ -241,6 +243,9 @@ struct GlyphRasterizer {
     faces: Rc<RefCell<NativeFaceRegistry>>,
     /// Neutral linear rendering params matching Direct2D's CJK grayscale path.
     cjk_rendering_params: Option<IDWriteRenderingParams2>,
+    cjk_faces: Rc<RefCell<HashSet<FaceId>>>,
+    recommended_modes:
+        RefCell<HashMap<(FaceId, FontSize), (DWRITE_RENDERING_MODE, DWRITE_GRID_FIT_MODE)>>,
 }
 
 /// Small composition root for one DirectWrite font session.
@@ -295,23 +300,34 @@ impl DwriteState {
         self.sequence.borrow().offscreen_idle_deadline(max_idle)
     }
 
-    fn from_session(session: DirectWriteSession, primary_metrics: FontMetrics) -> Self {
+    fn from_session(
+        session: DirectWriteSession,
+        primary_metrics: FontMetrics,
+        sharpen_cjk: bool,
+    ) -> Self {
         let session = Rc::new(session);
         let faces = Rc::clone(&session.faces);
+        let cjk_faces = Rc::new(RefCell::new(HashSet::new()));
         let resolver = GlyphResolver {
             session: Rc::clone(&session),
             resolutions: RefCell::new(HashMap::new()),
             primary_italic: RefCell::new(None),
             oblique_faces: RefCell::new(HashMap::new()),
+            sharpen_cjk,
+            cjk_faces: Rc::clone(&cjk_faces),
             first_fallback_emitted: Cell::new(false),
             #[cfg(test)]
             map_calls: Cell::new(0),
         };
-        let cjk_rendering_params = create_neutral_rendering_params(&session.factory).ok();
+        let cjk_rendering_params = sharpen_cjk
+            .then(|| create_neutral_rendering_params(&session.factory).ok())
+            .flatten();
         let rasterizer = GlyphRasterizer {
             factory: session.factory.clone(),
             faces,
             cjk_rendering_params,
+            cjk_faces,
+            recommended_modes: RefCell::new(HashMap::new()),
         };
         Self {
             session,
@@ -323,6 +339,7 @@ impl DwriteState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn from_primary(
         (factory, fallback, locale): (IDWriteFactory2, IDWriteFontFallback, Vec<u16>),
         (primary_face, descriptor): (IDWriteFontFace, PrimaryDescriptor),
@@ -331,6 +348,7 @@ impl DwriteState {
         lifecycle: Rc<dyn FontLifecycleSink>,
         context_label: &str,
         mut warnings: Vec<String>,
+        sharpen_cjk: bool,
     ) -> Result<Self> {
         let primary_metrics = font_metrics_from_face(&primary_face, size)
             .with_context(|| format!("measure {context_label}"))?;
@@ -349,6 +367,7 @@ impl DwriteState {
                 lifecycle,
             },
             primary_metrics,
+            sharpen_cjk,
         );
         state.selection_warnings = warnings;
         Ok(state)
@@ -388,6 +407,7 @@ impl DwriteState {
             lifecycle,
             "DirectWrite primary face",
             warnings,
+            true,
         )
     }
 
@@ -425,6 +445,7 @@ impl DwriteState {
             lifecycle,
             "DirectWrite UI primary face",
             warnings,
+            false,
         )
     }
 
@@ -448,6 +469,7 @@ impl DwriteState {
             lifecycle,
             "DirectWrite system primary face",
             Vec::new(),
+            true,
         )
     }
 
@@ -484,6 +506,7 @@ impl DwriteState {
             lifecycle,
             &format!("configured font {}", path.display()),
             Vec::new(),
+            true,
         )
     }
 
@@ -497,10 +520,6 @@ impl DwriteState {
 
     pub fn resolve<S: Into<FontStyle>>(&self, ch: char, size: f32, style: S) -> GlyphResolution {
         self.resolver.resolve(ch, size, style.into())
-    }
-
-    pub(crate) fn rasterize_cjk(&self, key: GlyphKey) -> (GlyphBitmapBounds, Vec<u8>) {
-        self.rasterizer.rasterize_cjk(key)
     }
 
     pub fn rasterize(&self, key: GlyphKey) -> (GlyphBitmapBounds, Vec<u8>) {
@@ -538,6 +557,14 @@ impl GlyphResolver {
             return cached;
         }
         let result = self.resolve_uncached(ch, size, style);
+        if self.sharpen_cjk
+            && style == FontStyle::REGULAR
+            && let GlyphResolution::Available(glyph_key) = result
+            && glyph_key.face_id != PRIMARY_FACE_ID
+            && is_cjk_script(ch)
+        {
+            self.cjk_faces.borrow_mut().insert(glyph_key.face_id);
+        }
         self.resolutions.borrow_mut().insert(key, result);
         result
     }
@@ -661,20 +688,10 @@ impl GlyphResolver {
         let Some(font) = mapped_font else {
             return GlyphResolution::Unavailable;
         };
-        let mut face = match unsafe { font.CreateFontFace() } {
+        let face = match unsafe { font.CreateFontFace() } {
             Ok(face) => face,
             Err(_) => return GlyphResolution::Unavailable,
         };
-        if style.is_italic() {
-            let font_style = unsafe { font.GetStyle() };
-            let simulations = unsafe { font.GetSimulations() };
-            let has_slant = font_style == DWRITE_FONT_STYLE_ITALIC
-                || font_style == DWRITE_FONT_STYLE_OBLIQUE
-                || (simulations.0 & DWRITE_FONT_SIMULATIONS_OBLIQUE.0) != 0;
-            if !has_slant && let Ok(oblique) = create_oblique_face(&self.session.factory, &face) {
-                face = oblique;
-            }
-        }
         let glyph = match glyph_index_on_face(&face, ch) {
             Ok(glyph) if glyph != 0 => glyph,
             _ => return GlyphResolution::Unavailable,
@@ -683,17 +700,31 @@ impl GlyphResolver {
             Ok(id) => id,
             Err(_) => return GlyphResolution::Unavailable,
         };
+        let effective_face_id = if style.is_italic() {
+            let font_style = unsafe { font.GetStyle() };
+            let simulations = unsafe { font.GetSimulations() };
+            let has_slant = font_style == DWRITE_FONT_STYLE_ITALIC
+                || font_style == DWRITE_FONT_STYLE_OBLIQUE
+                || (simulations.0 & DWRITE_FONT_SIMULATIONS_OBLIQUE.0) != 0;
+            if has_slant {
+                face_id
+            } else {
+                self.oblique_face_id(face_id)
+            }
+        } else {
+            face_id
+        };
         let effective_size = size.get() * scale;
         let Some(effective_size) = FontSize::new(effective_size) else {
             return GlyphResolution::Unavailable;
         };
         let key = GlyphKey::new(
-            face_id,
+            effective_face_id,
             GlyphId::new(u32::from(glyph)),
             effective_size,
             style,
         );
-        self.emit_first_fallback(ch, face_id);
+        self.emit_first_fallback(ch, effective_face_id);
         GlyphResolution::Available(key)
     }
 
@@ -754,18 +785,8 @@ impl GlyphResolver {
 
 impl GlyphRasterizer {
     pub fn rasterize(&self, key: GlyphKey) -> (GlyphBitmapBounds, Vec<u8>) {
-        self.rasterize_with_mode(key, false)
-    }
-
-    pub fn rasterize_cjk(&self, key: GlyphKey) -> (GlyphBitmapBounds, Vec<u8>) {
-        self.rasterize_with_mode(key, true)
-    }
-
-    fn rasterize_with_mode(
-        &self,
-        key: GlyphKey,
-        use_recommended_mode: bool,
-    ) -> (GlyphBitmapBounds, Vec<u8>) {
+        let use_recommended_mode =
+            key.style == FontStyle::REGULAR && self.cjk_faces.borrow().contains(&key.face_id);
         match self.rasterize_inner(key, use_recommended_mode) {
             Ok(result) => result,
             Err(err) => {
@@ -814,7 +835,7 @@ impl GlyphRasterizer {
         };
 
         let (rendering_mode, grid_fit_mode) = if use_recommended_mode {
-            recommended_cjk_mode(face, px, self.cjk_rendering_params.as_ref())
+            self.recommended_mode_for(face, key.face_id, key.size)
         } else {
             (
                 DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
@@ -892,6 +913,31 @@ impl GlyphRasterizer {
             Ok((bitmap_bounds, pixels))
         }
     }
+
+    fn recommended_mode_for(
+        &self,
+        face: &IDWriteFontFace,
+        face_id: FaceId,
+        size: FontSize,
+    ) -> (DWRITE_RENDERING_MODE, DWRITE_GRID_FIT_MODE) {
+        if let Some(&cached) = self.recommended_modes.borrow().get(&(face_id, size)) {
+            return cached;
+        }
+        let mode = recommended_cjk_mode(face, size.get(), self.cjk_rendering_params.as_ref());
+        self.recommended_modes
+            .borrow_mut()
+            .insert((face_id, size), mode);
+        mode
+    }
+}
+
+fn is_cjk_script(ch: char) -> bool {
+    use icu_properties::{CodePointMapData, props::Script};
+    !ch.is_ascii()
+        && matches!(
+            CodePointMapData::<Script>::new().get(ch),
+            Script::Han | Script::Hiragana | Script::Katakana | Script::Hangul | Script::Bopomofo
+        )
 }
 
 fn create_neutral_rendering_params(factory: &IDWriteFactory2) -> Result<IDWriteRenderingParams2> {
