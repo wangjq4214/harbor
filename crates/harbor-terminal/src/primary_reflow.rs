@@ -14,7 +14,9 @@ use crate::logical_content::{
 };
 #[cfg(test)]
 use crate::normal_buf::CellState;
-use crate::normal_buf::{LogicalLineId, NormalBuf, ProducerLiveBoundary, RowMetadata};
+#[cfg(any(debug_assertions, test))]
+use crate::normal_buf::RowMetadata;
+use crate::normal_buf::{LogicalLineId, NormalBuf, ProducerLiveBoundary};
 #[cfg(test)]
 use crate::screen::Cell;
 use crate::selection_model::GenPos;

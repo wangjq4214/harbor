@@ -6,6 +6,7 @@ use harbor_terminal::{
     read_model::{ReadBudget, ReadScope},
     render::{
         RenderViewport, TerminalGpuAccess, TerminalRenderPipeline, TextMetrics, layers::Text,
+        load_system_fonts,
     },
     snapshot::Cell,
 };
@@ -292,7 +293,7 @@ fn prepare() -> anyhow::Result<()> {
     let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
     for fixture in ["ordinary", "emoji"] {
         for mode in ["clean", "local", "churn", "full"] {
-            let fonts = harbor_text::load_system_fonts(&probe_font_settings())?;
+            let fonts = load_system_fonts(&probe_font_settings())?;
             let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
             let viewport = RenderViewport::with_surface(
                 metrics.cell_width,
@@ -363,7 +364,7 @@ fn scroll_prepare(
     gpu: TerminalGpuAccess<'_>,
 ) -> anyhow::Result<()> {
     for (rows, cols) in [(24usize, 80usize), (50usize, 200usize)] {
-        let fonts = harbor_text::load_system_fonts(&probe_font_settings())?;
+        let fonts = load_system_fonts(&probe_font_settings())?;
         let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
         let surf_w = (cols as f32 * metrics.cell_width).ceil() as u32 + 32;
         let surf_h = (rows as f32 * metrics.line_height).ceil() as u32 + 32;

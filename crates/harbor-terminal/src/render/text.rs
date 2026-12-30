@@ -9,7 +9,9 @@ use super::gpu::{
 use super::sequence::{SequenceDamage, SequenceView};
 use super::shared::SharedTerminalRenderResources;
 use crate::input::Preedit;
-use crate::model::{Cell, TerminalSnapshot};
+#[cfg(test)]
+use crate::model::Cell;
+use crate::model::TerminalSnapshot;
 use crate::render::{RenderViewport, layout_preedit};
 use crate::snapshot::{CellAttrs, Color, DirtyRange};
 
