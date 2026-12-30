@@ -316,6 +316,25 @@ fn should_request_redraw_when_restored_from_zero_extent() {
 }
 
 #[test]
+fn should_suspend_acquisition_while_occluded_and_resume_on_uncover() {
+    use crate::runtime::Runtime;
+
+    let mut presenter = WindowPresenter::new(800, 600, 1.0);
+    let mut adapter = WinitAdapter::new();
+    let mut runtime = Runtime::new();
+
+    let hidden = presenter.handle_event(&mut adapter, &mut runtime, &WindowEvent::Occluded(true));
+    assert!(hidden.is_handled());
+    assert!(!presenter.can_acquire());
+    assert!(!hidden.effects.request_redraw);
+
+    let shown = presenter.handle_event(&mut adapter, &mut runtime, &WindowEvent::Occluded(false));
+    assert!(shown.is_handled());
+    assert!(presenter.can_acquire());
+    assert!(shown.effects.request_redraw);
+}
+
+#[test]
 fn should_turn_validation_acquisition_into_fatal_outcome() {
     let mut presenter = WindowPresenter::new(800, 600, 1.0);
 

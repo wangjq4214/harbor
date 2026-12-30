@@ -431,13 +431,22 @@ impl Runtime {
         effects.control_flow = control_flow;
         let anim_active = self.animations.anchor_and_check_active(now);
         let anim_settled_edge = self.animations.update_control_flow_state(anim_active);
-        let auto_tone_polling =
-            self.auto_tones.any_transitioning() || self.encoder.has_pending_luminance_readbacks();
-        let auto_tone_settled_edge = self.auto_tones.update_poll_state(auto_tone_polling);
-        if anim_active || auto_tone_polling {
+        let auto_tone_transitioning = self.auto_tones.any_transitioning();
+        let auto_tone_settled_edge = self.auto_tones.update_poll_state(auto_tone_transitioning);
+        if anim_active || auto_tone_transitioning {
             effects.control_flow = Some(ControlFlowEffect::Poll);
         } else if anim_settled_edge || auto_tone_settled_edge {
+            // Always emit Wait on a settled edge so FrameScheduler clears `active`
+            // even if a luminance readback is still in flight.
             effects.control_flow.get_or_insert(ControlFlowEffect::Wait);
+        } else if self.encoder.has_pending_luminance_readbacks() {
+            // Schedule a single 8ms wakeup to poll in-flight GPU luminance readbacks
+            // without promoting the scheduler into continuous `Poll` mode.
+            let luma_wait = ControlFlowEffect::WaitUntil(now + std::time::Duration::from_millis(8));
+            effects.control_flow = Some(match effects.control_flow {
+                Some(existing) => existing.arbitrate(luma_wait),
+                None => luma_wait,
+            });
         }
         effects.merge(self.externals.collect_focused_ime(
             &self.arena,

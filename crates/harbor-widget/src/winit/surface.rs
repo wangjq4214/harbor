@@ -7,6 +7,7 @@ pub(super) struct SurfaceState {
     viewport: Viewport,
     configuration_dirty: bool,
     recovery_attempted: bool,
+    occluded: bool,
 }
 
 impl SurfaceState {
@@ -15,6 +16,7 @@ impl SurfaceState {
             viewport: Viewport::new(width, height, scale),
             configuration_dirty: width > 0 && height > 0,
             recovery_attempted: false,
+            occluded: false,
         }
     }
 
@@ -33,8 +35,16 @@ impl SurfaceState {
         true
     }
 
+    pub(super) fn set_occluded(&mut self, occluded: bool) -> bool {
+        if self.occluded == occluded {
+            return false;
+        }
+        self.occluded = occluded;
+        true
+    }
+
     pub(super) fn can_acquire(&self) -> bool {
-        self.viewport.is_drawable()
+        self.viewport.is_drawable() && !self.occluded
     }
 
     pub(super) fn configuration_dirty(&self) -> bool {

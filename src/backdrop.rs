@@ -81,6 +81,9 @@ pub(crate) fn backdrop_style_for_appearance(resolved: ResolvedAppearance) -> Win
 pub(crate) trait WindowBackdropBackend {
     fn configure_attributes(&self, attrs: WindowAttributes) -> WindowAttributes;
     fn apply(&self, window: &Window, style: &WindowBackdropStyle) -> BackdropStatus;
+    fn reacts_to_window_active(&self) -> bool {
+        false
+    }
     fn update_appearance(
         &self,
         window: &Window,
@@ -106,10 +109,30 @@ struct LiveBackdropState {
     status: BackdropStatus,
     surface_supports_transparency: bool,
     applied_theme: Option<Theme>,
+    applied_appearance: Option<ResolvedAppearance>,
+    applied_fallback_fill: Option<[f32; 3]>,
 }
 
 fn should_reapply_window_theme(applied: Option<Theme>, target: Theme) -> bool {
     applied != Some(target)
+}
+
+fn appearance_requires_backend_update(
+    applied: Option<ResolvedAppearance>,
+    target: ResolvedAppearance,
+    reacts_to_window_active: bool,
+) -> bool {
+    let Some(prev) = applied else {
+        return true;
+    };
+    if reacts_to_window_active {
+        prev != target
+    } else {
+        prev.preset != target.preset
+            || prev.reduced_transparency != target.reduced_transparency
+            || prev.reduced_motion != target.reduced_motion
+            || prev.software_renderer != target.software_renderer
+    }
 }
 
 impl BackdropControllerHandle {
@@ -137,18 +160,27 @@ impl BackdropControllerHandle {
             }
             live.applied_theme = Some(target_theme);
         }
-        live.status = live.backend.update_appearance(window, &style, resolved);
+        if appearance_requires_backend_update(
+            live.applied_appearance,
+            resolved,
+            live.backend.reacts_to_window_active(),
+        ) {
+            live.status = live.backend.update_appearance(window, &style, resolved);
+            live.applied_appearance = Some(resolved);
+        }
         let effective_available = !resolved.opaque_surfaces()
             && live.status.backdrop_available
             && live.surface_supports_transparency;
         #[cfg(target_os = "windows")]
         if effective_available {
+            live.applied_fallback_fill = None;
             if theme_changed {
                 let _ = extend_dwm_frame_into_client_area(window);
                 let _ = clear_dwm_caption_color(window);
             }
-        } else {
+        } else if live.applied_fallback_fill != Some(style.fallback) {
             paint_gdi_background(window, style.fallback);
+            live.applied_fallback_fill = Some(style.fallback);
         }
         effective_available
     }
@@ -254,6 +286,8 @@ impl WindowPlatformHooks for MainWindowPlatformHooks {
             status,
             surface_supports_transparency: false,
             applied_theme: Some(Theme::Dark),
+            applied_appearance: None,
+            applied_fallback_fill: None,
         });
         Ok(MainWindowPlatformState {
             controller: self.controller.clone(),
@@ -275,6 +309,9 @@ impl WindowPlatformHooks for MainWindowPlatformHooks {
         #[cfg(target_os = "windows")]
         if !backdrop_available {
             paint_gdi_background(window, self.style.fallback);
+            if let Some(live) = setup.controller.inner.borrow_mut().as_mut() {
+                live.applied_fallback_fill = Some(self.style.fallback);
+            }
         }
         tracing::info!(
             backdrop_available = backdrop_available,
@@ -439,6 +476,10 @@ impl WindowBackdropBackend for WasdkAcrylicBackend {
             };
         }
         accent_policy_status(window, style)
+    }
+
+    fn reacts_to_window_active(&self) -> bool {
+        true
     }
 
     fn update_appearance(

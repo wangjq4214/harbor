@@ -117,8 +117,7 @@ pub(super) fn draw_remote_projection<'pass>(
     let blink_changed = state.last_blink_visible != Some(blink_visible);
     let focused_changed = state.last_focused != Some(state.focused);
     let update_changed = state.last_prepared_update_id != Some(update_id);
-    let needs_prepare = mode == ExternalDrawMode::Live
-        || update_changed
+    let needs_prepare = update_changed
         || grid_changed
         || viewport_changed
         || blink_changed
@@ -172,8 +171,20 @@ pub(super) fn draw_remote_projection<'pass>(
         state.unprepared_updates = 0;
         state.aux_dirty = false;
         state.dirty = false;
+        // Clear consumed cell damage so subsequent blink/focus-only prepares on
+        // the same update_id do not re-upload the full grid from stale damage.
+        if let Some((_, ref mut projection, _)) = state.projection {
+            projection.damage = harbor_terminal::UpdateDamage::Ranges(Vec::new());
+        }
         update_changed.then_some(update_id)
     } else {
+        if mode == ExternalDrawMode::Live {
+            // Consume any blink-reset wakeup even when the cursor phase is
+            // already visible and no grid upload is needed; otherwise
+            // `schedule_demand` stays `redraw_now == true` and spins until the
+            // next blink half-period flip.
+            state.blink.take_pending_redraw();
+        }
         None
     };
     renderer.prepare_highlights(gpu, &state.highlight_spans);

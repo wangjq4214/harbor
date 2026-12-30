@@ -266,16 +266,13 @@ impl WidgetTextAtlas {
             if glyph.width == 0 || glyph.height == 0 {
                 continue;
             }
-            let padded_bytes_per_row = glyph.width.div_ceil(256) * 256;
-            let mut tile_data = vec![0u8; (padded_bytes_per_row * glyph.height) as usize];
-            let width = glyph.width as usize;
-            for row in 0..glyph.height as usize {
-                let src_offset = row * width;
-                let dst_offset = row * padded_bytes_per_row as usize;
-                tile_data[dst_offset..dst_offset + width]
-                    .copy_from_slice(&glyph.pixels[src_offset..src_offset + width]);
+            let expected = (glyph.width as usize).saturating_mul(glyph.height as usize);
+            debug_assert!(glyph.pixels.len() >= expected);
+            if glyph.pixels.len() < expected {
+                continue;
             }
-
+            // `Queue::write_texture` handles internal staging row alignment, so
+            // tight `bytes_per_row == width` avoids 256-byte row-padding bloat.
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &self.texture,
@@ -287,9 +284,9 @@ impl WidgetTextAtlas {
                     },
                     aspect: wgpu::TextureAspect::All,
                 },
-                &tile_data,
+                &glyph.pixels[..expected],
                 wgpu::TexelCopyBufferLayout {
-                    bytes_per_row: Some(padded_bytes_per_row),
+                    bytes_per_row: Some(glyph.width),
                     rows_per_image: Some(glyph.height),
                     offset: 0,
                 },
