@@ -4,10 +4,7 @@ use toml::Value;
 
 use crate::{
     Diagnostic, DiagnosticLevel, ShellDefinition, ShellId, ShellSettings, error,
-    parse::{
-        merge_environment, parse_directory_field, parse_environment_field, parse_program_field,
-        parse_string_array_no_nul, shell_diagnostic,
-    },
+    parse::{ShellLaunchPolicy, resolve_shell_launch},
 };
 
 /// Persistent identity: the TOML table key, independent of its editable display name.
@@ -99,107 +96,28 @@ pub(super) fn parse(
             ));
         }
         let has_shell = table.contains_key("shell");
-        let has_program = table.contains_key("program");
-        let has_args = table.contains_key("args");
         let has_extra_args = table.contains_key("extra_args");
 
         let mut launch = ShellSettings::default();
-        let launch_env = parse_environment_field(table, "profiles", false, diagnostics);
-        parse_directory_field(table, "profiles", false, &mut launch.directory, diagnostics);
-
         if project.is_some() && (has_shell || has_extra_args) {
             diagnostics.push(error(
                 "project profiles cannot use `shell` or `extra_args`; profile unavailable",
             ));
         }
 
-        if has_shell && has_program {
-            diagnostics.push(error(
-                "profiles cannot specify both `shell` and `program`; profile unavailable",
-            ));
-            if has_args && has_extra_args {
-                diagnostics.push(error(
-                    "profiles cannot specify both `args` and `extra_args`; profile unavailable",
-                ));
-            }
-        } else if !has_shell && !has_program {
-            diagnostics.push(error(
-                "profiles require either `program` or `shell`; profile unavailable",
-            ));
-        } else if has_shell {
-            if has_args && has_extra_args {
-                diagnostics.push(error(
-                    "profiles cannot specify both `args` and `extra_args`; profile unavailable",
-                ));
-            }
-            match table
-                .get("shell")
-                .and_then(Value::as_str)
-                .and_then(ShellId::new)
-            {
-                None => diagnostics.push(error(
-                    "profiles.shell must be a valid shell identity (ASCII letters, digits, '-' or '_'); profile unavailable",
-                )),
-                Some(shell_id) => match shells.get(shell_id.as_str()) {
-                    None => diagnostics.push(error(format!(
-                        "profiles.shell references unknown or unavailable shell '{}'; profile unavailable",
-                        shell_id.as_str()
-                    ))),
-                    Some(shell_def) => {
-                        launch.program = Some(shell_def.program.clone());
-                        launch.environment = merge_environment(&shell_def.environment, &launch_env);
-                        if !(has_args && has_extra_args) {
-                            if let Some(value) = table.get("args") {
-                                match parse_string_array_no_nul(value) {
-                                    Some(args) => launch.args = args,
-                                    None => diagnostics.push(shell_diagnostic(
-                                        "profiles",
-                                        "args",
-                                        "must be an array of strings without NUL",
-                                        None,
-                                    )),
-                                }
-                            } else if let Some(value) = table.get("extra_args") {
-                                match parse_string_array_no_nul(value) {
-                                    Some(extra) => {
-                                        let mut args = shell_def.args.clone();
-                                        args.extend(extra);
-                                        launch.args = args;
-                                    }
-                                    None => diagnostics.push(shell_diagnostic(
-                                        "profiles",
-                                        "extra_args",
-                                        "must be an array of strings without NUL",
-                                        None,
-                                    )),
-                                }
-                            } else {
-                                launch.args = shell_def.args.clone();
-                            }
-                        }
-                    }
-                },
-            }
-        } else {
-            parse_program_field(table, "profiles", false, &mut launch.program, diagnostics);
-            if let Some(value) = table.get("args") {
-                match parse_string_array_no_nul(value) {
-                    Some(args) => launch.args = args,
-                    None => diagnostics.push(shell_diagnostic(
-                        "profiles",
-                        "args",
-                        "must be an array of strings without NUL",
-                        None,
-                    )),
-                }
-            }
-            launch.environment = launch_env;
-            if has_extra_args {
-                diagnostics.push(error(
-                    "profiles.extra_args requires `profiles.shell`; profile unavailable",
-                ));
-            }
-        }
+        resolve_shell_launch(
+            table,
+            shells,
+            ShellLaunchPolicy {
+                section: "profiles",
+                include_fallback: false,
+                require_program_or_shell: true,
+                unavailable_suffix: "profile unavailable",
+                args_fallback: None,
+            },
+            &mut launch,
+            diagnostics,
+        );
 
         if let Some(project) = &project
             && !(has_shell || has_extra_args)

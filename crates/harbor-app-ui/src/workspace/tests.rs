@@ -202,7 +202,7 @@ fn tab_rows(runtime: &Runtime) -> Vec<FiberId> {
             let children = fiber.children();
             let slot_wrapped = fiber
                 .key()
-                .is_some_and(|key| key.text() == harbor_widget::CONTENT_SLOT_KEY);
+                .is_some_and(|key| key.text() == harbor_widget::widgets::CONTENT_SLOT_KEY);
             (fiber.widget_type() == TypeId::of::<Row>() || slot_wrapped)
                 && children.last().is_some_and(|child| {
                     let child = runtime.arena().get(*child).unwrap();

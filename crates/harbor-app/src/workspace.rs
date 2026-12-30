@@ -15,7 +15,7 @@ mod search_bar;
 mod tab_groups;
 pub use fuzzy::{FuzzyMatch, fuzzy_match};
 pub use palette::{
-    PaletteEditorLifetime, PaletteEntry, PaletteLevel, PaletteState,
+    PaletteEditorLifetime, PaletteEntry, PaletteLevel, PaletteState, ProfileLaunchIntent,
     availability as palette_availability, candidates as palette_candidates,
 };
 pub use quick_save::{

@@ -10,6 +10,17 @@ use harbor_config::{ProfileId, SessionProfile};
 use harbor_widget::ScrollController;
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::path::PathBuf;
+
+/// Application-owned named-launch intent. UI retains identity, never a recipe.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProfileLaunchIntent {
+    pub profile: ProfileId,
+    /// If supplied, must still be the active live source when the Host executes.
+    pub source: Option<SessionId>,
+    /// An explicit native absolute directory; invalid values fail, never fall back.
+    pub directory: Option<PathBuf>,
+}
 
 /// Score advantage favoring primary label/name matches over ID-only matches.
 const LABEL_MATCH_BIAS: i32 = 8;
@@ -365,7 +376,7 @@ impl WorkspaceUiController {
     pub fn palette_profile_intent(
         &self,
         request: AppCommandRequest,
-    ) -> Option<crate::profiles::ProfileLaunchIntent> {
+    ) -> Option<ProfileLaunchIntent> {
         let CommandSource::Palette { generation, target } = request.source else {
             return None;
         };
@@ -378,7 +389,7 @@ impl WorkspaceUiController {
             return None;
         }
         let (id, _) = palette.invocation.as_ref()?.profile.as_ref()?;
-        Some(crate::profiles::ProfileLaunchIntent {
+        Some(ProfileLaunchIntent {
             profile: id.clone(),
             source: target,
             directory: None,

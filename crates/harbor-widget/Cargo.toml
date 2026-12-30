@@ -20,9 +20,6 @@ hot-lib-reloader = { workspace = true, optional = true }
 [target."cfg(windows)".dependencies]
 windows = { workspace = true, optional = true }
 
-[target."cfg(not(windows))".dependencies]
-wgpu = { workspace = true, features = ["default"] }
-
 [features]
 default = ["wgpu-default"]
 wgpu-default = ["wgpu/default"]

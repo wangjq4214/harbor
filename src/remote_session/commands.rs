@@ -2,10 +2,10 @@
 
 use std::time::Instant;
 
+use harbor_app::ProfileLaunchIntent;
 use harbor_app::command::{
     AppCommand, AppCommandRequest, CommandCompletion, CommandSource, PaneCommand, TabGroupCommand,
 };
-use harbor_app::profiles::ProfileLaunchIntent;
 use harbor_app::tab_manager::SessionId;
 use harbor_app::tab_view::TabCommand;
 use harbor_ipc::protocol::{
