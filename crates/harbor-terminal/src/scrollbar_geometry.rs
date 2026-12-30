@@ -1,6 +1,5 @@
 //! Renderer-independent scrollbar hit testing shared by pointer input and the GPU layer.
 use crate::layout::RenderViewport;
-#[cfg(any(test, feature = "render-pipeline"))]
 use crate::model::TerminalSnapshot;
 use crate::types::{CommandMarkKind, ScrollbarCommandMark};
 use harbor_config::{SCROLLBAR_MARGIN, SCROLLBAR_MIN_THUMB_HEIGHT, SCROLLBAR_WIDTH};
@@ -27,7 +26,6 @@ pub(crate) struct ScrollbarMetrics {
 }
 
 impl ScrollbarMetrics {
-    #[cfg(any(test, feature = "render-pipeline"))]
     pub(crate) fn from_snapshot(snap: &TerminalSnapshot) -> Self {
         Self {
             is_alt: snap.is_alt,
@@ -232,6 +230,26 @@ pub fn offset_for_thumb(
         viewport,
         pointer_y,
         grab_offset,
+    )
+}
+
+/// Returns whether `position` (in logical UI coordinates) hits the scrollbar thumb.
+pub fn is_scrollbar_thumb_hit(
+    snapshot: &TerminalSnapshot,
+    viewport: &RenderViewport,
+    input_scale: f32,
+    position: (f32, f32),
+) -> bool {
+    let scale = input_scale.max(0.001);
+    let physical = (position.0 * scale, position.1 * scale);
+    matches!(
+        hit_test_metrics_with_marks(
+            ScrollbarMetrics::from_snapshot(snapshot),
+            viewport,
+            &[],
+            physical,
+        ),
+        ScrollbarHit::Thumb { .. }
     )
 }
 

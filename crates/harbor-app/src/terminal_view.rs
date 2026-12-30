@@ -3,10 +3,16 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use harbor_terminal::ext::{implicit_url_at, osc8_hyperlink_at, visible_cell_at_position};
-use harbor_terminal::input::{MouseTrackingMode, TerminalEvent, TerminalFocusEvent};
+use harbor_terminal::ext::{
+    implicit_url_at, is_scrollbar_thumb_hit, osc8_hyperlink_at, visible_cell_at_position,
+};
+use harbor_terminal::input::{
+    InputModes, MouseEncoding, MouseTrackingMode, TerminalEvent, TerminalFocusEvent,
+    TerminalModifiers, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
+};
 use harbor_terminal::render::{
     RenderTarget, RenderViewport, TerminalGpuAccess, TerminalRenderPipeline, TextMetrics,
+    VisibleSelection,
 };
 use harbor_terminal::snapshot::DirtyRange;
 use harbor_terminal::{TerminalSize, TerminalSnapshot};
@@ -117,14 +123,60 @@ struct RemoteBackend {
     on_request_sync: Arc<dyn Fn() + Send + Sync>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SentPointerMove {
+    pointer_id: u64,
+    cell: (usize, usize),
+    modifiers: TerminalModifiers,
+    button: TerminalPointerButton,
+    view_offset: usize,
+    scroll_count: usize,
+    history_start: u64,
+    mouse_tracking: MouseTrackingMode,
+    mouse_encoding: MouseEncoding,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RemoteMoveContext {
+    rows: usize,
+    cols: usize,
+    view_offset: usize,
+    scroll_count: usize,
+    history_start: u64,
+    input_modes: InputModes,
+    viewport: RenderViewport,
+    scale: f32,
+}
+
+fn remote_move_context(handle: &RemoteTerminalHandle) -> Option<RemoteMoveContext> {
+    let state = handle.state.lock().ok()?;
+    let (Some((_, proj, _)), Some((viewport, scale))) =
+        (state.projection.as_ref(), state.last_viewport)
+    else {
+        return None;
+    };
+    Some(RemoteMoveContext {
+        rows: proj.snapshot.rows,
+        cols: proj.snapshot.cols,
+        view_offset: proj.snapshot.view_offset,
+        scroll_count: proj.snapshot.scroll_count,
+        history_start: proj.snapshot.history_start,
+        input_modes: proj.snapshot.input_modes,
+        viewport,
+        scale,
+    })
+}
+
 /// Tracks transient link-hover feedback (pointer cursor and hover underline spans)
-/// independently of terminal screen attributes.
+/// independently of terminal screen attributes, plus client-side pointer-move filtering.
 #[derive(Default)]
 struct TerminalHoverState {
     last_position: Option<(f32, f32)>,
     ctrl_held: bool,
     pointer_down: bool,
     captured_pointer: Option<u64>,
+    scrollbar_drag: bool,
+    last_sent_move: Option<SentPointerMove>,
     cursor: Option<CursorShape>,
     underline_spans: Vec<DirtyRange>,
 }
@@ -145,7 +197,66 @@ impl TerminalHoverState {
         self.ctrl_held = false;
         self.pointer_down = false;
         self.captured_pointer = None;
+        self.scrollbar_drag = false;
+        self.last_sent_move = None;
         self.clear_feedback()
+    }
+
+    fn should_forward_pointer_move(
+        &mut self,
+        move_ctx: Option<RemoteMoveContext>,
+        pointer: TerminalPointerEvent,
+    ) -> bool {
+        let Some(ctx) = move_ctx else {
+            self.last_sent_move = None;
+            return true;
+        };
+        let dragging = self.captured_pointer.is_some() || self.pointer_down;
+        let mouse_tracking = ctx.input_modes.mouse_tracking;
+        let mouse_encoding = ctx.input_modes.mouse_encoding();
+        let suppressed = match mouse_tracking {
+            MouseTrackingMode::Disabled => !dragging,
+            MouseTrackingMode::Button => true,
+            MouseTrackingMode::ButtonMotion => !dragging,
+            MouseTrackingMode::AnyMotion => false,
+        };
+        if suppressed {
+            self.last_sent_move = None;
+            return false;
+        }
+        if (mouse_tracking != MouseTrackingMode::Disabled
+            && mouse_encoding == MouseEncoding::SgrPixel)
+            || (mouse_tracking == MouseTrackingMode::Disabled && self.scrollbar_drag)
+        {
+            self.last_sent_move = None;
+            return true;
+        }
+        let Some(cell) = visible_cell_at_position(
+            pointer.position,
+            ctx.scale,
+            ctx.rows,
+            ctx.cols,
+            &ctx.viewport,
+        ) else {
+            self.last_sent_move = None;
+            return true;
+        };
+        let key = SentPointerMove {
+            pointer_id: pointer.pointer_id,
+            cell,
+            modifiers: pointer.modifiers,
+            button: pointer.button,
+            view_offset: ctx.view_offset,
+            scroll_count: ctx.scroll_count,
+            history_start: ctx.history_start,
+            mouse_tracking,
+            mouse_encoding,
+        };
+        if self.last_sent_move == Some(key) {
+            return false;
+        }
+        self.last_sent_move = Some(key);
+        true
     }
 
     fn set_feedback(
@@ -539,7 +650,10 @@ impl TerminalWidgetBridge {
             let blink_changed = state.last_blink_visible != Some(blink_visible);
             let focused_changed = state.last_focused != Some(state.focused);
             let update_changed = state.last_prepared_update_id != Some(update_id);
-            let selection_changed = projection.selection != state.last_selection;
+            let next_visible_selection = projection
+                .selection
+                .and_then(|bounds| VisibleSelection::from_snapshot(&projection.snapshot, bounds));
+            let selection_changed = next_visible_selection != state.last_visible_selection;
             let has_overlay =
                 projection.preedit.is_some() || !projection.image_placements.is_empty();
             let overlay_active = has_overlay || state.last_had_overlay;
@@ -562,7 +676,6 @@ impl TerminalWidgetBridge {
                 || state.aux_dirty
                 || state.unprepared_updates > 1
                 || renderer.has_pending_decoration_update()
-                || selection_changed
                 || overlay_active
                 || (state.dirty && !update_changed)
             {
@@ -628,6 +741,21 @@ impl TerminalWidgetBridge {
                     harbor_terminal::UpdateDamage::FullUpload => return Some(full),
                 }
             }
+            if selection_changed {
+                let mut sel_ranges = Vec::new();
+                VisibleSelection::push_delta_dirty_ranges(
+                    state.last_visible_selection,
+                    next_visible_selection,
+                    projection.snapshot.rows,
+                    projection.snapshot.cols,
+                    &mut sel_ranges,
+                );
+                for r in sel_ranges {
+                    if r.start_col < r.end_col {
+                        expand_row(r.row, r.start_col, r.end_col);
+                    }
+                }
+            }
             dirty_box
         });
 
@@ -646,6 +774,7 @@ impl TerminalWidgetBridge {
                     && input_hover.lock().is_ok_and(|mut h| {
                         h.last_position = None;
                         h.pointer_down = false;
+                        h.last_sent_move = None;
                         h.clear_feedback()
                     })
                 {
@@ -680,20 +809,64 @@ impl TerminalWidgetBridge {
             if let UiEvent::Pointer(p) = event {
                 match p.phase {
                     PointerPhase::Down => {
+                        let is_scrollbar = matches!(
+                            mapped,
+                            TerminalEvent::Pointer(pe) if pe.button == TerminalPointerButton::Left
+                        ) && input_backend.handle.state.lock().ok().is_some_and(
+                            |state| {
+                                let (Some((_, proj, _)), Some((viewport, scale))) =
+                                    (state.projection.as_ref(), state.last_viewport)
+                                else {
+                                    return false;
+                                };
+                                proj.snapshot.input_modes.mouse_tracking
+                                    == MouseTrackingMode::Disabled
+                                    && is_scrollbar_thumb_hit(
+                                        &proj.snapshot,
+                                        &viewport,
+                                        scale,
+                                        (p.position.x, p.position.y),
+                                    )
+                            },
+                        );
                         if let Ok(mut h) = input_hover.lock() {
                             h.captured_pointer = Some(p.pointer_id);
+                            h.scrollbar_drag = is_scrollbar;
+                            h.last_sent_move = None;
                         }
                         ctx.capture_pointer(p.pointer_id);
                     }
                     PointerPhase::Up | PointerPhase::Cancel => {
-                        if let Ok(mut h) = input_hover.lock()
-                            && h.captured_pointer == Some(p.pointer_id)
-                        {
-                            h.captured_pointer = None;
+                        if let Ok(mut h) = input_hover.lock() {
+                            if h.captured_pointer == Some(p.pointer_id) {
+                                h.captured_pointer = None;
+                            }
+                            h.scrollbar_drag = false;
+                            h.last_sent_move = None;
                         }
                         ctx.release_pointer(p.pointer_id);
                     }
-                    _ => {}
+                    PointerPhase::WheelLine { .. } | PointerPhase::WheelPixel { .. } => {
+                        if let Ok(mut h) = input_hover.lock() {
+                            h.last_sent_move = None;
+                        }
+                    }
+                    PointerPhase::Move => {}
+                }
+            }
+
+            if let TerminalEvent::Pointer(pointer_ev) = mapped
+                && pointer_ev.phase == TerminalPointerPhase::Move
+            {
+                let move_ctx = remote_move_context(&input_backend.handle);
+                let forward = input_hover
+                    .lock()
+                    .is_ok_and(|mut h| h.should_forward_pointer_move(move_ctx, pointer_ev));
+                if !forward {
+                    if hover_underline_changed {
+                        notify_hover_change(&input_backend.handle, ctx);
+                    }
+                    return EventHandled::Handled;
                 }
             }
 
