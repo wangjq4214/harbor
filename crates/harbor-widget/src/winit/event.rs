@@ -246,7 +246,11 @@ fn named_key_to_widget_key(named: &NamedKey, location: KeyLocation) -> Option<Wi
 }
 
 enum UnidentifiedKeyResolution {
-    Key(WidgetKey),
+    Key {
+        key: WidgetKey,
+        unshifted_key: Option<char>,
+        shifted_key: Option<char>,
+    },
     Ime(String),
 }
 
@@ -257,8 +261,6 @@ fn resolve_unidentified_key(
     ime_composing: bool,
     native_metadata: &NativeKeyboardMetadata,
     associated_text: &mut Option<String>,
-    unshifted_key: &mut Option<char>,
-    shifted_key: &mut Option<char>,
 ) -> Option<UnidentifiedKeyResolution> {
     let is_numpad = location == KeyLocation::Numpad;
     let has_chord_modifiers =
@@ -278,7 +280,11 @@ fn resolve_unidentified_key(
                 } else {
                     WidgetKey::Character(ch)
                 };
-                return Some(UnidentifiedKeyResolution::Key(key));
+                return Some(UnidentifiedKeyResolution::Key {
+                    key,
+                    unshifted_key: None,
+                    shifted_key: None,
+                });
             }
         } else if !has_chord_modifiers {
             let control_key = match native_metadata.text.as_deref() {
@@ -293,7 +299,11 @@ fn resolve_unidentified_key(
                 _ => None,
             };
             if let Some(key) = control_key {
-                return Some(UnidentifiedKeyResolution::Key(key));
+                return Some(UnidentifiedKeyResolution::Key {
+                    key,
+                    unshifted_key: None,
+                    shifted_key: None,
+                });
             }
         }
     }
@@ -301,7 +311,11 @@ fn resolve_unidentified_key(
     // Priority 2: WM_KEYDOWN/WM_KEYUP missing WM_CHAR but carrying key_without_modifiers.
     match native_metadata.key_without_modifiers.as_ref() {
         Some(Key::Named(named)) => {
-            named_key_to_widget_key(named, location).map(UnidentifiedKeyResolution::Key)
+            named_key_to_widget_key(named, location).map(|key| UnidentifiedKeyResolution::Key {
+                key,
+                unshifted_key: None,
+                shifted_key: None,
+            })
         }
         Some(Key::Character(unshifted_text)) => {
             if ime_suppresses_character_input(state, location, modifiers, ime_composing) {
@@ -316,10 +330,11 @@ fn resolve_unidentified_key(
             } else {
                 raw_ch
             };
-            if ch != raw_ch {
-                *unshifted_key = Some(raw_ch);
-                *shifted_key = modifiers.shift_key().then_some(ch);
-            }
+            let (unshifted_key, shifted_key) = if ch != raw_ch {
+                (Some(raw_ch), modifiers.shift_key().then_some(ch))
+            } else {
+                (None, None)
+            };
             if state == ElementState::Pressed && !has_chord_modifiers && !ch.is_control() {
                 *associated_text = Some(ch.to_string());
             }
@@ -328,7 +343,11 @@ fn resolve_unidentified_key(
             } else {
                 WidgetKey::Character(ch)
             };
-            Some(UnidentifiedKeyResolution::Key(key))
+            Some(UnidentifiedKeyResolution::Key {
+                key,
+                unshifted_key,
+                shifted_key,
+            })
         }
         _ => None,
     }
@@ -389,13 +408,19 @@ pub(super) fn keyboard_to_uievent_with_metadata(
             ime_composing,
             native_metadata,
             &mut associated_text,
-            &mut unshifted_key,
-            &mut shifted_key,
         )? {
             UnidentifiedKeyResolution::Ime(text) => {
                 return Some(UiEvent::Keyboard(KeyboardEvent::Ime(text)));
             }
-            UnidentifiedKeyResolution::Key(key) => key,
+            UnidentifiedKeyResolution::Key {
+                key,
+                unshifted_key: resolved_unshifted,
+                shifted_key: resolved_shifted,
+            } => {
+                unshifted_key = resolved_unshifted;
+                shifted_key = resolved_shifted;
+                key
+            }
         },
         _ => return None,
     };
