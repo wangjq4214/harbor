@@ -858,3 +858,40 @@ fn expired_host_deadline_does_not_mask_drawable_runtime_or_recovery_wait() {
         }
     }
 }
+
+#[test]
+fn arbitrate_runtime_deadline_preserves_settled_inactive_state_and_picks_earliest() {
+    let now = Instant::now();
+    let mut scheduler = FrameScheduler::default();
+    let _ = scheduler.schedule(RuntimeEffects {
+        control_flow: Some(ControlFlowEffect::Poll),
+        ..RuntimeEffects::default()
+    });
+    assert!(scheduler.active());
+
+    // Settled edge emits Wait (clearing `active`), followed by a pending
+    // luminance readback deadline.
+    let _ = scheduler.schedule(RuntimeEffects {
+        control_flow: Some(ControlFlowEffect::Wait),
+        ..RuntimeEffects::default()
+    });
+    assert!(!scheduler.active());
+
+    let luma_deadline = now + Duration::from_millis(8);
+    scheduler.arbitrate_runtime_deadline(luma_deadline);
+    let idle = scheduler.about_to_wait(now, None);
+    assert_eq!(
+        idle.control_flow,
+        Some(ControlFlowEffect::WaitUntil(luma_deadline))
+    );
+    assert!(!scheduler.active());
+
+    // An earlier deadline wins over a later one.
+    let sooner = now + Duration::from_millis(3);
+    scheduler.arbitrate_runtime_deadline(sooner);
+    let idle_sooner = scheduler.about_to_wait(now, None);
+    assert_eq!(
+        idle_sooner.control_flow,
+        Some(ControlFlowEffect::WaitUntil(sooner))
+    );
+}

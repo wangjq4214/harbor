@@ -131,8 +131,8 @@ pub fn select_surface_alpha_mode(
 ))]
 struct CompositionHost {
     device: IDCompositionDevice,
-    _target: IDCompositionTarget,
-    _visual: IDCompositionVisual,
+    target: IDCompositionTarget,
+    visual: IDCompositionVisual,
 }
 
 #[cfg(all(
@@ -144,6 +144,32 @@ impl CompositionHost {
         if let Err(error) = unsafe { self.device.Commit() } {
             tracing::warn!(?error, "failed to commit DirectComposition surface");
         }
+    }
+
+    fn create_replacement_surface(
+        &self,
+        instance: &wgpu::Instance,
+    ) -> Result<(wgpu::Surface<'static>, IDCompositionVisual)> {
+        let visual = unsafe {
+            self.device
+                .CreateVisual()
+                .context("create replacement DirectComposition visual")?
+        };
+        let surface = unsafe {
+            instance
+                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CompositionVisual(
+                    visual.as_raw(),
+                ))
+                .context("create replacement DirectComposition surface")?
+        };
+        // Only rebind the root visual after surface creation succeeds so a
+        // failure never orphans the live swapchain visual.
+        unsafe {
+            self.target
+                .SetRoot(&visual)
+                .context("rebind DirectComposition root visual")?;
+        }
+        Ok((surface, visual))
     }
 }
 
@@ -201,8 +227,8 @@ fn create_main_surface(
         surface,
         Some(CompositionHost {
             device,
-            _target: target,
-            _visual: visual,
+            target,
+            visual,
         }),
     ))
 }
@@ -627,6 +653,19 @@ impl SharedGpu {
     }
 }
 
+#[cfg(all(
+    target_os = "windows",
+    any(feature = "backend-dx12", feature = "wgpu-default")
+))]
+fn dcomp_commit_needed(committed: &mut bool, recovery: bool) -> bool {
+    if recovery || !*committed {
+        *committed = true;
+        true
+    } else {
+        false
+    }
+}
+
 /// One window's presentation surface and nonzero configuration.
 ///
 /// `surface` is declared before the Windows composition keepalive so the surface is destroyed
@@ -640,6 +679,11 @@ pub(crate) struct WindowSurface {
         any(feature = "backend-dx12", feature = "wgpu-default")
     ))]
     composition_host: Option<CompositionHost>,
+    #[cfg(all(
+        target_os = "windows",
+        any(feature = "backend-dx12", feature = "wgpu-default")
+    ))]
+    swapchain_committed: bool,
 }
 
 impl WindowSurface {
@@ -686,6 +730,11 @@ impl WindowSurface {
             view_formats: vec![],
             desired_maximum_frame_latency: DEFAULT_MAX_FRAME_LATENCY,
         };
+        #[cfg(all(
+            target_os = "windows",
+            any(feature = "backend-dx12", feature = "wgpu-default")
+        ))]
+        let mut swapchain_committed = false;
         if size.0 > 0 && size.1 > 0 {
             surface.configure(gpu.device(), &config);
             #[cfg(all(
@@ -694,6 +743,7 @@ impl WindowSurface {
             ))]
             if let Some(host) = composition_host.as_ref() {
                 host.commit();
+                swapchain_committed = true;
             }
         }
         Ok(Self {
@@ -705,10 +755,19 @@ impl WindowSurface {
                 any(feature = "backend-dx12", feature = "wgpu-default")
             ))]
             composition_host,
+            #[cfg(all(
+                target_os = "windows",
+                any(feature = "backend-dx12", feature = "wgpu-default")
+            ))]
+            swapchain_committed,
         })
     }
 
     /// Reconfigures this surface only for drawable dimensions.
+    ///
+    /// Steady-state `ResizeBuffers` preserves an already-committed DirectComposition
+    /// visual, so `DComp::Commit()` is only required when configuring from a 0×0
+    /// initial start or after swapchain loss/recreation.
     pub fn configure_size(&mut self, gpu: &SharedGpu, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
@@ -720,13 +779,33 @@ impl WindowSurface {
             target_os = "windows",
             any(feature = "backend-dx12", feature = "wgpu-default")
         ))]
-        if let Some(host) = self.composition_host.as_ref() {
+        if dcomp_commit_needed(&mut self.swapchain_committed, false)
+            && let Some(host) = self.composition_host.as_ref()
+        {
             host.commit();
         }
     }
 
+    /// Reconfigures this surface after `SurfaceError::Lost`/`Outdated`, ensuring
+    /// DirectComposition re-commits if `configure` recreated the swapchain.
+    pub fn reconfigure_after_loss(&mut self, gpu: &SharedGpu, width: u32, height: u32) {
+        #[cfg(all(
+            target_os = "windows",
+            any(feature = "backend-dx12", feature = "wgpu-default")
+        ))]
+        {
+            self.swapchain_committed = false;
+        }
+        self.configure_size(gpu, width, height);
+    }
+
     /// Switches surface alpha mode between transparent compositing and opaque scanout
     /// when supported by the swapchain capabilities.
+    ///
+    /// On Windows DX12, `DXGI_ALPHA_MODE` is immutable on an existing swapchain
+    /// (`ResizeBuffers` ignores `alpha_mode`), so switching modes replaces the
+    /// swapchain via a fresh `IDCompositionVisual` bound to the existing target
+    /// (preserving ADR 0028 dual-composition Z-order).
     pub fn set_compositing(
         &mut self,
         gpu: &SharedGpu,
@@ -734,8 +813,38 @@ impl WindowSurface {
     ) -> wgpu::CompositeAlphaMode {
         let target = select_surface_alpha_mode(&self.alpha_modes, compositing);
         if target != self.config.alpha_mode {
-            self.config.alpha_mode = target;
-            if self.config.width > 0 && self.config.height > 0 {
+            let mut next_config = self.config.clone();
+            next_config.alpha_mode = target;
+            if next_config.width > 0 && next_config.height > 0 {
+                #[cfg(all(
+                    target_os = "windows",
+                    any(feature = "backend-dx12", feature = "wgpu-default")
+                ))]
+                if let Some(host) = self.composition_host.as_mut() {
+                    return match host.create_replacement_surface(&gpu.instance) {
+                        Ok((new_surface, new_visual)) => {
+                            let old_visual = std::mem::replace(&mut host.visual, new_visual);
+                            self.surface = new_surface;
+                            drop(old_visual);
+                            self.config = next_config;
+                            self.surface.configure(gpu.device(), &self.config);
+                            host.commit();
+                            self.swapchain_committed = true;
+                            self.config.alpha_mode
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                %error,
+                                ?target,
+                                "failed to recreate swapchain for alpha mode change"
+                            );
+                            // Keep the existing visual, surface, and alpha_mode intact
+                            // because DX12 ResizeBuffers ignores alpha_mode changes.
+                            self.config.alpha_mode
+                        }
+                    };
+                }
+                self.config = next_config;
                 self.surface.configure(gpu.device(), &self.config);
                 #[cfg(all(
                     target_os = "windows",
@@ -743,7 +852,10 @@ impl WindowSurface {
                 ))]
                 if let Some(host) = self.composition_host.as_ref() {
                     host.commit();
+                    self.swapchain_committed = true;
                 }
+            } else {
+                self.config = next_config;
             }
         }
         self.config.alpha_mode
@@ -962,5 +1074,24 @@ mod tests {
     fn utf16_nul_decoder_truncates_at_first_nul() {
         let wide = [b'G' as u16, b'P' as u16, b'U' as u16, 0, b'X' as u16];
         assert_eq!(decode_utf16_nul(&wide), "GPU");
+    }
+
+    #[cfg(all(
+        target_os = "windows",
+        any(feature = "backend-dx12", feature = "wgpu-default")
+    ))]
+    #[test]
+    fn dcomp_commit_policy_commits_after_zero_start_and_loss_recovery_only() {
+        // 0x0 start begins uncommitted; first non-zero configure commits once.
+        let mut committed = false;
+        assert!(dcomp_commit_needed(&mut committed, false));
+        assert!(committed);
+        // Steady-state resize skips commit.
+        assert!(!dcomp_commit_needed(&mut committed, false));
+        assert!(committed);
+        // Loss recovery resets and commits again.
+        assert!(dcomp_commit_needed(&mut committed, true));
+        assert!(committed);
+        assert!(!dcomp_commit_needed(&mut committed, false));
     }
 }

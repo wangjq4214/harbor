@@ -1248,3 +1248,363 @@ fn gpu_sticky_prompt_header_renders_updates_palette_and_hides_properly() {
     assert!(pipeline.prepare(gpu, &short, false));
     assert!(!pipeline.sticky_header_for_test().is_active());
 }
+
+#[test]
+#[ignore = "gpu: scroll-ring fast path must match fresh pipeline pixel-for-pixel"]
+fn gpu_scroll_ring_matches_fresh_pipeline_pixel_for_pixel() {
+    let (device, queue) = crate::test_gpu::device();
+    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let gpu = TerminalGpuAccess::new(&device, &queue, format);
+    let surface_size = (360u32, 320u32);
+    // Share one font/atlas resource across live and fresh pipelines so both
+    // sample identical DirectWrite glyph bitmaps (avoiding Windows FontCache
+    // cold-start ±1/16 alpha variance on hinted fonts like Courier New) while
+    // keeping all per-pane scroll-ring, instance-buffer, background-span, and
+    // uniform state completely fresh.
+    let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings::default())
+        .expect("test system font");
+    let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
+    let shared = SharedTerminalRenderResources::new(gpu, fonts, metrics).unwrap();
+    let render = |pipeline: &TerminalRenderPipeline| -> Vec<u8> {
+        let target = crate::test_gpu::readback::target(
+            &device,
+            "scroll-ring",
+            surface_size.0,
+            surface_size.1,
+            format,
+        );
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("scroll-ring gpu test pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pipeline.draw(&mut pass);
+        }
+        crate::test_gpu::readback::read(
+            &device,
+            &queue,
+            encoder,
+            &target,
+            crate::test_gpu::readback::Rows::Tight,
+        )
+    };
+    let assert_matches_fresh = |label: &str, terminal: &Terminal, live_pixels: &[u8]| {
+        let snap = terminal.read_update(Instant::now());
+        let mut fresh =
+            TerminalRenderPipeline::new_with_shared(gpu, surface_size, shared.clone(), &snap)
+                .unwrap();
+        assert!(fresh.prepare(gpu, &snap, true));
+        let fresh_pixels = render(&fresh);
+        assert_eq!(
+            live_pixels.len(),
+            fresh_pixels.len(),
+            "{label}: buffer size mismatch"
+        );
+        if live_pixels != fresh_pixels.as_slice() {
+            let first = live_pixels
+                .iter()
+                .zip(&fresh_pixels)
+                .position(|(a, b)| a != b)
+                .unwrap();
+            let px = first / 4;
+            let x = px as u32 % surface_size.0;
+            let y = px as u32 / surface_size.0;
+            panic!(
+                "{label}: first pixel mismatch at ({x}, {y}) live={:?} fresh={:?}",
+                &live_pixels[px * 4..px * 4 + 4],
+                &fresh_pixels[px * 4..px * 4 + 4]
+            );
+        }
+    };
+
+    let mut terminal = Terminal::new_headless(10, 32);
+    // Populate 10 rows with ANSI foregrounds, one non-default background row, and plain rows.
+    for row in 0..10 {
+        if row == 3 {
+            terminal.put_str(&format!("\x1b[44;37mBG-ROW-{row:02} padded\x1b[0m"));
+        } else if row % 2 == 0 {
+            terminal.put_str(&format!("\x1b[32mLINE-{row:02}\x1b[0m plain"));
+        } else {
+            terminal.put_str(&format!("ROW-{row:02} default"));
+        }
+        if row < 9 {
+            terminal.put_str("\r\n");
+        }
+    }
+    let init = terminal.read_update(Instant::now());
+    let mut pipeline =
+        TerminalRenderPipeline::new_with_shared(gpu, surface_size, shared.clone(), &init).unwrap();
+    assert!(pipeline.prepare(gpu, &init, true));
+    assert!(terminal.acknowledge_update(&init));
+
+    // (a) 1-line live scroll up.
+    terminal.put_str("\r\nSCROLL-A");
+    let upd = terminal.read_update(Instant::now());
+    assert!(pipeline.prepare(gpu, &upd, true));
+    assert!(terminal.acknowledge_update(&upd));
+    assert_matches_fresh("1-line scroll", &terminal, &render(&pipeline));
+
+    // (b) 3-line live scroll up.
+    terminal.put_str("\r\nSCROLL-B1\r\n\x1b[31mSCROLL-B2\x1b[0m\r\nSCROLL-B3");
+    let upd = terminal.read_update(Instant::now());
+    assert!(pipeline.prepare(gpu, &upd, true));
+    assert!(terminal.acknowledge_update(&upd));
+    assert_matches_fresh("3-line scroll", &terminal, &render(&pipeline));
+
+    // (c) Viewport history scroll up(2) then down(1).
+    terminal.command_scroll_up(2);
+    let upd = terminal.read_update(Instant::now());
+    assert!(pipeline.prepare(gpu, &upd, true));
+    assert!(terminal.acknowledge_update(&upd));
+    assert_matches_fresh("viewport scroll up 2", &terminal, &render(&pipeline));
+    terminal.command_scroll_down(1);
+    let upd = terminal.read_update(Instant::now());
+    assert!(pipeline.prepare(gpu, &upd, true));
+    assert!(terminal.acknowledge_update(&upd));
+    assert_matches_fresh("viewport scroll down 1", &terminal, &render(&pipeline));
+    terminal.command_scroll_to_bottom();
+    let upd = terminal.read_update(Instant::now());
+    assert!(pipeline.prepare(gpu, &upd, true));
+    assert!(terminal.acknowledge_update(&upd));
+
+    // (d) Scroll 1 line + in-place edit on row 3.
+    terminal.put_str("\r\nSCROLL-D\x1b[3;1HEDIT");
+    let upd = terminal.read_update(Instant::now());
+    assert!(pipeline.prepare(gpu, &upd, true));
+    assert!(terminal.acknowledge_update(&upd));
+    assert_matches_fresh("scroll+edit", &terminal, &render(&pipeline));
+
+    // (e) Scroll non-default background row completely off-screen (verifies had_spans eviction).
+    for i in 0..10 {
+        terminal.put_str(&format!("\r\nEVICT-{i:02}"));
+        let upd = terminal.read_update(Instant::now());
+        assert!(pipeline.prepare(gpu, &upd, true));
+        assert!(terminal.acknowledge_update(&upd));
+    }
+    assert_matches_fresh("evict bg spans", &terminal, &render(&pipeline));
+}
+
+#[test]
+#[ignore = "gpu: resize+scroll without sync_viewport must not panic and must match fresh pipeline"]
+fn gpu_scroll_ring_handles_resize_plus_scroll_without_sync_viewport() {
+    let (device, queue) = crate::test_gpu::device();
+    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let gpu = TerminalGpuAccess::new(&device, &queue, format);
+    let surface_size = (360u32, 360u32);
+    // Share one font/atlas resource across live and fresh pipelines so both
+    // sample identical DirectWrite glyph bitmaps (avoiding Windows FontCache
+    // cold-start ±1/16 alpha variance on hinted fonts like Courier New) while
+    // keeping all per-pane scroll-ring, instance-buffer, background-span, and
+    // uniform state completely fresh.
+    let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings::default())
+        .expect("test system font");
+    let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
+    let shared = SharedTerminalRenderResources::new(gpu, fonts, metrics).unwrap();
+    let render = |pipeline: &TerminalRenderPipeline| -> Vec<u8> {
+        let target = crate::test_gpu::readback::target(
+            &device,
+            "resize-scroll",
+            surface_size.0,
+            surface_size.1,
+            format,
+        );
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("resize-scroll gpu test pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pipeline.draw(&mut pass);
+        }
+        crate::test_gpu::readback::read(
+            &device,
+            &queue,
+            encoder,
+            &target,
+            crate::test_gpu::readback::Rows::Tight,
+        )
+    };
+    let assert_matches_fresh = |label: &str, terminal: &Terminal, live_pixels: &[u8]| {
+        let snap = terminal.read_update(Instant::now());
+        let mut fresh =
+            TerminalRenderPipeline::new_with_shared(gpu, surface_size, shared.clone(), &snap)
+                .unwrap();
+        assert!(fresh.prepare(gpu, &snap, true));
+        assert_eq!(
+            live_pixels,
+            render(&fresh).as_slice(),
+            "{label}: pixel mismatch"
+        );
+    };
+
+    let mut terminal = Terminal::new_headless(10, 24);
+    for r in 0..10 {
+        terminal.put_str(&format!("\x1b[4{}mR{r:02}\x1b[0m text", (r % 5) + 1));
+        if r < 9 {
+            terminal.put_str("\r\n");
+        }
+    }
+    let init = terminal.read_update(Instant::now());
+    let mut pipeline =
+        TerminalRenderPipeline::new_with_shared(gpu, surface_size, shared.clone(), &init).unwrap();
+    assert!(pipeline.prepare(gpu, &init, true));
+    assert!(terminal.acknowledge_update(&init));
+
+    // Grow 10 -> 12 rows + 1-line scroll without calling sync_viewport.
+    terminal.resize_if_changed(crate::TerminalSize { rows: 12, cols: 24 });
+    terminal.put_str("\r\nGROW-SCROLL");
+    let upd = terminal.read_update(Instant::now());
+    assert!(pipeline.prepare(gpu, &upd, true));
+    assert!(terminal.acknowledge_update(&upd));
+    assert_matches_fresh("10->12 grow+scroll", &terminal, &render(&pipeline));
+
+    // Shrink 12 -> 10 rows + 1-line scroll without calling sync_viewport.
+    terminal.resize_if_changed(crate::TerminalSize { rows: 10, cols: 24 });
+    terminal.put_str("\r\nSHRINK-SCROLL");
+    let upd = terminal.read_update(Instant::now());
+    assert!(pipeline.prepare(gpu, &upd, true));
+    assert!(terminal.acknowledge_update(&upd));
+    assert_matches_fresh("12->10 shrink+scroll", &terminal, &render(&pipeline));
+}
+
+#[test]
+#[ignore = "gpu: self-clipped rounded_clip must clip all terminal layers (AntiAlias and HardEdge)"]
+fn gpu_rounded_clip_clips_all_terminal_layers_including_scrollbar_cursor_selection_and_boxes() {
+    let (device, queue) = crate::test_gpu::device();
+    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let gpu = TerminalGpuAccess::new(&device, &queue, format);
+    let surface_size = (240u32, 160u32);
+
+    let mut terminal = Terminal::new_headless(8, 24);
+    terminal.put_str("\x1b[44;4m┌────────────────────┐\x1b[0m\r\n");
+    for i in 0..16 {
+        terminal.put_str(&format!("\x1b[32;4mSCROLL-{i:02} ───────\x1b[0m\r\n"));
+    }
+    terminal.put_str("\x1b[41;37m└────────────────────┘\x1b[0m");
+    // Scroll slightly so scrollbar thumb is visible along the right edge near corners.
+    terminal.command_scroll_up(4);
+
+    let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings::default())
+        .expect("test system font");
+    let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
+    let init = terminal.read_update(Instant::now());
+    let mut pipeline =
+        TerminalRenderPipeline::new(gpu, surface_size, fonts, metrics, &init).unwrap();
+
+    // Select the visible viewport to exercise selection quads across corners too.
+    let vp_plain = pipeline.viewport();
+    terminal.pointer.set_viewport(vp_plain);
+    for (phase, pos) in [
+        (crate::input::TerminalPointerPhase::Down, (0.0, 0.0)),
+        (crate::input::TerminalPointerPhase::Move, (230.0, 150.0)),
+        (crate::input::TerminalPointerPhase::Up, (230.0, 150.0)),
+    ] {
+        let _ = terminal.handle_event(crate::input::TerminalEvent::Pointer(
+            crate::input::TerminalPointerEvent::new(
+                pos,
+                phase,
+                crate::input::TerminalPointerButton::Left,
+                1,
+            ),
+        ));
+    }
+
+    for hard_edge in [false, true] {
+        let mut vp = vp_plain;
+        vp.rounded_clip = Some(([0.0, 0.0, 240.0, 160.0], [28.0, 28.0, 28.0, 28.0]));
+        vp.rounded_clip_hard_edge = hard_edge;
+        pipeline.sync_viewport(vp, false);
+        let upd = terminal.read_update(Instant::now());
+        assert!(pipeline.prepare(gpu, &upd, true));
+
+        let target = crate::test_gpu::readback::target(
+            &device,
+            "rounded-clip-all-layers",
+            surface_size.0,
+            surface_size.1,
+            format,
+        );
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("rounded-clip-all-layers pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pipeline.draw(&mut pass);
+        }
+        let pixels = crate::test_gpu::readback::read(
+            &device,
+            &queue,
+            encoder,
+            &target,
+            crate::test_gpu::readback::Rows::Tight,
+        );
+        let alpha_at = |x: u32, y: u32| pixels[((y * surface_size.0 + x) * 4 + 3) as usize];
+        // All 4 far corner pixels lie outside radius=28 arc and must have alpha == 0.
+        for (cx, cy) in [
+            (1, 1),
+            (238, 1),
+            (1, 158),
+            (238, 158),
+            (4, 4),
+            (235, 4),
+            (4, 155),
+            (235, 155),
+        ] {
+            assert_eq!(
+                alpha_at(cx, cy),
+                0,
+                "hard_edge={hard_edge}: corner ({cx}, {cy}) leaked outside rounded clip"
+            );
+        }
+        // Center interior pixel must be opaque.
+        assert_eq!(
+            alpha_at(120, 80),
+            255,
+            "hard_edge={hard_edge}: center pixel must remain opaque"
+        );
+        if hard_edge {
+            // HardEdge coverage must be strictly binary (0 or 255) along the corner arc.
+            for y in 0..28u32 {
+                for x in 0..28u32 {
+                    let a = alpha_at(x, y);
+                    assert!(
+                        a == 0 || a == 255,
+                        "hard_edge=true: expected binary alpha at ({x}, {y}), got {a}"
+                    );
+                }
+            }
+        }
+    }
+}

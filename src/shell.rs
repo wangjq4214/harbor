@@ -524,7 +524,14 @@ impl ActiveSession {
             _ => None,
         };
 
-        if self.remote.update_presentation(&self.main_host) || scale_changed {
+        if matches!(
+            &event,
+            WindowEvent::Resized(_)
+                | WindowEvent::ScaleFactorChanged { .. }
+                | WindowEvent::ThemeChanged(_)
+                | WindowEvent::Moved(_)
+        ) && (self.remote.update_presentation(&self.main_host) || scale_changed)
+        {
             merge_wait(
                 &mut wait,
                 self.main_host
@@ -589,7 +596,17 @@ impl ActiveSession {
             merge_wait(&mut wait, self.main_host.request_frame().wait);
         }
         merge_wait(&mut wait, outcome.wait);
-        if let Some(deadline) = self.remote.sync_pane_allocations(&self.main_host) {
+        if !matches!(
+            &event,
+            WindowEvent::RedrawRequested
+                | WindowEvent::ModifiersChanged(_)
+                | WindowEvent::KeyboardInput { .. }
+                | WindowEvent::Ime(_)
+                | WindowEvent::MouseWheel { .. }
+                | WindowEvent::CursorEntered { .. }
+                | WindowEvent::CursorLeft { .. }
+        ) && let Some(deadline) = self.remote.sync_pane_allocations(&self.main_host)
+        {
             merge_wait(&mut wait, Some(ControlFlowEffect::WaitUntil(deadline)));
         }
 

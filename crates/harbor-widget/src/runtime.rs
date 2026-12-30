@@ -63,6 +63,7 @@ struct ExternalRegistry {
     schedules: HashMap<ExternalDrawId, Arc<ExternalScheduleFn>>,
     ime: HashMap<ExternalDrawId, Arc<ExternalImeFn>>,
     damage: HashMap<ExternalDrawId, Arc<ExternalDamageFn>>,
+    self_clipped: hashbrown::HashSet<ExternalDrawId>,
     ime_active: bool,
     /// Tracks per-draw present eligibility for synchronized output.
     eligible: HashMap<ExternalDrawId, bool>,
@@ -87,6 +88,7 @@ impl ExternalRegistry {
         self.schedules.clear();
         self.ime.clear();
         self.damage.clear();
+        self.self_clipped.clear();
         let mut has_conflict = false;
         for regs in self.by_fiber.values() {
             for (id, handler) in &regs.draws {
@@ -101,12 +103,16 @@ impl ExternalRegistry {
             for (id, provider) in &regs.damage {
                 has_conflict |= self.damage.insert(*id, Arc::clone(provider)).is_some();
             }
+            for &id in &regs.self_clipped {
+                self.self_clipped.insert(id);
+            }
         }
         if has_conflict && let Some(root_id) = root_id {
             self.draws.clear();
             self.schedules.clear();
             self.ime.clear();
             self.damage.clear();
+            self.self_clipped.clear();
             scratch.clear();
             scratch.push(root_id);
             while let Some(fiber_id) = scratch.pop() {
@@ -122,6 +128,9 @@ impl ExternalRegistry {
                     }
                     for (id, provider) in &regs.damage {
                         self.damage.insert(*id, Arc::clone(provider));
+                    }
+                    for &id in &regs.self_clipped {
+                        self.self_clipped.insert(id);
                     }
                 }
                 if let Some(fiber) = arena.get(fiber_id) {
@@ -431,13 +440,22 @@ impl Runtime {
         effects.control_flow = control_flow;
         let anim_active = self.animations.anchor_and_check_active(now);
         let anim_settled_edge = self.animations.update_control_flow_state(anim_active);
-        let auto_tone_polling =
-            self.auto_tones.any_transitioning() || self.encoder.has_pending_luminance_readbacks();
-        let auto_tone_settled_edge = self.auto_tones.update_poll_state(auto_tone_polling);
-        if anim_active || auto_tone_polling {
+        let auto_tone_transitioning = self.auto_tones.any_transitioning();
+        let auto_tone_settled_edge = self.auto_tones.update_poll_state(auto_tone_transitioning);
+        if anim_active || auto_tone_transitioning {
             effects.control_flow = Some(ControlFlowEffect::Poll);
         } else if anim_settled_edge || auto_tone_settled_edge {
+            // Always emit Wait on a settled edge so FrameScheduler clears `active`
+            // even if a luminance readback is still in flight.
             effects.control_flow.get_or_insert(ControlFlowEffect::Wait);
+        } else if self.encoder.has_pending_luminance_readbacks() {
+            // Schedule a single 8ms wakeup to poll in-flight GPU luminance readbacks
+            // without promoting the scheduler into continuous `Poll` mode.
+            let luma_wait = ControlFlowEffect::WaitUntil(now + std::time::Duration::from_millis(8));
+            effects.control_flow = Some(match effects.control_flow {
+                Some(existing) => existing.arbitrate(luma_wait),
+                None => luma_wait,
+            });
         }
         effects.merge(self.externals.collect_focused_ime(
             &self.arena,
@@ -993,6 +1011,7 @@ impl Runtime {
                 external_draws: &self.externals.draws,
                 external_damage: &self.externals.damage,
                 external_eligible: &self.externals.eligible,
+                external_self_clipped: &self.externals.self_clipped,
                 auto_tone_darkness: self.auto_tones.darkness_map(),
                 commit,
             },
@@ -1021,6 +1040,7 @@ impl Runtime {
                 external_draws: &self.externals.draws,
                 external_damage: &self.externals.damage,
                 external_eligible: &self.externals.eligible,
+                external_self_clipped: &self.externals.self_clipped,
                 auto_tone_darkness: self.auto_tones.darkness_map(),
                 commit,
             },

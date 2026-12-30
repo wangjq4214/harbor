@@ -130,6 +130,180 @@ fn rejected_shapes_do_not_consume_face_ids() {
 }
 
 #[test]
+fn cjk_rasterization_does_not_initialize_offscreen_resources() {
+    let s = state();
+    for size in [14.0f32, 24.0] {
+        for ch in ['中', '国', '永', 'A'] {
+            let crate::GlyphResolution::Available(key) = s.resolve(ch, size, 0) else {
+                continue;
+            };
+            let (bounds, pixels) = s.rasterize_cjk(key);
+            assert!(bounds.width > 0 && bounds.height > 0, "{ch}@{size}");
+            assert_eq!(pixels.len(), bounds.width * bounds.height);
+        }
+    }
+    let crate::GlyphResolution::Available(space) = s.resolve(' ', 24.0, 0) else {
+        panic!("missing space");
+    };
+    let (bounds, pixels) = s.rasterize_cjk(space);
+    assert_eq!((bounds.width, bounds.height), (0, 0));
+    assert!(pixels.is_empty());
+    assert!(bounds.advance_width > 0.0);
+    assert!(s.sequence.borrow().offscreen.is_none());
+    assert_eq!(s.sequence_cache_stats().offscreen_creations, 0);
+}
+
+#[test]
+fn directwrite_cjk_matches_direct2d_grayscale_exactly() {
+    let s = state();
+    let off = Offscreen::new(&s.session.factory).unwrap();
+    let neutral = unsafe {
+        let defaults = s.session.factory.CreateRenderingParams().unwrap();
+        s.session
+            .factory
+            .CreateCustomRenderingParams(
+                1.0,
+                0.0,
+                0.0,
+                defaults.GetClearTypeLevel(),
+                defaults.GetPixelGeometry(),
+                defaults.GetRenderingMode(),
+                DWRITE_GRID_FIT_MODE_DEFAULT,
+            )
+            .unwrap()
+    };
+
+    let d2d_raster = |key: crate::GlyphKey| -> Option<(crate::GlyphBitmapBounds, Vec<u8>)> {
+        let faces = s.session.faces.borrow();
+        let face = faces.get(key.face_id)?;
+        let glyph = u16::try_from(key.glyph_id.get()).ok()?;
+        let mut metrics = DWRITE_FONT_METRICS::default();
+        unsafe { face.GetMetrics(&mut metrics) };
+        let px = key.size.get();
+        let advance = super::super::design_advance(face, glyph).ok()?
+            * (px / f32::from(metrics.designUnitsPerEm));
+        let side = (2 * (px.ceil() as u32 + 4)).min(SEQUENCE_TILE_SIDE);
+        let bx = side / 4;
+        let by = side * 3 / 4;
+        let region = D2D_RECT_U {
+            left: 0,
+            top: 0,
+            right: side,
+            bottom: side,
+        };
+        let run = RunGuard(DWRITE_GLYPH_RUN {
+            fontFace: std::mem::ManuallyDrop::new(Some(face.clone())),
+            fontEmSize: px,
+            glyphCount: 1,
+            glyphIndices: &glyph,
+            glyphAdvances: &advance,
+            ..Default::default()
+        });
+        unsafe {
+            let brush = off
+                .context
+                .CreateSolidColorBrush(&rgba_color([255; 4]), None)
+                .unwrap();
+            let saved = off.context.GetTextRenderingParams().ok();
+            off.context.SetTextRenderingParams(&neutral);
+            off.context.BeginDraw();
+            off.context.Clear(Some(&D2D1_COLOR_F::default()));
+            off.context.DrawGlyphRun(
+                Vector2 {
+                    X: bx as f32,
+                    Y: by as f32,
+                },
+                &run.0,
+                None,
+                &brush,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+            off.context.EndDraw(None, None).unwrap();
+            off.context.SetTextRenderingParams(saved.as_ref());
+            off.readback
+                .CopyFromBitmap(None, &off.target, Some(&region))
+                .unwrap();
+            let mapped = off.readback.Map(D2D1_MAP_OPTIONS_READ).unwrap();
+            let side_usize = side as usize;
+            let (mut left, mut top, mut right, mut bottom) = (side_usize, side_usize, 0, 0);
+            for y in 0..side_usize {
+                let row = std::slice::from_raw_parts(
+                    mapped.bits.add(y * mapped.pitch as usize),
+                    side_usize * 4,
+                );
+                for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
+                    if pixel[3] != 0 {
+                        left = left.min(x);
+                        top = top.min(y);
+                        right = right.max(x + 1);
+                        bottom = y + 1;
+                    }
+                }
+            }
+            if left == side_usize {
+                off.readback.Unmap().unwrap();
+                return None;
+            }
+            let width = right - left;
+            let height = bottom - top;
+            let mut pixels = Vec::with_capacity(width * height);
+            for y in top..bottom {
+                let row = std::slice::from_raw_parts(
+                    mapped.bits.add(y * mapped.pitch as usize + left * 4),
+                    width * 4,
+                );
+                pixels.extend(row.as_chunks::<4>().0.iter().map(|p| p[3]));
+            }
+            off.readback.Unmap().unwrap();
+            Some((
+                crate::GlyphBitmapBounds {
+                    width,
+                    height,
+                    bearing_x: left as i32 - bx as i32,
+                    bearing_y: by as i32 - bottom as i32,
+                    advance_width: advance,
+                },
+                pixels,
+            ))
+        }
+    };
+
+    let mut checked = 0usize;
+    for size in [14.0f32, 18.0, 24.0] {
+        for ch in ['中', '国', '永', '赢'] {
+            let crate::GlyphResolution::Available(key) = s.resolve(ch, size, 0) else {
+                continue;
+            };
+            let Some((expected_bounds, expected_pixels)) = d2d_raster(key) else {
+                continue;
+            };
+            let (actual_bounds, actual_pixels) = s.rasterize_cjk(key);
+            assert_eq!(
+                (
+                    actual_bounds.width,
+                    actual_bounds.height,
+                    actual_bounds.bearing_x,
+                    actual_bounds.bearing_y,
+                ),
+                (
+                    expected_bounds.width,
+                    expected_bounds.height,
+                    expected_bounds.bearing_x,
+                    expected_bounds.bearing_y,
+                ),
+                "bounds mismatch for '{ch}'@{size}"
+            );
+            assert_eq!(
+                actual_pixels, expected_pixels,
+                "pixel mismatch for '{ch}'@{size}"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "expected at least one installed CJK glyph");
+}
+
+#[test]
 fn controlled_native_unavailability_is_cached_then_invalidated() {
     let s = state();
     s.sequence.borrow_mut().offscreen_failed = true;

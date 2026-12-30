@@ -108,10 +108,18 @@ impl Background {
         palette: Palette,
         staging: &mut Vec<ColoredInstance>,
     ) -> Self {
+        let is_srgb_premul_bg = gpu.format().is_srgb() && viewport.rounded_clip.is_some();
         let viewport_uniform = gpu::ViewportUniformBuffer::new(
             gpu.device(),
             viewport_layout,
-            gpu::ViewportUniform::from_viewport(viewport),
+            gpu::ViewportUniform::from_viewport_ext(
+                viewport,
+                0,
+                0,
+                0,
+                is_srgb_premul_bg,
+                gpu.format().is_srgb(),
+            ),
         );
         let initial_cap = 16usize;
         let instance_buffer =
@@ -369,7 +377,18 @@ impl Background {
         tint: [f32; 4],
         staging: &mut Vec<ColoredInstance>,
     ) {
-        self.viewport_uniform.sync(gpu, viewport);
+        let is_srgb_premul_bg = gpu.format().is_srgb() && viewport.rounded_clip.is_some();
+        self.viewport_uniform.sync_uniform(
+            gpu,
+            gpu::ViewportUniform::from_viewport_ext(
+                viewport,
+                0,
+                0,
+                0,
+                is_srgb_premul_bg,
+                gpu.format().is_srgb(),
+            ),
+        );
         let resized = snap.rows != self.rows || snap.cols != self.cols;
         let metrics_key = cell_metrics_key(viewport);
         let metrics_changed = metrics_key != self.last_cell_metrics;
@@ -397,12 +416,116 @@ impl Background {
             return;
         }
 
-        // Collect unique dirty rows in ascending order.
-        let mut dirty_rows: Vec<usize> = dirty_ranges
+        let dirty_rows: Vec<usize> = dirty_ranges
             .iter()
             .filter(|r| r.row < snap.rows && r.start_col < r.end_col)
             .map(|r| r.row)
             .collect();
+        self.prepare_dirty_rows(gpu, snap, dirty_rows, viewport, full_rect_dirty, staging);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn prepare_scrolled_with_staging(
+        &mut self,
+        gpu: TerminalGpuAccess<'_>,
+        snap: &TerminalSnapshot,
+        delta: i64,
+        dirty_rows: &[usize],
+        viewport: &RenderViewport,
+        tint: [f32; 4],
+        staging: &mut Vec<ColoredInstance>,
+    ) {
+        if snap.rows != self.rows
+            || snap.cols != self.cols
+            || cell_metrics_key(viewport) != self.last_cell_metrics
+            || self.dirty
+        {
+            self.prepare_with_dirty_and_staging(gpu, snap, &[], viewport, tint, staging);
+            return;
+        }
+        let is_srgb_premul_bg = gpu.format().is_srgb() && viewport.rounded_clip.is_some();
+        self.viewport_uniform.sync_uniform(
+            gpu,
+            gpu::ViewportUniform::from_viewport_ext(
+                viewport,
+                0,
+                0,
+                0,
+                is_srgb_premul_bg,
+                gpu.format().is_srgb(),
+            ),
+        );
+        let alloc_size_changed = viewport.allocation_size != self.last_allocation_size;
+        let tint_changed = tint != self.tint;
+        if tint_changed {
+            self.tint = tint;
+        }
+        let full_rect_dirty = alloc_size_changed || tint_changed;
+        let dy = -(delta as f32) * viewport.line_height;
+        let k = delta.unsigned_abs() as usize;
+        let rows = self.row_spans.len();
+        let had_spans = self.non_default_span_count > 0;
+        if k > 0 && k < rows {
+            if delta > 0 {
+                self.row_spans.rotate_left(k);
+                for spans in &mut self.row_spans[rows - k..rows] {
+                    spans.clear();
+                }
+            } else {
+                self.row_spans.rotate_right(k);
+                for spans in &mut self.row_spans[..k] {
+                    spans.clear();
+                }
+            }
+            for spans in &mut self.row_spans {
+                for inst in spans.iter_mut() {
+                    inst.rect[1] += dy;
+                    inst.rect[3] += dy;
+                }
+            }
+            let any_surviving_spans = self.row_spans.iter().any(|s| !s.is_empty());
+            if any_surviving_spans || had_spans {
+                // Any surviving non-default span shifted Y; rebuild offsets & upload once.
+                for &row in dirty_rows {
+                    if row < snap.rows {
+                        staging.clear();
+                        Self::build_row_rle_spans(row, snap, viewport, &self.palette, staging);
+                        self.row_spans[row].clear();
+                        self.row_spans[row].extend_from_slice(staging);
+                    }
+                }
+                let mut offset = 0usize;
+                for row in 0..self.row_spans.len() {
+                    self.row_offsets[row] = offset;
+                    offset += self.row_spans[row].len();
+                }
+                self.non_default_span_count = offset;
+                self.pack_and_upload_all(gpu, viewport, staging);
+                self.last_allocation_size = viewport.allocation_size;
+                self.dirty = false;
+                return;
+            }
+        }
+        // Fast path when all surviving rows have default background (common shell scroll).
+        self.prepare_dirty_rows(
+            gpu,
+            snap,
+            dirty_rows.to_vec(),
+            viewport,
+            full_rect_dirty,
+            staging,
+        );
+    }
+
+    fn prepare_dirty_rows(
+        &mut self,
+        gpu: TerminalGpuAccess<'_>,
+        snap: &TerminalSnapshot,
+        mut dirty_rows: Vec<usize>,
+        viewport: &RenderViewport,
+        full_rect_dirty: bool,
+        staging: &mut Vec<ColoredInstance>,
+    ) {
         dirty_rows.sort_unstable();
         dirty_rows.dedup();
 
@@ -637,6 +760,8 @@ mod tests {
             allocation_origin: (50.0, 30.0),
             allocation_size: (200, 100),
             surface_size: (800, 600),
+            rounded_clip: None,
+            rounded_clip_hard_edge: false,
         };
         let tint = [0.36, 0.20, 0.08, 0.25];
 
