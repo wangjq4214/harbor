@@ -226,7 +226,7 @@ fn terminal_size_uses_external_rounding_and_shared_grid_rules() {
     let size = terminal_size_from_allocation(rect, 1.5, (1200, 900), &metrics).unwrap();
     let physical_width = 151.0_f32;
     let physical_height = 77.0_f32;
-    let padding = 2.0 * harbor_config::TEXT_PADDING;
+    let padding = 2.0 * harbor_config::TEXT_PADDING * 1.5;
     assert_eq!(
         size.cols,
         ((physical_width - padding) / 10.0).floor() as usize
@@ -957,6 +957,18 @@ fn ime_anchor_position_tracks_cursor_without_preedit_and_clamps() {
     assert_eq!(
         ime_anchor_position(None, (99, 99), 3, 10, &viewport),
         (112.0, (8.0 + pad + 2.0 * 20.0).min(68.0))
+    );
+
+    // At 2.0x DPI, both padding and metrics scale cleanly into physical pixels.
+    let mut metrics_2x = metrics;
+    metrics_2x.cell_width *= 2.0;
+    metrics_2x.line_height *= 2.0;
+    let target_2x = RenderTarget::new_with_scale((24.0, 16.0), (200, 120), (1600, 1200), 2.0);
+    let viewport_2x = RenderViewport::from_target(target_2x, &metrics_2x);
+    let pad_2x = harbor_config::TEXT_PADDING * 2.0;
+    assert_eq!(
+        ime_anchor_position(None, (3, 1), 3, 10, &viewport_2x),
+        (24.0 + pad_2x + 3.0 * 20.0, 16.0 + pad_2x + 40.0)
     );
 }
 
