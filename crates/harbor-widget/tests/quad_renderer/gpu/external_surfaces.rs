@@ -968,7 +968,7 @@ fn should_preserve_underlapping_shadow_and_background_in_rounded_external_corner
                             .unwrap()
                             .try_offset(Point::new(0.0, 1.0))
                             .unwrap()
-                            .try_blur_radius(2.0)
+                            .try_blur_radius(4.0)
                             .unwrap(),
                     ),
             )

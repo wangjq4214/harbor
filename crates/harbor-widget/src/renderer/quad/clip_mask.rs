@@ -120,7 +120,7 @@ impl QuadRenderer {
         let layout = &self.bind_group_layout;
         let paint_buffer = &self.paint_buffer;
         let clip_mask = self.clip_mask.get_or_insert_with(|| {
-            let shader = Self::create_shader(device);
+            let shader = Self::create_shader(device, false);
             let pipeline_layout = Self::create_pipeline_layout(device, layout);
             let pipeline = Self::create_quad_pipeline(
                 device,

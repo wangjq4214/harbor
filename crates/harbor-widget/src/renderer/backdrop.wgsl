@@ -90,6 +90,9 @@ fn coverage(p: vec2<f32>, rect: vec4<f32>, radii: vec4<f32>, mode: u32) -> f32 {
 fn straight(color: vec4<f32>) -> vec3<f32> {
     return color.rgb / max(color.a, 0.00001);
 }
+fn ign_dither(pos: vec2<f32>) -> f32 {
+    return (fract(52.9829189 * fract(dot(floor(pos), vec2<f32>(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+}
 fn to_srgb(v: vec3<f32>) -> vec3<f32> {
     return select(12.92 * v, 1.055 * pow(max(v, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.4)) - 0.055, v > vec3<f32>(0.0031308));
 }
@@ -628,6 +631,16 @@ fn glass_composite_at(abs_pos: vec2<f32>) -> vec4<f32> {
         );
     }
 
+    if glass_mask > 0.001 {
+        let d = ign_dither(abs_pos);
+        let lo = 1.0 / 255.0;
+        let hi = 254.0 / 255.0;
+        rgb = vec3<f32>(
+            select(rgb.r, clamp(rgb.r + d, 0.0, 1.0), rgb.r > lo && rgb.r < hi),
+            select(rgb.g, clamp(rgb.g + d, 0.0, 1.0), rgb.g > lo && rgb.g < hi),
+            select(rgb.b, clamp(rgb.b + d, 0.0, 1.0), rgb.b > lo && rgb.b < hi),
+        );
+    }
     if srgb_attachment {
         rgb = to_linear(rgb);
     }
@@ -782,6 +795,29 @@ fn progressive_blur_at(abs_pos: vec2<f32>) -> vec4<f32> {
         }
     }
 
+    if t > 0.001 && acc.a > 0.0001 {
+        let srgb_attachment = (prog.clip_meta.w & 2u) != 0u;
+        let d = ign_dither(abs_pos);
+        let lo = 1.0 / 255.0;
+        let hi = 254.0 / 255.0;
+        if srgb_attachment {
+            var s = to_srgb(clamp(straight(acc), vec3<f32>(0.0), vec3<f32>(1.0)));
+            s = vec3<f32>(
+                select(s.r, clamp(s.r + d, 0.0, 1.0), s.r > lo && s.r < hi),
+                select(s.g, clamp(s.g + d, 0.0, 1.0), s.g > lo && s.g < hi),
+                select(s.b, clamp(s.b + d, 0.0, 1.0), s.b > lo && s.b < hi),
+            );
+            acc = vec4<f32>(clamp(to_linear(s) * acc.a, vec3<f32>(0.0), vec3<f32>(acc.a)), acc.a);
+        } else {
+            var s = clamp(straight(acc), vec3<f32>(0.0), vec3<f32>(1.0));
+            s = vec3<f32>(
+                select(s.r, clamp(s.r + d, 0.0, 1.0), s.r > lo && s.r < hi),
+                select(s.g, clamp(s.g + d, 0.0, 1.0), s.g > lo && s.g < hi),
+                select(s.b, clamp(s.b + d, 0.0, 1.0), s.b > lo && s.b < hi),
+            );
+            acc = vec4<f32>(clamp(s * acc.a, vec3<f32>(0.0), vec3<f32>(acc.a)), acc.a);
+        }
+    }
     return mix(before, acc, mask);
 }
 

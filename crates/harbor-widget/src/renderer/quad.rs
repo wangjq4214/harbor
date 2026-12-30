@@ -329,9 +329,14 @@ impl QuadRenderer {
         }
     }
 
-    fn create_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
+    fn create_shader(device: &wgpu::Device, is_srgb: bool) -> wgpu::ShaderModule {
+        let srgb_const = if is_srgb {
+            "const TARGET_IS_SRGB: bool = true;"
+        } else {
+            "const TARGET_IS_SRGB: bool = false;"
+        };
         let shader_source = format!(
-            "{}\n{GPU_CLIP_WGSL}\n{QUAD_SHADER}",
+            "{srgb_const}\n{}\n{GPU_CLIP_WGSL}\n{QUAD_SHADER}",
             super::ROUNDED_CLIP_WGSL
         );
         device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -364,7 +369,7 @@ impl QuadRenderer {
         let identity_order_buffer = Self::create_identity_order_buffer(device, instance_capacity);
         let paint_order_buffer =
             Self::create_order_buffer(device, "widget-quad-paint-order", instance_capacity);
-        let shader = Self::create_shader(device);
+        let shader = Self::create_shader(device, format.is_srgb());
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("widget-quad-bind-layout"),
             entries: &[
