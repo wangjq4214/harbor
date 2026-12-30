@@ -54,7 +54,7 @@ Terminal content uses top-level `[font]`; application UI / chrome (tab rail, com
 | Option | Type / accepted values | Default | Startup invalid-value recovery |
 | --- | --- | --- | --- |
 | `font.family` | Nonempty trimmed string without NUL; requested system family, not a font-file path | Omitted: Windows monospace primary selection | System selection |
-| `font.size` | Finite integer/float, inclusive **6–144** | `24.0` | `24.0` |
+| `font.size` | Finite integer/float, inclusive **6–144** (logical dp, scaled by monitor DPI) | `16.0` | `16.0` |
 | `font.fallback` | Array of nonempty trimmed strings without NUL; ordered fallback families | `[]` | `[]` |
 | `font.ui.family` | Nonempty trimmed string without NUL; requested system UI family | Omitted: OS default UI primary font | System UI selection |
 | `font.ui.size` | Finite integer/float, inclusive **8–32** (logical dp) | `14.0` | `14.0` |

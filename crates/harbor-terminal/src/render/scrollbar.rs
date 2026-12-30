@@ -145,10 +145,10 @@ fn color_bits(color: [f32; 4]) -> [u32; 4] {
 }
 
 /// Computes the uniform data for the scrollbar shader.
-fn compute_uniform(rect: Option<[f32; 4]>) -> ScrollbarUniform {
+fn compute_uniform(rect: Option<[f32; 4]>, scale_factor: f32) -> ScrollbarUniform {
     ScrollbarUniform {
         rect: rect.unwrap_or([0.0; 4]),
-        corner_radius: SCROLLBAR_BORDER_RADIUS,
+        corner_radius: SCROLLBAR_BORDER_RADIUS * scale_factor,
         _padding: [0.0; 3],
     }
 }
@@ -180,6 +180,8 @@ struct ScrollbarUploadKey {
     allocation_height: u32,
     /// Track padding in pixels, stored as `f32::to_bits`.
     padding_bits: u32,
+    /// Display scale factor governing thumb/margin/radius scaling, stored as `f32::to_bits`.
+    scale_factor_bits: u32,
     /// Full surface width in physical pixels (NDC projection).
     surface_width: u32,
     /// Full surface height in physical pixels (NDC projection).
@@ -203,6 +205,7 @@ impl ScrollbarUploadKey {
             allocation_width: viewport.allocation_size.0,
             allocation_height: viewport.allocation_size.1,
             padding_bits: viewport.padding.to_bits(),
+            scale_factor_bits: viewport.effective_scale_factor().to_bits(),
             surface_width: viewport.surface_size.0,
             surface_height: viewport.surface_size.1,
             pass_color_bits: color_bits(palette.normal[2].components()),
@@ -267,7 +270,7 @@ impl Scrollbar {
         let mark_vertex_buffer =
             gpu::create_packed_colored_vertex_buffer(gpu.device(), &initial_mark_vertices);
 
-        let initial_uniform = compute_uniform(rect);
+        let initial_uniform = compute_uniform(rect, viewport.effective_scale_factor());
         let uniform_buffer = gpu
             .device()
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -405,7 +408,7 @@ impl Scrollbar {
         let vertices = build_vertices(rect, viewport);
         gpu.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
 
-        let uniform = compute_uniform(rect);
+        let uniform = compute_uniform(rect, viewport.effective_scale_factor());
         gpu.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
 
         let mark_vertices = build_mark_vertices(
@@ -628,6 +631,41 @@ mod tests {
             key,
             ScrollbarUploadKey::from_snapshot(&snap, Palette::default(), &different_padding)
         );
+
+        let mut different_scale = viewport;
+        different_scale.scale_factor = 2.0;
+        assert_ne!(
+            key,
+            ScrollbarUploadKey::from_snapshot(&snap, Palette::default(), &different_scale)
+        );
+    }
+
+    #[test]
+    fn scrollbar_geometry_and_corner_radius_scale_with_dpi() {
+        let mut terminal = Terminal::new_headless(2, 5);
+        terminal.put_str("1\n2\n3\n4\n5\n");
+        let snap = terminal.snapshot();
+
+        let mut vp_1x = full_surface_viewport(800, 600);
+        vp_1x.scale_factor = 1.0;
+        let mut vp_2x = RenderViewport::with_surface(20.0, 40.0, (1600, 1200), (1600, 1200));
+        vp_2x.padding = harbor_config::TEXT_PADDING * 2.0;
+        vp_2x.scale_factor = 2.0;
+
+        let [l1, _, r1, _] = compute_thumb_rect(&snap, &vp_1x).unwrap();
+        let [l2, t2, r2, b2] = compute_thumb_rect(&snap, &vp_2x).unwrap();
+        assert!(((r1 - l1) - SCROLLBAR_WIDTH).abs() < 0.01);
+        assert!(((r2 - l2) - SCROLLBAR_WIDTH * 2.0).abs() < 0.01);
+        assert!(((800.0 - r1) - SCROLLBAR_MARGIN).abs() < 0.01);
+        assert!(((1600.0 - r2) - SCROLLBAR_MARGIN * 2.0).abs() < 0.01);
+
+        let hit_2x = hit_test(&snap, &vp_2x, ((l2 + r2) * 0.5, (t2 + b2) * 0.5));
+        assert!(matches!(hit_2x, ScrollbarHit::Thumb { .. }));
+
+        let u1 = compute_uniform(Some([l1, 0.0, r1, 20.0]), vp_1x.effective_scale_factor());
+        let u2 = compute_uniform(Some([l2, 0.0, r2, 40.0]), vp_2x.effective_scale_factor());
+        assert_eq!(u1.corner_radius, SCROLLBAR_BORDER_RADIUS);
+        assert_eq!(u2.corner_radius, SCROLLBAR_BORDER_RADIUS * 2.0);
     }
 
     #[test]

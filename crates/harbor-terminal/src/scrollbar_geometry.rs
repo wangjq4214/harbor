@@ -69,20 +69,21 @@ impl ScrollbarGeometry {
         if !track_height.is_finite() || track_height <= 0.0 {
             return None;
         }
+        let scale = viewport.effective_scale_factor();
         let total_rows = metrics.rows + metrics.scroll_count;
         let thumb_height = ((metrics.rows as f32 / total_rows as f32) * track_height)
-            .max(SCROLLBAR_MIN_THUMB_HEIGHT)
+            .max(SCROLLBAR_MIN_THUMB_HEIGHT * scale)
             .min(track_height);
         let scroll_fraction =
             (1.0 - (metrics.view_offset as f32 / metrics.scroll_count as f32)).clamp(0.0, 1.0);
         let thumb_top = track_top + scroll_fraction * (track_height - thumb_height);
-        let right = origin_x + alloc_w - SCROLLBAR_MARGIN;
+        let right = origin_x + alloc_w - SCROLLBAR_MARGIN * scale;
         Some(Self {
             track_top,
             thumb_height,
             track_bottom,
             thumb_rect: [
-                right - SCROLLBAR_WIDTH,
+                right - SCROLLBAR_WIDTH * scale,
                 thumb_top,
                 right,
                 thumb_top + thumb_height,
@@ -105,7 +106,8 @@ pub(crate) fn compute_mark_rect_metrics(
         .ok()?
         .min(total_rows.saturating_sub(1));
     let track_height = geometry.track_bottom - geometry.track_top;
-    let mark_height = SCROLLBAR_MARK_HEIGHT.min(track_height);
+    let scale = viewport.effective_scale_factor();
+    let mark_height = (SCROLLBAR_MARK_HEIGHT * scale).min(track_height);
     let center_y = geometry.track_top
         + ((row_index as f32 + 0.5) / total_rows as f32).clamp(0.0, 1.0) * track_height;
     let top = (center_y - mark_height * 0.5)
@@ -148,7 +150,8 @@ pub(crate) fn hit_test_metrics_with_marks(
         };
         let center_y = (rect[1] + rect[3]) * 0.5;
         let dy = (point.1 - center_y).abs();
-        let half_hit = SCROLLBAR_MARK_HIT_HALF_HEIGHT.max((rect[3] - rect[1]) * 0.5);
+        let half_hit = (SCROLLBAR_MARK_HIT_HALF_HEIGHT * viewport.effective_scale_factor())
+            .max((rect[3] - rect[1]) * 0.5);
         if dy > half_hit {
             continue;
         }
