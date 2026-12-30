@@ -159,6 +159,48 @@ impl Default for MenuRuntimeState {
     }
 }
 
+impl MenuRuntimeState {
+    fn reset_closed(&mut self) {
+        self.open = false;
+        self.submenu_path.clear();
+        self.active_index = None;
+        self.press_drag_active = false;
+        self.dragged_into_menu = false;
+        self.type_ahead.clear();
+        self.type_ahead_at = None;
+    }
+
+    fn pop_submenu(&mut self) -> bool {
+        if self.submenu_path.pop().is_some() {
+            self.active_index = None;
+            self.type_ahead.clear();
+            self.type_ahead_at = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn activate_entry(
+        &mut self,
+        entries: &[GlassMenuEntry],
+        idx: usize,
+    ) -> Option<MenuStepOutcome> {
+        let outcome =
+            step_menu_activation(entries, &mut self.submenu_path, &mut self.active_index, idx)?;
+        match &outcome {
+            MenuStepOutcome::EnteredSubmenu => {
+                self.type_ahead.clear();
+                self.type_ahead_at = None;
+            }
+            MenuStepOutcome::ActivatedLeaf(_) => {
+                self.reset_closed();
+            }
+        }
+        Some(outcome)
+    }
+}
+
 fn resolve_submenu<'a>(
     root: &'a [GlassMenuEntry],
     path: &[usize],
@@ -788,9 +830,9 @@ impl Component for GlassMenu {
         let st_back = state.clone();
         let on_back: Rc<dyn Fn()> = Rc::new(move || {
             let mut next = st_back.read().clone();
-            next.submenu_path.pop();
-            next.active_index = None;
-            st_back.set(next);
+            if next.pop_submenu() {
+                st_back.set(next);
+            }
         });
 
         let st_act = state.clone();
@@ -798,19 +840,9 @@ impl Component for GlassMenu {
         let on_open_change_act = self.on_open_change.clone();
         let on_activate_index: Rc<dyn Fn(usize)> = Rc::new(move |idx| {
             let mut next = st_act.read().clone();
-            match step_menu_activation(
-                &entries_act,
-                &mut next.submenu_path,
-                &mut next.active_index,
-                idx,
-            ) {
+            match next.activate_entry(&entries_act, idx) {
                 Some(MenuStepOutcome::EnteredSubmenu) => st_act.set(next),
                 Some(MenuStepOutcome::ActivatedLeaf(cb)) => {
-                    next.open = false;
-                    next.submenu_path.clear();
-                    next.active_index = None;
-                    next.press_drag_active = false;
-                    next.dragged_into_menu = false;
                     st_act.set(next);
                     if let Some(on_open) = &on_open_change_act {
                         on_open(false);
@@ -907,13 +939,10 @@ impl GlassMenuSurface {
     }
 
     fn set_open(&self, next: &mut MenuRuntimeState, open: bool, dismissed: bool) {
-        next.open = open;
-        if !open {
-            next.submenu_path.clear();
-            next.active_index = None;
-            next.press_drag_active = false;
-            next.dragged_into_menu = false;
-            next.type_ahead.clear();
+        if open {
+            next.open = true;
+        } else {
+            next.reset_closed();
         }
         if let Some(cb) = &self.on_open_change {
             cb(open);
@@ -924,21 +953,14 @@ impl GlassMenuSurface {
     }
 
     fn activate_entry(&self, next: &mut MenuRuntimeState, idx: usize) -> Option<Rc<dyn Fn()>> {
-        match step_menu_activation(
-            &self.entries,
-            &mut next.submenu_path,
-            &mut next.active_index,
-            idx,
-        ) {
-            Some(MenuStepOutcome::EnteredSubmenu) => {
-                next.type_ahead.clear();
-                None
-            }
-            Some(MenuStepOutcome::ActivatedLeaf(cb)) => {
-                self.set_open(next, false, false);
+        match next.activate_entry(&self.entries, idx)? {
+            MenuStepOutcome::EnteredSubmenu => None,
+            MenuStepOutcome::ActivatedLeaf(cb) => {
+                if let Some(on_open) = &self.on_open_change {
+                    on_open(false);
+                }
                 cb
             }
-            None => None,
         }
     }
 }
@@ -1006,6 +1028,7 @@ impl AnyView for GlassMenuSurface {
                     }
                     PointerPhase::Move if open && (next.press_drag_active || in_menu) => {
                         if in_menu {
+                            let prev = next.clone();
                             let (cur_entries, _) =
                                 resolve_submenu(&self.entries, &next.submenu_path);
                             let has_back = !next.submenu_path.is_empty();
@@ -1021,8 +1044,11 @@ impl AnyView for GlassMenuSurface {
                                     next.active_index = Some(idx);
                                 }
                             }
-                            self.state.set(next);
-                            if self.state.read().press_drag_active {
+                            let press_drag_active = next.press_drag_active;
+                            if next != prev {
+                                self.state.set(next);
+                            }
+                            if press_drag_active {
                                 return EventHandled::Handled;
                             }
                         }
@@ -1039,8 +1065,7 @@ impl AnyView for GlassMenuSurface {
                             let rel_y = local.y - self.menu_rect.min.y;
                             match hit_test_menu_row(cur_entries, has_back, rel_y) {
                                 Err(()) => {
-                                    next.submenu_path.pop();
-                                    next.active_index = None;
+                                    next.pop_submenu();
                                 }
                                 Ok(Some(idx)) => {
                                     callback = self.activate_entry(&mut next, idx);
@@ -1139,16 +1164,7 @@ impl AnyView for GlassMenuSurface {
                             false
                         }
                     }
-                    Key::ArrowLeft => {
-                        if !next.submenu_path.is_empty() {
-                            next.submenu_path.pop();
-                            next.active_index = None;
-                            next.type_ahead.clear();
-                            true
-                        } else {
-                            false
-                        }
-                    }
+                    Key::ArrowLeft => next.pop_submenu(),
                     Key::Enter | Key::NumpadEnter | Key::Space => {
                         if let Some(idx) = next.active_index {
                             callback = self.activate_entry(&mut next, idx);

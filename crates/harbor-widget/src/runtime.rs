@@ -78,6 +78,26 @@ impl ExternalRegistry {
         self.by_fiber.remove(&id).is_some()
     }
 
+    fn insert_registrations(&mut self, regs: &ExternalRegistrations) -> bool {
+        let mut has_conflict = false;
+        for (id, handler) in &regs.draws {
+            has_conflict |= self.draws.insert(*id, Arc::clone(handler)).is_some();
+        }
+        for (id, schedule) in &regs.schedules {
+            has_conflict |= self.schedules.insert(*id, Arc::clone(schedule)).is_some();
+        }
+        for (id, provider) in &regs.ime {
+            has_conflict |= self.ime.insert(*id, Arc::clone(provider)).is_some();
+        }
+        for (id, provider) in &regs.damage {
+            has_conflict |= self.damage.insert(*id, Arc::clone(provider)).is_some();
+        }
+        for &id in &regs.self_clipped {
+            self.self_clipped.insert(id);
+        }
+        has_conflict
+    }
+
     fn rebuild_maps(
         &mut self,
         arena: &FiberArena,
@@ -90,22 +110,9 @@ impl ExternalRegistry {
         self.damage.clear();
         self.self_clipped.clear();
         let mut has_conflict = false;
-        for regs in self.by_fiber.values() {
-            for (id, handler) in &regs.draws {
-                has_conflict |= self.draws.insert(*id, Arc::clone(handler)).is_some();
-            }
-            for (id, schedule) in &regs.schedules {
-                has_conflict |= self.schedules.insert(*id, Arc::clone(schedule)).is_some();
-            }
-            for (id, provider) in &regs.ime {
-                has_conflict |= self.ime.insert(*id, Arc::clone(provider)).is_some();
-            }
-            for (id, provider) in &regs.damage {
-                has_conflict |= self.damage.insert(*id, Arc::clone(provider)).is_some();
-            }
-            for &id in &regs.self_clipped {
-                self.self_clipped.insert(id);
-            }
+        let by_fiber = std::mem::take(&mut self.by_fiber);
+        for regs in by_fiber.values() {
+            has_conflict |= self.insert_registrations(regs);
         }
         if has_conflict && let Some(root_id) = root_id {
             self.draws.clear();
@@ -116,28 +123,15 @@ impl ExternalRegistry {
             scratch.clear();
             scratch.push(root_id);
             while let Some(fiber_id) = scratch.pop() {
-                if let Some(regs) = self.by_fiber.get(&fiber_id) {
-                    for (id, handler) in &regs.draws {
-                        self.draws.insert(*id, Arc::clone(handler));
-                    }
-                    for (id, schedule) in &regs.schedules {
-                        self.schedules.insert(*id, Arc::clone(schedule));
-                    }
-                    for (id, provider) in &regs.ime {
-                        self.ime.insert(*id, Arc::clone(provider));
-                    }
-                    for (id, provider) in &regs.damage {
-                        self.damage.insert(*id, Arc::clone(provider));
-                    }
-                    for &id in &regs.self_clipped {
-                        self.self_clipped.insert(id);
-                    }
+                if let Some(regs) = by_fiber.get(&fiber_id) {
+                    let _ = self.insert_registrations(regs);
                 }
                 if let Some(fiber) = arena.get(fiber_id) {
                     scratch.extend(fiber.children.iter().rev().copied());
                 }
             }
         }
+        self.by_fiber = by_fiber;
     }
 
     fn collect_schedule(&mut self, now: Instant) -> RuntimeEffects {
