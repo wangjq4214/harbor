@@ -7,7 +7,7 @@ use crate::render::RenderViewport;
 
 /// Display-space selection clamped to the visible rows and columns of a snapshot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct VisibleSelection {
+pub struct VisibleSelection {
     pub start_row: usize,
     pub start_col: usize,
     pub end_row: usize,
@@ -16,7 +16,7 @@ pub(super) struct VisibleSelection {
 }
 
 impl VisibleSelection {
-    pub(super) fn from_snapshot(snap: &TerminalSnapshot, bounds: SelectionBounds) -> Option<Self> {
+    pub fn from_snapshot(snap: &TerminalSnapshot, bounds: SelectionBounds) -> Option<Self> {
         if snap.rows == 0 || snap.cols == 0 {
             return None;
         }
@@ -77,7 +77,7 @@ impl VisibleSelection {
 
     /// Emits half-open `DirtyRange` entries for every display row whose selection
     /// coverage differs between `prev` and `next`.
-    pub(super) fn push_delta_dirty_ranges(
+    pub fn push_delta_dirty_ranges(
         prev: Option<Self>,
         next: Option<Self>,
         rows: usize,

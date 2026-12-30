@@ -148,6 +148,80 @@ pub fn compute_premultiplied_luma(
     }
 }
 
+/// Format-aware premultiplied luminance helper used by [`crate::renderer::BackdropRenderer`].
+///
+/// When `is_srgb` is `true`, RGB channels are linearized from sRGB before dividing by alpha
+/// and converted back to perceptual sRGB luminance, avoiding the mid-alpha overestimate from
+/// treating sRGB-encoded premultiplied samples as linear.
+pub(crate) fn compute_premultiplied_luma_for_format(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    padded_bytes_per_row: u32,
+    is_bgra: bool,
+    is_srgb: bool,
+) -> Option<f32> {
+    if !is_srgb {
+        return compute_premultiplied_luma(bytes, width, height, padded_bytes_per_row, is_bgra);
+    }
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let row_stride = padded_bytes_per_row as usize;
+    let row_bytes = (width as usize).checked_mul(4)?;
+    if row_stride < row_bytes {
+        return None;
+    }
+    let srgb_to_lin = |c: f64| -> f64 {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let lin_to_srgb = |c: f64| -> f64 {
+        let c = c.clamp(0.0, 1.0);
+        if c <= 0.0031308 {
+            12.92 * c
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        }
+    };
+    let mut sum_luma = 0.0f64;
+    let mut sum_alpha = 0.0f64;
+    for y in 0..height as usize {
+        let row_start = y.checked_mul(row_stride)?;
+        let row_end = row_start.checked_add(row_bytes)?;
+        if row_end > bytes.len() {
+            return None;
+        }
+        let row = &bytes[row_start..row_end];
+        for px in row.as_chunks::<4>().0 {
+            let (r_u8, g_u8, b_u8, a_u8) = if is_bgra {
+                (px[2], px[1], px[0], px[3])
+            } else {
+                (px[0], px[1], px[2], px[3])
+            };
+            let a = f64::from(a_u8) / 255.0;
+            if a <= 1e-4 {
+                continue;
+            }
+            let r = srgb_to_lin(f64::from(r_u8) / 255.0);
+            let g = srgb_to_lin(f64::from(g_u8) / 255.0);
+            let b = srgb_to_lin(f64::from(b_u8) / 255.0);
+            // sRGB render targets store encode_srgb(straight_linear * alpha), so after
+            // srgb_to_lin the channels are already linear premultiplied by alpha.
+            sum_luma += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            sum_alpha += a;
+        }
+    }
+    if sum_alpha <= 1e-4 {
+        Some(0.0)
+    } else {
+        Some(lin_to_srgb(sum_luma / sum_alpha).clamp(0.0, 1.0) as f32)
+    }
+}
+
 /// Per-surface hysteresis and `0.3 s` `darkness` transition state machine.
 #[derive(Clone, Debug)]
 pub struct AutoToneState {
@@ -451,5 +525,21 @@ mod tests {
         let half_white = [0u8, 0, 0, 0, 128, 128, 128, 128];
         let luma = compute_premultiplied_luma(&half_white, 2, 1, 8, true).unwrap();
         assert!((luma - 1.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn premultiplied_luma_for_srgb_linearizes_without_double_alpha_multiply() {
+        // On an sRGB target, 50% alpha over white stores encode_srgb(0.5) ≈ 188 in RGB, 128 in A.
+        let px = [188u8, 188, 188, 128];
+        let luma = compute_premultiplied_luma_for_format(&px, 1, 1, 4, true, true).unwrap();
+        assert!(
+            (luma - 1.0).abs() < 0.03,
+            "sRGB premul 50% white should unpremultiply near 1.0, got {luma}"
+        );
+        // Same bytes treated as linear unorm exceed alpha and clamp to 1.0.
+        let mid_gray = [128u8, 128, 128, 255];
+        let luma_srgb =
+            compute_premultiplied_luma_for_format(&mid_gray, 1, 1, 4, true, true).unwrap();
+        assert!((luma_srgb - 0.5).abs() < 0.02, "got {luma_srgb}");
     }
 }
