@@ -113,6 +113,8 @@ pub struct TextRenderer {
     staging: Vec<GlyphInstance>,
     /// Maps SceneItem id → `(start_instance, count)`.
     id_to_offset: std::collections::BTreeMap<u64, (u32, u32)>,
+    /// Maps SceneItem id → conservative logical bounding rect covering all placed glyphs.
+    id_to_bounds: std::collections::HashMap<u64, Rect>,
 }
 
 impl TextRenderer {
@@ -288,6 +290,7 @@ impl TextRenderer {
             instance_capacity,
             staging: Vec::new(),
             id_to_offset: std::collections::BTreeMap::new(),
+            id_to_bounds: std::collections::HashMap::new(),
         }
     }
 
@@ -316,6 +319,7 @@ impl TextRenderer {
         self.ensure_instance_capacity(required);
 
         self.id_to_offset.clear();
+        self.id_to_bounds.clear();
         self.staging.clear();
         self.staging.reserve(required as usize);
         self.clip_buffer.reset();
@@ -342,6 +346,25 @@ impl TextRenderer {
                     viewport,
                 );
                 self.id_to_offset.insert(item.id, (start, count));
+                let mut min_x = f32::INFINITY;
+                let mut min_y = f32::INFINITY;
+                let mut max_x = f32::NEG_INFINITY;
+                let mut max_y = f32::NEG_INFINITY;
+                for g in &self.staging[start as usize..] {
+                    min_x = min_x.min(g.logical_origin[0]);
+                    min_y = min_y.min(g.logical_origin[1]);
+                    max_x = max_x.max(g.logical_origin[0] + g.logical_size[0]);
+                    max_y = max_y.max(g.logical_origin[1] + g.logical_size[1]);
+                }
+                if min_x.is_finite() && max_x >= min_x && max_y >= min_y {
+                    self.id_to_bounds.insert(
+                        item.id,
+                        Rect {
+                            min: Point::new(min_x, min_y),
+                            max: Point::new(max_x, max_y),
+                        },
+                    );
+                }
             }
         }
 
@@ -361,11 +384,20 @@ impl TextRenderer {
         }
     }
 
+    /// Returns `true` when `item_id` currently owns a prepared glyph range.
+    pub(crate) fn contains_item_id(&self, item_id: u64) -> bool {
+        self.id_to_offset.contains_key(&item_id)
+    }
+
     /// Returns `(start, end)` instance range for a prepared text item.
     pub(crate) fn range_of(&self, item_id: u64) -> Option<(u32, u32)> {
         self.id_to_offset
             .get(&item_id)
             .map(|&(start, count)| (start, start + count))
+    }
+    /// Returns the logical bounding rectangle covering a prepared text item's glyphs.
+    pub(crate) fn bounds_of(&self, item_id: u64) -> Option<Rect> {
+        self.id_to_bounds.get(&item_id).copied()
     }
 
     /// Draws a contiguous range of glyph instances `[start, end)` in one draw call.
