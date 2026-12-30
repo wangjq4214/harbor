@@ -415,21 +415,8 @@ impl ServerState {
                 self.send_pending_resumes();
             }
             ClientMessage::ResumeAllRecords => {
-                let ids: Vec<u64> = self
-                    .workspace
-                    .pending_resume_dtos()
-                    .into_iter()
-                    .map(|r| r.id)
-                    .collect();
-                let mut any_launched = false;
-                let mut errors = Vec::new();
-                for id in ids {
-                    match self.workspace.launch_resume_record(id, &self.control_tx) {
-                        Ok(Some(_)) => any_launched = true,
-                        Ok(None) => {}
-                        Err(err) => errors.push(format!("{err:#}")),
-                    }
-                }
+                let (any_launched, errors) =
+                    self.workspace.launch_all_resume_records(&self.control_tx);
                 if any_launched {
                     self.broadcast_topology_or_close(true, false);
                 }
@@ -635,17 +622,6 @@ impl ServerState {
         }
     }
 
-    pub(super) fn handle_tray_check_for_updates(&mut self) {
-        self.start_update_check();
-    }
-
-    pub(super) fn handle_tray_switch_channel(
-        &mut self,
-        channel: harbor_ipc::protocol::UpdateChannelDto,
-    ) {
-        self.start_update_channel_switch(channel);
-    }
-
     pub(super) fn handle_update_event(&mut self, event: UpdateWorkerEvent) -> bool {
         match event {
             UpdateWorkerEvent::CheckCompleted {
@@ -689,7 +665,7 @@ impl ServerState {
                 }
                 false
             }
-            UpdateWorkerEvent::DownloadFinished { result, .. } => {
+            UpdateWorkerEvent::DownloadFinished { result } => {
                 match self.updater.handle_download_finished(result) {
                     Ok(()) => {
                         self.begin_shutdown();

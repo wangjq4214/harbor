@@ -469,12 +469,7 @@ impl ServerWorkspace {
             self.retire_session(session_id, true);
             return (true, false);
         }
-        let Some(tab_idx) = self
-            .topology
-            .tabs
-            .iter()
-            .position(|t| t.panes.iter().any(|p| p.session_id == session_id))
-        else {
+        let Some(tab_idx) = self.topology.find_tab_index_by_session(session_id) else {
             return (false, self.topology.tabs.is_empty());
         };
         self.retire_session(session_id, true);

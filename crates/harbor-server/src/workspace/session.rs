@@ -390,7 +390,8 @@ impl ServerWorkspace {
                 .active_tab
                 .and_then(|active| self.topology.tabs.iter().find(|t| t.id == active))
                 .is_some_and(|tab| tab.panes.iter().any(|p| p.session_id == session_id));
-        let is_focused_pane = !is_scratchpad && self.active_session_id() == Some(session_id);
+        let is_focused_pane =
+            !is_scratchpad && self.topology.active_session_id() == Some(session_id);
         let pane_actively_viewed = client_attached && client_window_focused && is_focused_pane;
         let osc52_policy = self.settings.clipboard.osc52_write;
 

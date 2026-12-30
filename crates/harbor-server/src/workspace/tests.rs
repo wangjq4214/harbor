@@ -3485,13 +3485,13 @@ fn multi_pane_severity_rollup_and_next_attention_pane_expands_collapsed_groups()
             .unwrap()
             .collapsed
     );
-    assert_eq!(ws.active_session_id(), Some(s2));
+    assert_eq!(ws.topology.active_session_id(), Some(s2));
     assert!(!ws.sessions[&s2].needs_attention);
 
     // Next cycle moves to sibling pane s3 in pre-order and clears its attention.
     assert!(ws.next_attention_pane());
     assert_eq!(ws.topology.active_tab, Some(tab2));
-    assert_eq!(ws.active_session_id(), Some(s3));
+    assert_eq!(ws.topology.active_session_id(), Some(s3));
     assert!(!ws.sessions[&s3].needs_attention);
 
     // No remaining attention panes -> no-op.
@@ -3680,7 +3680,7 @@ fn cooperative_multi_pane_search_orders_wraps_scrolls_and_expands_collapsed_grou
         now,
     );
     assert!(step1.topology_changed);
-    assert_eq!(ws.active_session_id(), Some(s1b));
+    assert_eq!(ws.topology.active_session_id(), Some(s1b));
 
     let step2 = ws.search_query(
         s1b,
@@ -3692,7 +3692,7 @@ fn cooperative_multi_pane_search_orders_wraps_scrolls_and_expands_collapsed_grou
     );
     assert!(step2.topology_changed);
     assert_eq!(ws.topology.active_tab, Some(tab2));
-    assert_eq!(ws.active_session_id(), Some(s2));
+    assert_eq!(ws.topology.active_session_id(), Some(s2));
     assert!(
         !ws.topology
             .groups
@@ -3713,7 +3713,7 @@ fn cooperative_multi_pane_search_orders_wraps_scrolls_and_expands_collapsed_grou
         now,
     );
     assert!(step3.topology_changed);
-    assert_eq!(ws.active_session_id(), Some(s1));
+    assert_eq!(ws.topology.active_session_id(), Some(s1));
 
     // Wrap backward to s2.
     let prev = ws.search_query(
@@ -3725,7 +3725,7 @@ fn cooperative_multi_pane_search_orders_wraps_scrolls_and_expands_collapsed_grou
         now,
     );
     assert!(prev.topology_changed);
-    assert_eq!(ws.active_session_id(), Some(s2));
+    assert_eq!(ws.topology.active_session_id(), Some(s2));
 }
 
 #[test]

@@ -599,6 +599,28 @@ impl ServerWorkspace {
         }
     }
 
+    /// Launches all currently pending resume records, returning `(any_launched, error_messages)`.
+    pub fn launch_all_resume_records(
+        &mut self,
+        wake_tx: &mpsc::Sender<ServerControl>,
+    ) -> (bool, Vec<String>) {
+        let ids: Vec<u64> = self
+            .pending_resume_dtos()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        let mut any_launched = false;
+        let mut errors = Vec::new();
+        for id in ids {
+            match self.launch_resume_record(id, wake_tx) {
+                Ok(Some(_)) => any_launched = true,
+                Ok(None) => {}
+                Err(err) => errors.push(format!("{err:#}")),
+            }
+        }
+        (any_launched, errors)
+    }
+
     /// Auto-resumes persisted pending records eligible under `[resume].policy = "allowlist"`.
     pub fn run_startup_auto_resumes(&mut self, wake_tx: &mpsc::Sender<ServerControl>) {
         let eligible_ids = self.resume.eligible_auto_resume_ids(&self.settings.resume);

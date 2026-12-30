@@ -92,28 +92,7 @@ impl ServerWorkspace {
                 Ok(true)
             }
             GroupActionDto::Delete { group_id } => {
-                let Some(pos) = self.topology.groups.iter().position(|g| g.id == group_id) else {
-                    return Err(anyhow!("tab group {} does not exist", group_id.0));
-                };
-                let removed = self.topology.groups.remove(pos);
-                let mut member_ids = Vec::new();
-                for tab in &mut self.topology.tabs {
-                    if tab.group_id == Some(group_id) {
-                        tab.group_id = None;
-                        member_ids.push(tab.id);
-                    }
-                }
-                let mut next_rail =
-                    Vec::with_capacity(self.topology.rail_order.len() + member_ids.len());
-                for item in std::mem::take(&mut self.topology.rail_order) {
-                    if item == RailItemDto::Group(group_id) {
-                        next_rail.extend(member_ids.iter().copied().map(RailItemDto::Tab));
-                    } else {
-                        next_rail.push(item);
-                    }
-                }
-                self.topology.rail_order = next_rail;
-                self.topology.normalize_tab_order();
+                let removed = self.topology.delete_group(group_id)?;
                 if removed.persistent {
                     self.sync_persisted_groups();
                 }
@@ -124,19 +103,12 @@ impl ServerWorkspace {
                 group_id,
                 index,
             } => {
-                let Some(tab_pos) = self.topology.tabs.iter().position(|t| t.id == tab_id) else {
+                if let Some(gid) = group_id {
+                    let _ = self.topology.require_group(gid)?;
+                }
+                let Some((_prev_idx, mut tab)) = self.topology.remove_tab(tab_id) else {
                     return Err(anyhow!("tab {} does not exist", tab_id.0));
                 };
-                if let Some(gid) = group_id {
-                    let _ = self.require_group(gid)?;
-                }
-                let prev_group = self.topology.tabs[tab_pos].group_id;
-                if prev_group.is_none() {
-                    self.topology
-                        .rail_order
-                        .retain(|item| *item != RailItemDto::Tab(tab_id));
-                }
-                let mut tab = self.topology.tabs.remove(tab_pos);
                 tab.group_id = group_id;
                 self.topology.insert_tab_at(tab, group_id, index);
                 Ok(true)

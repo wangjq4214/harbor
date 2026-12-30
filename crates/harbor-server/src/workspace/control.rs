@@ -16,7 +16,6 @@ use harbor_terminal::input::{
 };
 
 use super::launch::validate_explicit_directory;
-use super::pane_tree::collect_preorder;
 use super::{DEFAULT_COLS, DEFAULT_ROWS, ServerWorkspace};
 use crate::runtime::ServerControl;
 
@@ -52,12 +51,10 @@ impl ServerWorkspace {
         target_pane: Option<PaneIdDto>,
     ) -> Result<(TabIdDto, PaneIdDto, SessionIdDto)> {
         if let Some(pane_id) = target_pane {
-            for tab in &self.topology.tabs {
-                if let Some(pane) = tab.panes.iter().find(|p| p.id == pane_id) {
-                    return Ok((tab.id, pane.id, pane.session_id));
-                }
-            }
-            return Err(anyhow!("pane {} does not exist", pane_id.0));
+            let Some((tab_id, session_id)) = self.topology.find_pane(pane_id) else {
+                return Err(anyhow!("pane {} does not exist", pane_id.0));
+            };
+            return Ok((tab_id, pane_id, session_id));
         }
 
         let Some(active_tab_id) = self.topology.active_tab else {
@@ -87,11 +84,13 @@ impl ServerWorkspace {
             .iter()
             .map(|tab| {
                 let is_active_tab = self.topology.active_tab == Some(tab.id);
-                let mut ordered_panes = Vec::with_capacity(tab.panes.len());
-                collect_preorder(&tab.tree, &mut ordered_panes);
-                let panes: Vec<ControlPaneDto> = ordered_panes
-                    .into_iter()
-                    .filter_map(|(pane_id, session_id)| {
+                let summary = self.tab_status_summary(tab);
+                let panes: Vec<ControlPaneDto> = tab
+                    .panes
+                    .iter()
+                    .filter_map(|pane| {
+                        let pane_id = pane.id;
+                        let session_id = pane.session_id;
                         let session = self.sessions.get(&session_id)?;
                         let focused = pane_id == tab.focused_pane;
                         let size = session.committed_size();
@@ -121,22 +120,16 @@ impl ServerWorkspace {
                         })
                     })
                     .collect();
-                let focused_pane_info = panes.iter().find(|p| p.focused);
-                let title = focused_pane_info
-                    .map(|p| p.title.clone())
-                    .unwrap_or_else(|| "Harbor".to_owned());
-                let unread = panes.iter().any(|p| p.unread);
-                let needs_attention = panes.iter().any(|p| p.needs_attention);
                 ControlTabDto {
                     id: tab.id,
                     group_id: tab.group_id,
-                    title,
+                    title: summary.title,
                     active: is_active_tab,
                     focused_pane: tab.focused_pane,
                     maximized_pane: tab.maximized_pane,
                     broadcast_input: tab.broadcast_input,
-                    unread,
-                    needs_attention,
+                    unread: summary.unread,
+                    needs_attention: summary.needs_attention,
                     panes,
                 }
             })
@@ -158,15 +151,15 @@ impl ServerWorkspace {
         wake_tx: &mpsc::Sender<ServerControl>,
     ) -> Result<ControlSpawnResult> {
         if let Some(gid) = group_id {
-            let _ = self.require_group(gid)?;
+            let _ = self.topology.require_group(gid)?;
         }
         let explicit_dir = directory.map(validate_explicit_directory).transpose()?;
-        let effective_group = group_id.or_else(|| self.active_tab_group());
+        let effective_group = group_id.or_else(|| self.topology.active_tab_group());
 
         let (cmd, profile_key) = if let Some(pid) = profile_id {
             let (cmd, _) = self.resolve_profile_launch_in_group(
                 pid,
-                self.active_session_id(),
+                self.topology.active_session_id(),
                 effective_group,
                 explicit_dir.as_deref(),
             )?;

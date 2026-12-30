@@ -6,18 +6,26 @@ use std::time::Instant;
 use anyhow::Result;
 use harbor_config::ProfileId;
 use harbor_ipc::protocol::{
-    GroupIdDto, PaneIdDto, RailItemDto, ScratchpadSummaryDto, SessionIdDto, TabActionDto, TabIdDto,
+    GroupIdDto, PaneIdDto, ScratchpadSummaryDto, SessionIdDto, TabActionDto, TabIdDto,
     TabSummaryDto, WorkspaceTopologyDto,
 };
 use harbor_pty::ShellCommand;
 use harbor_terminal::TerminalSize;
 use harbor_terminal::events::{ProgramStatusKind, ProgressState};
 
-use super::pane_tree::collect_preorder;
 use super::{
     DEFAULT_COLS, DEFAULT_ROWS, ServerSession, ServerTab, ServerTabGroup, ServerWorkspace,
 };
 use crate::runtime::ServerControl;
+
+pub(super) struct TabStatusSummary {
+    pub(super) title: String,
+    pub(super) unread: bool,
+    pub(super) needs_attention: bool,
+    pub(super) command_status: Option<harbor_terminal::events::CommandStatus>,
+    pub(super) progress: ProgressState,
+    pub(super) program_status: Option<ProgramStatusKind>,
+}
 
 impl ServerWorkspace {
     /// Creates a new tab running the configured default shell (or `override_command`).
@@ -49,7 +57,7 @@ impl ServerWorkspace {
         wake_tx: &mpsc::Sender<ServerControl>,
     ) -> Result<(TabIdDto, PaneIdDto, SessionIdDto)> {
         if let Some(gid) = group_id {
-            let _ = self.require_group(gid)?;
+            let _ = self.topology.require_group(gid)?;
         }
         let size = self.active_tab_session_size().unwrap_or(TerminalSize {
             rows: DEFAULT_ROWS,
@@ -76,12 +84,42 @@ impl ServerWorkspace {
     }
 
     pub(super) fn active_tab_session_size(&self) -> Option<TerminalSize> {
-        let sid = self.active_session_id()?;
+        let sid = self.topology.active_session_id()?;
         self.sessions.get(&sid).map(|s| s.size)
     }
 
-    pub(super) fn active_session_id(&self) -> Option<SessionIdDto> {
-        self.topology.active_session_id()
+    pub(super) fn tab_status_summary(&self, tab: &ServerTab) -> TabStatusSummary {
+        let focused_session = tab
+            .panes
+            .iter()
+            .find(|p| p.id == tab.focused_pane)
+            .and_then(|p| self.sessions.get(&p.session_id));
+        let title = focused_session
+            .map(|s| s.title.clone())
+            .unwrap_or_else(|| "Harbor".to_owned());
+        let command_status = focused_session.and_then(ServerSession::effective_command_status);
+        let progress = focused_session
+            .map(|s| s.progress)
+            .unwrap_or(ProgressState::Hidden);
+        let mut program_status = None;
+        let mut needs_attention = false;
+        let mut unread = false;
+        for pane in &tab.panes {
+            if let Some(session) = self.sessions.get(&pane.session_id) {
+                program_status =
+                    ProgramStatusKind::merge_active(program_status, session.program_status);
+                needs_attention |= session.needs_attention;
+                unread |= session.unread;
+            }
+        }
+        TabStatusSummary {
+            title,
+            unread,
+            needs_attention,
+            command_status,
+            progress,
+            program_status,
+        }
     }
 
     pub(super) fn retire_session(&mut self, session_id: SessionIdDto, discard_resume: bool) {
@@ -105,15 +143,9 @@ impl ServerWorkspace {
 
     /// Closes `tab_id` and retires all of its sessions. Returns `true` if 0 tabs remain.
     pub fn close_tab(&mut self, tab_id: TabIdDto) -> bool {
-        let Some(idx) = self.topology.tabs.iter().position(|t| t.id == tab_id) else {
+        let Some((idx, tab)) = self.topology.remove_tab(tab_id) else {
             return self.topology.tabs.is_empty();
         };
-        let tab = self.topology.tabs.remove(idx);
-        if tab.group_id.is_none() {
-            self.topology
-                .rail_order
-                .retain(|item| *item != RailItemDto::Tab(tab_id));
-        }
         for pane in tab.panes {
             self.retire_session(pane.session_id, true);
         }
@@ -177,7 +209,7 @@ impl ServerWorkspace {
     }
 
     pub fn clear_active_pane_attention(&mut self) -> bool {
-        let Some(sid) = self.active_session_id() else {
+        let Some(sid) = self.topology.active_session_id() else {
             return false;
         };
         self.sessions
@@ -188,12 +220,7 @@ impl ServerWorkspace {
     /// Focuses the pane owning `session_id`, expanding a collapsed group if needed,
     /// and clears its `unread` and `needs_attention` flags.
     pub fn focus_session(&mut self, session_id: SessionIdDto) -> bool {
-        let Some(tab_idx) = self
-            .topology
-            .tabs
-            .iter()
-            .position(|t| t.panes.iter().any(|p| p.session_id == session_id))
-        else {
+        let Some(tab_idx) = self.topology.find_tab_index_by_session(session_id) else {
             return false;
         };
         let (tab_id, group_id, tab_changed) = {
@@ -231,10 +258,8 @@ impl ServerWorkspace {
     pub fn next_attention_pane(&mut self) -> bool {
         let mut ordered = Vec::new();
         for tab in &self.topology.tabs {
-            let mut leaves = Vec::new();
-            collect_preorder(&tab.tree, &mut leaves);
-            for (pane_id, session_id) in leaves {
-                ordered.push((tab.id, pane_id, session_id));
+            for pane in &tab.panes {
+                ordered.push((tab.id, pane.id, pane.session_id));
             }
         }
         if ordered.is_empty() {
@@ -270,7 +295,7 @@ impl ServerWorkspace {
         // Returns (topology_changed, last_tab_closed)
         match action {
             TabActionDto::New => {
-                let active_group = self.active_tab_group();
+                let active_group = self.topology.active_tab_group();
                 let _ = self.create_tab_in_group(active_group, None, wake_tx)?;
                 Ok((true, false))
             }
@@ -346,43 +371,18 @@ impl ServerWorkspace {
             .tabs
             .iter()
             .map(|tab| {
-                let focused_session = tab
-                    .panes
-                    .iter()
-                    .find(|p| p.id == tab.focused_pane)
-                    .and_then(|p| self.sessions.get(&p.session_id));
-                let title = focused_session
-                    .map(|s| s.title.clone())
-                    .unwrap_or_else(|| "Harbor".to_owned());
-                let command_status =
-                    focused_session.and_then(ServerSession::effective_command_status);
-                let progress = focused_session
-                    .map(|s| s.progress)
-                    .unwrap_or(ProgressState::Hidden);
-                let mut program_status = None;
-                let mut needs_attention = false;
-                for pane in &tab.panes {
-                    if let Some(session) = self.sessions.get(&pane.session_id) {
-                        program_status =
-                            ProgramStatusKind::merge_active(program_status, session.program_status);
-                        needs_attention |= session.needs_attention;
-                    }
-                }
-                let unread = tab
-                    .panes
-                    .iter()
-                    .any(|p| self.sessions.get(&p.session_id).is_some_and(|s| s.unread));
+                let summary = self.tab_status_summary(tab);
                 TabSummaryDto {
                     id: tab.id,
                     group_id: tab.group_id,
-                    title,
+                    title: summary.title,
                     focused_pane: tab.focused_pane,
                     maximized_pane: tab.maximized_pane,
-                    unread,
-                    command_status,
-                    progress,
-                    program_status,
-                    needs_attention,
+                    unread: summary.unread,
+                    command_status: summary.command_status,
+                    progress: summary.progress,
+                    program_status: summary.program_status,
+                    needs_attention: summary.needs_attention,
                     broadcast_input: tab.broadcast_input,
                     tree: tab.tree.to_dto(&|session_id| {
                         self.sessions.get(&session_id).is_some_and(|session| {
@@ -421,6 +421,7 @@ impl ServerWorkspace {
 
     pub fn active_window_title(&self) -> String {
         if let Some(session) = self
+            .topology
             .active_session_id()
             .and_then(|sid| self.sessions.get(&sid))
         {

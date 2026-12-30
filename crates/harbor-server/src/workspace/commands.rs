@@ -37,11 +37,7 @@ fn effective_session_flavor(session: &super::ServerSession) -> super::path_escap
 
 impl ServerWorkspace {
     fn broadcast_target_sessions(&self, session_id: SessionIdDto) -> Vec<SessionIdDto> {
-        if let Some(tab) = self
-            .topology
-            .tabs
-            .iter()
-            .find(|t| t.panes.iter().any(|p| p.session_id == session_id))
+        if let Some(tab) = self.topology.find_tab_by_session(session_id)
             && tab.broadcast_input
             && tab.panes.len() > 1
             && tab.maximized_pane.is_none()
@@ -138,12 +134,7 @@ impl ServerWorkspace {
         pane_id: harbor_ipc::protocol::PaneIdDto,
         paths: &[String],
     ) -> Result<bool> {
-        let Some(session_id) = self.topology.tabs.iter().find_map(|tab| {
-            tab.panes
-                .iter()
-                .find(|p| p.id == pane_id)
-                .map(|p| p.session_id)
-        }) else {
+        let Some((_, session_id)) = self.topology.find_pane(pane_id) else {
             return Ok(false);
         };
         let flavor = {

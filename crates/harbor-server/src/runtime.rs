@@ -597,9 +597,9 @@ fn run_server_loop(
             ServerControl::TrayFocusSession(session_id) => {
                 state.handle_tray_focus_session(session_id);
             }
-            ServerControl::TrayCheckForUpdates => state.handle_tray_check_for_updates(),
+            ServerControl::TrayCheckForUpdates => state.start_update_check(),
             ServerControl::TraySwitchChannel(channel) => {
-                state.handle_tray_switch_channel(channel);
+                state.start_update_channel_switch(channel);
             }
             ServerControl::UpdateEvent(event) => {
                 if state.handle_update_event(*event) {
