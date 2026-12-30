@@ -5,10 +5,7 @@ use harbor_app::{
     command::{AppCommand, AppCommandRequest},
     workspace::{ResolvedAppearance, WorkspaceUiController},
 };
-use harbor_widget::{
-    BuildCx, Button, Column, ComponentExt as _, CrossAxisAlignment, Icon, LucideIcon,
-    MainAxisAlignment, Row, Separator, View,
-};
+use harbor_widget::prelude::*;
 
 pub(crate) fn panel(
     cx: &mut BuildCx,

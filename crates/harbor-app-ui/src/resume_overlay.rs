@@ -5,14 +5,10 @@ use crate::appearance::{
     design_system::{self as design, ControlRole, ProductTokens, TextRole},
 };
 use harbor_app::command::{AppCommand, AppCommandRequest};
-use harbor_app::resume_overlay::{ResumeOverlayState, ResumeRecordView};
+use harbor_app::overlay::resume::{ResumeOverlayState, ResumeRecordView};
 use harbor_app::workspace::{ResolvedAppearance, WorkspaceUiController};
-use harbor_widget::{
-    ActionHandler, ActionOutcome, BuildCx, Button, ClipBehavior, Column, ComponentExt as _,
-    ControlStyle, CrossAxisAlignment, DecoratedBox, Dispatcher, Expanded, Flexible, Icon,
-    IntoChildView as _, KeyChord, LucideIcon, MainAxisAlignment, Modifiers, Padding, Row,
-    ScrollView, Separator, ShortcutMap, TextLabel, View, ext::Key,
-};
+use harbor_widget::ext::Key;
+use harbor_widget::prelude::*;
 
 pub(crate) fn render_with_appearance(
     _cx: &mut BuildCx,
@@ -251,11 +247,14 @@ mod tests {
     use std::time::Instant;
 
     use crate::workspace::tab_workspace;
-    use harbor_app::resume_overlay::ResumeRecordView;
-    use harbor_app::tab_manager::{PaneBinding, PaneId, SessionId, TabId, TabSnapshot};
+    use harbor_app::overlay::resume::ResumeRecordView;
+    use harbor_app::tab_model::{PaneBinding, PaneId, SessionId, TabId, TabSnapshot};
     use harbor_app::terminal_view::TerminalWidgetBridge;
     use harbor_app::workspace::WorkspaceUiController;
-    use harbor_widget::{renderer::Viewport, runtime::Runtime, scene::primitive::ExternalDrawId};
+    use harbor_widget::{
+        ext::{ExternalDrawId, Viewport},
+        runtime::Runtime,
+    };
 
     #[test]
     #[allow(clippy::arc_with_non_send_sync)]
@@ -274,7 +273,7 @@ mod tests {
             working_directory: None,
             shell_integration: None,
             command_status: None,
-            progress: harbor_app::tab_manager::ProgressState::Hidden,
+            progress: harbor_app::tab_model::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
             active: true,

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tracing_appender::non_blocking::WorkerGuard;
+pub use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::filter::{EnvFilter, LevelFilter};
 
 pub const DEFAULT_MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
@@ -18,12 +18,69 @@ pub const CRASH_FILE_SUFFIX: &str = ".log";
 pub const MAX_CRASH_DETAILS_BYTES: usize = 64 * 1024;
 
 /// Binary-specific naming and report header configuration.
+#[derive(Clone, Copy)]
 pub struct DiagnosticsProfile {
     pub log_file_name: &'static str,
     pub crash_file_prefix: &'static str,
     pub report_header: &'static str,
     pub service_name: &'static str,
     pub version: &'static str,
+}
+
+/// Process-scoped diagnostics state binding a [`DiagnosticsProfile`] to its
+/// active log directory slot and crash-file sequence counter.
+pub struct DiagnosticsContext {
+    profile: DiagnosticsProfile,
+    active_log_dir: OnceLock<Option<PathBuf>>,
+    crash_sequence: AtomicU64,
+}
+
+impl DiagnosticsContext {
+    pub const fn new(profile: DiagnosticsProfile) -> Self {
+        Self {
+            profile,
+            active_log_dir: OnceLock::new(),
+            crash_sequence: AtomicU64::new(0),
+        }
+    }
+
+    pub const fn profile(&self) -> &DiagnosticsProfile {
+        &self.profile
+    }
+
+    pub fn active_log_dir(&self) -> Option<PathBuf> {
+        active_log_dir(&self.active_log_dir)
+    }
+
+    pub fn init_tracing(&self) -> WorkerGuard {
+        init_tracing(&self.profile, &self.active_log_dir)
+    }
+
+    pub fn init_tracing_with_dir(
+        &self,
+        dir_result: Result<PathBuf, String>,
+    ) -> (WorkerGuard, Option<PathBuf>, Option<String>) {
+        init_tracing_with_dir(&self.profile, dir_result)
+    }
+
+    pub fn persist_crash_record_in_dir(
+        &self,
+        dir: &Path,
+        category: &str,
+        summary: &str,
+        details: &str,
+        max_files: usize,
+    ) -> Option<PathBuf> {
+        persist_crash_record_in_dir(
+            &self.profile,
+            &self.crash_sequence,
+            dir,
+            category,
+            summary,
+            details,
+            max_files,
+        )
+    }
 }
 
 /// Resolves Harbor's log directory (`cwd` in debug builds, `~/.harbor/` in release builds).
@@ -432,4 +489,72 @@ fn log_level() -> LevelFilter {
 /// Release builds keep only warnings and errors.
 fn log_level() -> LevelFilter {
     LevelFilter::WARN
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rolling_file_writer_rotates_within_bounds() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut writer =
+            RollingFileWriter::open(temp.path().to_path_buf(), "test.log", 64, 2).unwrap();
+        for i in 0..12 {
+            let line = format!("entry-{i:02}-payload-0123456789\n");
+            writer.write_all(line.as_bytes()).unwrap();
+        }
+        writer.flush().unwrap();
+
+        assert!(temp.path().join("test.log").exists());
+        assert!(temp.path().join("test.log.1").exists());
+        assert!(temp.path().join("test.log.2").exists());
+        assert!(!temp.path().join("test.log.3").exists());
+    }
+
+    #[test]
+    fn utc_formatting_and_utf8_truncation_are_sound() {
+        let t = UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        assert_eq!(format_utc_compact(t), "20231114-221320Z");
+        assert_eq!(format_utc_iso(t), "2023-11-14T22:13:20Z");
+
+        let s = "abc中def";
+        assert_eq!(truncate_utf8(s, 4), "abc");
+        assert_eq!(truncate_utf8(s, 6), "abc中");
+    }
+
+    #[test]
+    fn diagnostics_context_prunes_crash_records_and_writes_redaction_header() {
+        static CTX: DiagnosticsContext = DiagnosticsContext::new(DiagnosticsProfile {
+            log_file_name: "unit.log",
+            crash_file_prefix: "crash-unit-",
+            report_header: "Unit Crash Report",
+            service_name: "unit",
+            version: "0.0.0",
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let mut paths = Vec::new();
+        for i in 0..4 {
+            let p = CTX
+                .persist_crash_record_in_dir(
+                    temp.path(),
+                    "panic",
+                    &format!("fault #{i}"),
+                    "body",
+                    2,
+                )
+                .unwrap();
+            paths.push(p);
+        }
+        let retained: Vec<_> = fs::read_dir(temp.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert_eq!(retained.len(), 2);
+        assert!(!paths[0].exists());
+        assert!(!paths[1].exists());
+        let body = fs::read_to_string(&paths[3]).unwrap();
+        assert!(body.contains("Unit Crash Report"));
+        assert!(body.contains("redaction:"));
+    }
 }

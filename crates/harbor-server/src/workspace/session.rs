@@ -207,13 +207,7 @@ impl ServerWorkspace {
         let mut command = command.clone();
         command.inject_osc7577_token = self.should_inject_osc7577_token(command.program.as_deref());
         command.pane_id = pane_id.map(|id| id.0);
-        let endpoints = PtyEndpoints::spawn_shell(
-            harbor_pty::TerminalSize {
-                rows: size.rows,
-                cols: size.cols,
-            },
-            &command,
-        )?;
+        let endpoints = PtyEndpoints::spawn_shell(size, &command)?;
         let shell_name = endpoints.shell_name().to_owned();
         let exit_tx = wake_tx.clone();
         endpoints.observe_exit(move || {
@@ -396,7 +390,8 @@ impl ServerWorkspace {
                 .active_tab
                 .and_then(|active| self.topology.tabs.iter().find(|t| t.id == active))
                 .is_some_and(|tab| tab.panes.iter().any(|p| p.session_id == session_id));
-        let is_focused_pane = !is_scratchpad && self.active_session_id() == Some(session_id);
+        let is_focused_pane =
+            !is_scratchpad && self.topology.active_session_id() == Some(session_id);
         let pane_actively_viewed = client_attached && client_window_focused && is_focused_pane;
         let osc52_policy = self.settings.clipboard.osc52_write;
 
@@ -590,7 +585,7 @@ impl ServerWorkspace {
                     if payload.starts_with(b"harbor;") {
                         session
                             .project_recognition
-                            .apply(harbor_config::project::ProjectEvent::parse(&payload));
+                            .apply(crate::project_recognition::ProjectEvent::parse(&payload));
                     }
                 }
             }

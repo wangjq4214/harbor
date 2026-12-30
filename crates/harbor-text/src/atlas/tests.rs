@@ -1,6 +1,6 @@
 use super::*;
 use crate::contracts::{FaceId, GlyphId};
-use crate::font::load_system_fonts;
+use crate::font::{FontSpec, load_system_fonts};
 
 fn expect_key(resolution: GlyphResolution) -> GlyphKey {
     match resolution {
@@ -10,12 +10,12 @@ fn expect_key(resolution: GlyphResolution) -> GlyphKey {
 }
 
 fn test_font_book() -> FontBook {
-    load_system_fonts(&harbor_config::FontSettings::default()).expect("load test font")
+    load_system_fonts(&FontSpec::default()).expect("load test font")
 }
 
 /// Helper: resolve a char to a GlyphKey via the font book.
 fn glyph_key(fonts: &FontBook, ch: char) -> GlyphKey {
-    expect_key(fonts.resolve(ch, FONT_SIZE, 0))
+    expect_key(fonts.resolve(ch, DEFAULT_FONT_SIZE, 0))
 }
 
 fn rasterized_rect(id: u32, width: usize, height: usize) -> RasterizedGlyph {
@@ -23,7 +23,7 @@ fn rasterized_rect(id: u32, width: usize, height: usize) -> RasterizedGlyph {
         key: GlyphKey::new(
             FaceId::PRIMARY,
             GlyphId::new(id),
-            FontSize::new(FONT_SIZE).unwrap(),
+            FontSize::new(DEFAULT_FONT_SIZE).unwrap(),
             FontStyle::REGULAR,
         ),
         bounds: GlyphBitmapBounds {
@@ -375,11 +375,14 @@ fn should_pack_latin_and_space_with_system_primary() {
             .unwrap_or_else(|| panic!("latin glyph '{ch}' missing from atlas"));
         assert!(glyph.width > 0, "'{ch}' width");
         assert!(glyph.height > 0, "'{ch}' height");
-        assert_eq!(glyph.key, expect_key(fonts.resolve(ch, FONT_SIZE, 0)));
+        assert_eq!(
+            glyph.key,
+            expect_key(fonts.resolve(ch, DEFAULT_FONT_SIZE, 0))
+        );
     }
     // Space may be omitted from atlas packing (zero ink); resolution must still be stable.
-    let space_key = expect_key(fonts.resolve(' ', FONT_SIZE, 0));
-    let (space_bounds, space_bitmap) = fonts.rasterize(' ', harbor_config::FONT_SIZE);
+    let space_key = expect_key(fonts.resolve(' ', DEFAULT_FONT_SIZE, 0));
+    let (space_bounds, space_bitmap) = fonts.rasterize(' ', DEFAULT_FONT_SIZE);
     assert_eq!(space_bounds.width, 0);
     assert_eq!(space_bounds.height, 0);
     assert!(space_bitmap.is_empty());
@@ -398,7 +401,7 @@ fn should_pack_cjk_when_available_via_fallback() {
     let result = atlas.rasterize_new(&fonts, &['中']);
 
     // Assert — available keys are packed once; unavailable yields no atlas entry.
-    match fonts.resolve('中', FONT_SIZE, 0) {
+    match fonts.resolve('中', DEFAULT_FONT_SIZE, 0) {
         GlyphResolution::Available(key) => {
             assert_eq!(result.new_keys, vec![key]);
             assert!(!result.evicted);
@@ -426,7 +429,7 @@ fn should_omit_unavailable_from_new_keys_when_rasterizing() {
 
     // Assert
     if matches!(
-        fonts.resolve(ch, FONT_SIZE, 0),
+        fonts.resolve(ch, DEFAULT_FONT_SIZE, 0),
         GlyphResolution::Unavailable
     ) {
         assert!(first.new_keys.is_empty());
@@ -441,7 +444,7 @@ fn should_retain_resolution_across_rebuild_for_kept_chars() {
     let fonts = test_font_book();
     let mut atlas = GlyphAtlas::new();
     let _ = atlas.rasterize_new(&fonts, &['A', 'B', 'C']);
-    let key_a = expect_key(fonts.resolve('A', FONT_SIZE, 0));
+    let key_a = expect_key(fonts.resolve('A', DEFAULT_FONT_SIZE, 0));
 
     // Act — rebuild keeps A; resolution cache must remain usable without remapping.
     atlas.rebuild(&fonts, &['A']);
@@ -570,8 +573,8 @@ fn rasterize_new_handles_empty_char_slice() {
 #[test]
 fn should_resolve_different_chars_to_different_keys() {
     let fonts = test_font_book();
-    let key_a = expect_key(fonts.resolve('A', FONT_SIZE, 0));
-    let key_b = expect_key(fonts.resolve('B', FONT_SIZE, 0));
+    let key_a = expect_key(fonts.resolve('A', DEFAULT_FONT_SIZE, 0));
+    let key_b = expect_key(fonts.resolve('B', DEFAULT_FONT_SIZE, 0));
     assert_ne!(
         key_a, key_b,
         "different chars should resolve to different keys"
@@ -582,8 +585,8 @@ fn should_resolve_different_chars_to_different_keys() {
 fn should_resolve_same_char_to_same_key_regardless_of_size() {
     let fonts = test_font_book();
     // resolve() always uses FONT_SIZE internally, so repeated calls are stable.
-    let k1 = expect_key(fonts.resolve('Z', FONT_SIZE, 0));
-    let k2 = expect_key(fonts.resolve('Z', FONT_SIZE, 0));
+    let k1 = expect_key(fonts.resolve('Z', DEFAULT_FONT_SIZE, 0));
+    let k2 = expect_key(fonts.resolve('Z', DEFAULT_FONT_SIZE, 0));
     assert_eq!(k1, k2, "same char should always resolve to the same key");
 }
 
@@ -593,7 +596,7 @@ fn rebuild_preserves_glyph_advance_width() {
     let mut atlas = GlyphAtlas::new();
     atlas.rebuild(&fonts, &['W']);
     let glyph = atlas.glyph_by_char('W').expect("W should be in atlas");
-    let key = expect_key(fonts.resolve('W', FONT_SIZE, FontStyle::REGULAR));
+    let key = expect_key(fonts.resolve('W', DEFAULT_FONT_SIZE, FontStyle::REGULAR));
     let (bounds, _) = fonts.rasterize_from_key(key);
 
     assert_eq!(
@@ -607,7 +610,7 @@ fn should_lookup_glyph_by_key_after_rasterize() {
     let fonts = test_font_book();
     let mut atlas = GlyphAtlas::new();
     let _ = atlas.rasterize_new(&fonts, &['X']);
-    let key = expect_key(fonts.resolve('X', FONT_SIZE, 0));
+    let key = expect_key(fonts.resolve('X', DEFAULT_FONT_SIZE, 0));
     let glyph = atlas.glyph(key).expect("glyph should be findable by key");
     assert!(glyph.width > 0);
     assert!(glyph.key == key, "stored glyph key should match lookup key");
@@ -617,7 +620,7 @@ fn should_lookup_glyph_by_key_after_rasterize() {
 fn should_return_none_when_looking_up_key_not_in_atlas() {
     let fonts = test_font_book();
     let atlas = GlyphAtlas::new();
-    let key = expect_key(fonts.resolve('Q', FONT_SIZE, 0));
+    let key = expect_key(fonts.resolve('Q', DEFAULT_FONT_SIZE, 0));
     assert!(atlas.glyph(key).is_none(), "empty atlas should return None");
 }
 
@@ -629,7 +632,7 @@ fn rasterize_result_keys_match_resolved_keys() {
     let result = atlas.rasterize_new(&fonts, &chars);
     // Every key in new_keys should match the resolved key for the corresponding char.
     for (i, ch) in chars.iter().enumerate() {
-        let expected_key = expect_key(fonts.resolve(*ch, FONT_SIZE, 0));
+        let expected_key = expect_key(fonts.resolve(*ch, DEFAULT_FONT_SIZE, 0));
         assert_eq!(
             result.new_keys[i], expected_key,
             "new_keys[{}] should match resolve('{}')",
@@ -643,7 +646,7 @@ fn glyph_by_char_matches_glyph_by_key() {
     let fonts = test_font_book();
     let mut atlas = GlyphAtlas::new();
     let _ = atlas.rasterize_new(&fonts, &['M']);
-    let key = expect_key(fonts.resolve('M', FONT_SIZE, 0));
+    let key = expect_key(fonts.resolve('M', DEFAULT_FONT_SIZE, 0));
     let by_char = atlas
         .glyph_by_char('M')
         .expect("glyph_by_char should find M");
@@ -746,7 +749,7 @@ fn terminal_mixed_styles_keep_scalar_bitmaps_and_survive_repack() {
     let mut chars = vec![('A', FontStyle::REGULAR), ('A', FontStyle::ITALIC)];
     for ch in ['中', 'Ω'] {
         for style in [FontStyle::REGULAR, FontStyle::ITALIC] {
-            if let GlyphResolution::Available(_) = fonts.resolve(ch, FONT_SIZE, style) {
+            if let GlyphResolution::Available(_) = fonts.resolve(ch, DEFAULT_FONT_SIZE, style) {
                 chars.push((ch, style));
             }
         }

@@ -86,9 +86,7 @@ fn main() -> Result<()> {
     if let [flag, plan_path] = raw_args.as_slice()
         && flag == "--apply-update"
     {
-        if let Err(err) =
-            harbor_server::updater::applier::run_apply_update_plan(std::path::Path::new(plan_path))
-        {
+        if let Err(err) = harbor_server::run_apply_update_plan(std::path::Path::new(plan_path)) {
             eprintln!("harbor-server --apply-update failed: {err}");
             std::process::exit(1);
         }
@@ -102,8 +100,8 @@ fn main() -> Result<()> {
         return spawn_daemonized_self(&forwarded_args);
     }
 
-    let _log_guard = harbor_server::diagnostics::init_tracing();
-    harbor_server::diagnostics::install_panic_hook();
+    let _log_guard = harbor_server::init_tracing();
+    harbor_server::install_panic_hook();
 
     let options = match parse_args(raw_args.into_iter()) {
         Ok(options) => options,

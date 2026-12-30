@@ -3,10 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use harbor_config::{RawKeybinding, RawKeybindings};
-use harbor_widget::{
-    KeyChord,
-    input::event::{Key, Modifiers},
-};
+use harbor_widget::ext::{Key, Modifiers};
+use harbor_widget::prelude::KeyChord;
 
 use super::registry::command_registry_slice;
 use super::{AppCommand, CommandDescriptor};

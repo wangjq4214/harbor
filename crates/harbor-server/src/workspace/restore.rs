@@ -6,7 +6,7 @@ use std::sync::mpsc;
 
 use harbor_config::ProfileId;
 use harbor_ipc::protocol::{
-    GroupIdDto, HostEffectDto, PaneIdDto, PaneNodeDto, RailItemDto, SessionIdDto, TabIdDto,
+    GroupIdDto, HostEffectDto, PaneIdDto, RailItemDto, SessionIdDto, TabIdDto,
 };
 use harbor_pty::ShellCommand;
 use harbor_terminal::TerminalSize;
@@ -287,16 +287,17 @@ fn validate_saved_local_directory(raw: &str) -> Option<harbor_pty::LocalDirector
 fn prune_and_map_tree(
     node: &PersistedPaneNode,
     sessions: &HashMap<PaneIdDto, SessionIdDto>,
-) -> Option<PaneNodeDto> {
+) -> Option<super::pane_tree::PaneTree> {
+    use super::pane_tree::PaneTree;
+
     match node {
         PersistedPaneNode::Leaf { pane_id } => {
             sessions
                 .get(pane_id)
                 .copied()
-                .map(|session_id| PaneNodeDto::Leaf {
+                .map(|session_id| PaneTree::Leaf {
                     pane_id: *pane_id,
                     session_id,
-                    is_remote_ssh: false,
                 })
         }
         PersistedPaneNode::Split {
@@ -308,7 +309,7 @@ fn prune_and_map_tree(
             let left = prune_and_map_tree(first, sessions);
             let right = prune_and_map_tree(second, sessions);
             match (left, right) {
-                (Some(first), Some(second)) => Some(PaneNodeDto::Split {
+                (Some(first), Some(second)) => Some(PaneTree::Split {
                     axis: *axis,
                     ratio: *ratio,
                     first: Box::new(first),

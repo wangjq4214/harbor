@@ -2,9 +2,9 @@ use std::cmp::Reverse;
 
 use hashbrown::{HashMap, HashSet};
 
+use crate::DEFAULT_FONT_SIZE;
 use crate::contracts::{FontSize, FontStyle, GlyphResolution, ResolutionKey};
 use crate::font::FontBook;
-use harbor_config::FONT_SIZE;
 
 const ATLAS_PADDING: u32 = 1;
 pub const MIN_ATLAS_SIZE: u32 = 512;
@@ -411,7 +411,7 @@ impl GlyphAtlas {
         Self {
             resolution: HashMap::new(),
             store: AtlasStore::new(),
-            font_size: FontSize::new(FONT_SIZE).expect("default font size must be valid"),
+            font_size: FontSize::new(DEFAULT_FONT_SIZE).expect("default font size must be valid"),
             ascii_cache: [None; 95],
             ascii_italic_cache: [None; 95],
             revision: 0,

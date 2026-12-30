@@ -20,7 +20,7 @@ fn main() -> anyhow::Result<()> {
     );
     for (rows, cols) in [(24, 80), (50, 160)] {
         for mode in ["clean", "one_cell", "control_only", "eight_chunks", "full"] {
-            let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
+            let fonts = harbor_terminal::render::load_system_fonts(&harbor_config::FontSettings {
                 family: Some("Consolas".into()),
                 size: 16.0,
                 ..harbor_config::FontSettings::default()

@@ -953,7 +953,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tracing",
- "tracing-appender",
  "wgpu",
  "windows",
  "windows-core",
@@ -1020,6 +1019,7 @@ name = "harbor-diagnostics"
 version = "0.2.4"
 dependencies = [
  "dirs",
+ "tempfile",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
@@ -1078,7 +1078,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tracing",
- "tracing-appender",
  "windows",
  "winresource",
 ]
@@ -1111,7 +1110,6 @@ name = "harbor-text"
 version = "0.2.4"
 dependencies = [
  "anyhow",
- "harbor-config",
  "hashbrown 0.17.1",
  "icu_properties",
  "image",

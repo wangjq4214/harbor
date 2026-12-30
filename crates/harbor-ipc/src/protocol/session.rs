@@ -3,11 +3,12 @@
 use std::collections::BTreeMap;
 
 use harbor_config::{
-    AppearanceSettings, CursorSettings, EditorSettings, GpuSettings, Palette, ProfileId,
-    ProjectRecipe, RawKeybindings, SessionProfile, ShellSettings,
+    AppearanceSettings, CursorSettings, Diagnostic, EditorSettings, FontSettings, GpuSettings,
+    Palette, ProfileId, ProjectRecipe, RawKeybindings, SessionProfile, ShellSettings,
 };
 use harbor_ipc_macros::{Decode, Encode};
 use harbor_terminal::input::TerminalEvent;
+use harbor_terminal::render::{RenderTarget, TextMetrics};
 
 use super::projection::{SessionSnapshotDto, TerminalProjectionDto};
 use super::topology::{GroupIdDto, PaneIdDto, SessionIdDto, TabIdDto, WorkspaceTopologyDto};
@@ -249,6 +250,69 @@ pub struct PaneGeometryDto {
     pub strikethrough_thickness: f32,
 }
 
+impl PaneGeometryDto {
+    /// Packs `RenderTarget` and `TextMetrics` for `session_id` into the wire DTO.
+    pub fn from_render_geometry(
+        session_id: SessionIdDto,
+        target: RenderTarget,
+        metrics: &TextMetrics,
+    ) -> Self {
+        Self {
+            session_id,
+            allocation_origin: target.allocation_origin,
+            allocation_size: target.allocation_size,
+            surface_size: target.surface_size,
+            scale_factor: target.scale_factor,
+            cell_width: metrics.cell_width,
+            line_height: metrics.line_height,
+            ascent: metrics.ascent,
+            underline_position: metrics.underline_position,
+            underline_thickness: metrics.underline_thickness,
+            strikethrough_position: metrics.strikethrough_position,
+            strikethrough_thickness: metrics.strikethrough_thickness,
+        }
+    }
+
+    pub fn render_target(&self) -> RenderTarget {
+        RenderTarget::new_with_scale(
+            self.allocation_origin,
+            self.allocation_size,
+            self.surface_size,
+            self.scale_factor,
+        )
+    }
+
+    pub fn text_metrics(&self) -> TextMetrics {
+        TextMetrics {
+            cell_width: self.cell_width,
+            line_height: self.line_height,
+            ascent: self.ascent,
+            underline_position: self.underline_position,
+            underline_thickness: self.underline_thickness,
+            strikethrough_position: self.strikethrough_position,
+            strikethrough_thickness: self.strikethrough_thickness,
+        }
+    }
+}
+
+impl From<&PaneGeometryDto> for RenderTarget {
+    fn from(dto: &PaneGeometryDto) -> Self {
+        dto.render_target()
+    }
+}
+
+impl From<&PaneGeometryDto> for TextMetrics {
+    fn from(dto: &PaneGeometryDto) -> Self {
+        dto.text_metrics()
+    }
+}
+
+impl From<PaneGeometryDto> for (RenderTarget, TextMetrics) {
+    fn from(dto: PaneGeometryDto) -> Self {
+        (dto.render_target(), dto.text_metrics())
+    }
+}
+
 /// Release channel selected by the built-in auto-updater.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
 pub enum UpdateChannelDto {
@@ -419,12 +483,7 @@ pub enum HostEffectDto {
 /// Serializable subset of `harbor_config::Settings` needed by the frontend UI.
 #[derive(Clone, Debug, PartialEq, Encode, Decode)]
 pub struct ConfigUpdateDto {
-    pub font_family: Option<String>,
-    pub font_size: f32,
-    pub font_fallback: Vec<String>,
-    pub ui_font_family: Option<String>,
-    pub ui_font_size: f32,
-    pub ui_font_fallback: Vec<String>,
+    pub font: FontSettings,
     pub palette: Palette,
     pub cursor: CursorSettings,
     pub gpu: GpuSettings,
@@ -433,7 +492,7 @@ pub struct ConfigUpdateDto {
     pub profiles: BTreeMap<ProfileId, SessionProfile>,
     pub paste_image_path: bool,
     pub editor: Option<EditorSettings>,
-    pub diagnostics: Vec<(bool, String)>,
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 /// Bounds-checked RGBA8 image payload transferred in `ServerMessage::TerminalImageData`.

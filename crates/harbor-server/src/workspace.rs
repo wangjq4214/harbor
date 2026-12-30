@@ -7,10 +7,10 @@ use std::time::Instant;
 
 use crate::runtime::ServerControl;
 
-use harbor_config::{Osc52WritePolicy, ProfileId, Settings, SettingsLoad};
+use harbor_config::{Diagnostic, Osc52WritePolicy, ProfileId, Settings, SettingsLoad};
 use harbor_ipc::protocol::{
-    ConfigUpdateDto, GroupIdDto, HostEffectDto, PaneIdDto, PaneNodeDto, ServerMessage,
-    SessionIdDto, TabGroupDto, TabIdDto,
+    ConfigUpdateDto, GroupIdDto, HostEffectDto, PaneIdDto, ServerMessage, SessionIdDto,
+    TabGroupDto, TabIdDto,
 };
 use harbor_terminal::events::{
     ClipboardDelivery, CommandStatus, ProgramStatusKind, ProgressState, WorkingDirectoryMetadata,
@@ -20,22 +20,25 @@ use harbor_terminal::{Terminal, TerminalSize, TerminalUpdate};
 use crate::notification_rate_limit::NotificationRateLimiter;
 
 mod commands;
+mod config;
 mod control;
+mod groups;
 mod launch;
 mod pane_tree;
+mod panes;
 mod path_escape;
 mod persistence;
 mod project_launch;
+mod resize;
 mod restore;
 mod resume;
+mod scratchpad;
 mod search;
 pub(crate) use search::empty_search_matches;
 mod session;
 mod shell_inherit;
-mod topology;
+mod tabs;
 mod topology_state;
-
-pub use search::SearchQueryOutcome;
 
 const DEFAULT_ROWS: usize = 24;
 const DEFAULT_COLS: usize = 80;
@@ -83,7 +86,7 @@ struct ServerTab {
     focused_pane: PaneIdDto,
     maximized_pane: Option<PaneIdDto>,
     broadcast_input: bool,
-    tree: PaneNodeDto,
+    tree: pane_tree::PaneTree,
     panes: Vec<ServerPane>,
 }
 
@@ -99,10 +102,9 @@ impl ServerTab {
             group_id,
             pane_id,
             None,
-            PaneNodeDto::Leaf {
+            pane_tree::PaneTree::Leaf {
                 pane_id,
                 session_id,
-                is_remote_ssh: false,
             },
         )
     }
@@ -112,7 +114,7 @@ impl ServerTab {
         group_id: Option<GroupIdDto>,
         focused_pane: PaneIdDto,
         maximized_pane: Option<PaneIdDto>,
-        tree: PaneNodeDto,
+        tree: pane_tree::PaneTree,
     ) -> Self {
         let mut tab = Self {
             id,
@@ -165,7 +167,7 @@ impl ServerTab {
         true
     }
 
-    pub(super) fn replace_tree(&mut self, new_tree: PaneNodeDto) {
+    pub(super) fn replace_tree(&mut self, new_tree: pane_tree::PaneTree) {
         self.tree = new_tree;
         self.sync_panes_from_tree();
         self.clear_broadcast_if_single_or_maximized();
@@ -234,7 +236,7 @@ struct ServerSession {
     next_update_id: u64,
     pending_updates: BTreeMap<u64, TerminalUpdate>,
     synced_images: HashMap<u32, u64>,
-    project_recognition: harbor_config::project::ProjectRecognition,
+    project_recognition: crate::project_recognition::ProjectRecognition,
     pending_resize_retry: Option<(TerminalSize, Instant)>,
     resize_retry_attempts: u8,
 }
@@ -291,20 +293,6 @@ impl ServerSession {
     }
 }
 
-pub(super) fn map_config_diagnostics(
-    diagnostics: &[harbor_config::Diagnostic],
-) -> Vec<(bool, String)> {
-    diagnostics
-        .iter()
-        .map(|d| {
-            (
-                d.level == harbor_config::DiagnosticLevel::Error,
-                d.message.clone(),
-            )
-        })
-        .collect()
-}
-
 /// OS tray notification queued by `ServerWorkspace` for `harbor-server`'s tray host.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TrayNotification {
@@ -331,7 +319,7 @@ pub struct ServerWorkspace {
     settings: Settings,
     config_path: Option<PathBuf>,
     persistence: persistence::PersistenceCoordinator,
-    config_diagnostics: Vec<(bool, String)>,
+    config_diagnostics: Vec<Diagnostic>,
     backdrop_available: bool,
     search: search::WorkspaceSearch,
     scratchpad_search: search::WorkspaceSearch,
@@ -342,6 +330,7 @@ pub struct ServerWorkspace {
 }
 
 impl ServerWorkspace {
+    #[cfg(test)]
     pub fn new(config_path: Option<PathBuf>, loaded: SettingsLoad) -> Self {
         Self::new_with_instance_key(config_path, loaded, None)
     }
@@ -351,7 +340,7 @@ impl ServerWorkspace {
         loaded: SettingsLoad,
         instance_key: Option<&str>,
     ) -> Self {
-        let config_diagnostics = map_config_diagnostics(&loaded.diagnostics);
+        let config_diagnostics = loaded.diagnostics;
         let resume = resume::ResumeCoordinator::load(config_path.as_deref(), instance_key);
         let (persistence, restored) = persistence::PersistenceCoordinator::from_config_path(
             config_path.as_deref(),
@@ -380,10 +369,12 @@ impl ServerWorkspace {
         self.topology.tab_count()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.topology.is_empty()
     }
 
+    #[cfg(test)]
     pub fn scratchpad_session_id(&self) -> Option<SessionIdDto> {
         self.topology.scratchpad_session_id()
     }
@@ -402,12 +393,7 @@ impl ServerWorkspace {
 
     pub fn config_dto(&self) -> ConfigUpdateDto {
         ConfigUpdateDto {
-            font_family: self.settings.font.family.clone(),
-            font_size: self.settings.font.size,
-            font_fallback: self.settings.font.fallback.clone(),
-            ui_font_family: self.settings.font.ui.family.clone(),
-            ui_font_size: self.settings.font.ui.size,
-            ui_font_fallback: self.settings.font.ui.fallback.clone(),
+            font: self.settings.font.clone(),
             palette: self.settings.colors,
             cursor: self.settings.cursor,
             gpu: self.settings.gpu,
@@ -431,10 +417,12 @@ impl ServerWorkspace {
             PersistedWorkspaceGroup,
         };
 
-        fn map_tree(node: &PaneNodeDto) -> PersistedPaneNode {
+        fn map_tree(node: &pane_tree::PaneTree) -> PersistedPaneNode {
             match node {
-                PaneNodeDto::Leaf { pane_id, .. } => PersistedPaneNode::Leaf { pane_id: *pane_id },
-                PaneNodeDto::Split {
+                pane_tree::PaneTree::Leaf { pane_id, .. } => {
+                    PersistedPaneNode::Leaf { pane_id: *pane_id }
+                }
+                pane_tree::PaneTree::Split {
                     axis,
                     ratio,
                     first,
@@ -550,18 +538,6 @@ impl ServerWorkspace {
         self.settings.resume.policy
     }
 
-    pub fn is_elevated(&self) -> bool {
-        self.resume.is_elevated()
-    }
-
-    pub fn resume_store(&self) -> &crate::resume_state::ResumeRecordStore {
-        self.resume.store()
-    }
-
-    pub fn resume_store_mut(&mut self) -> &mut crate::resume_state::ResumeRecordStore {
-        self.resume.store_mut()
-    }
-
     pub fn discard_resume_session(&mut self, session_id: SessionIdDto) {
         self.resume.discard_session(session_id);
     }
@@ -621,6 +597,28 @@ impl ServerWorkspace {
                 Err(err)
             }
         }
+    }
+
+    /// Launches all currently pending resume records, returning `(any_launched, error_messages)`.
+    pub fn launch_all_resume_records(
+        &mut self,
+        wake_tx: &mpsc::Sender<ServerControl>,
+    ) -> (bool, Vec<String>) {
+        let ids: Vec<u64> = self
+            .pending_resume_dtos()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        let mut any_launched = false;
+        let mut errors = Vec::new();
+        for id in ids {
+            match self.launch_resume_record(id, wake_tx) {
+                Ok(Some(_)) => any_launched = true,
+                Ok(None) => {}
+                Err(err) => errors.push(format!("{err:#}")),
+            }
+        }
+        (any_launched, errors)
     }
 
     /// Auto-resumes persisted pending records eligible under `[resume].policy = "allowlist"`.

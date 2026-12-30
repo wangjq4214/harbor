@@ -1,5 +1,17 @@
 //! GPU frame encoding: renderer ownership and paint-order draw batching.
 
+mod damage;
+mod external_clip;
+#[cfg(test)]
+mod tests;
+mod text_resources;
+
+use self::damage::{BackdropDamageTracker, scene_item_bounds};
+#[cfg(test)]
+use self::external_clip::{ExternalClipPlan, plan_external_draw};
+use self::external_clip::{ExternalDrawInvocation, plan_external_draw_for_format};
+use self::text_resources::TextEncodeResources;
+#[cfg(test)]
 use crate::decoration::ClipBehavior;
 use crate::layout::Rect;
 use crate::renderer::FrameTarget;
@@ -8,208 +20,21 @@ use crate::renderer::backdrop::{BackdropRenderer, begin_pass};
 use crate::renderer::external_composite::ExternalComposite;
 use crate::renderer::quad::QuadRenderer;
 use crate::renderer::text_renderer::TextRenderer;
-use crate::renderer::widget_text_atlas::WidgetTextAtlas;
+#[cfg(test)]
 use crate::scene::clip::RoundedClip;
 use crate::scene::primitive::{
-    ExternalDamageFn, ExternalDrawContext, ExternalDrawFn, ExternalDrawGpu, ExternalDrawId,
-    ExternalDrawMode, LensCaptureMarker, Primitive, ScissorRect,
+    ExternalDamageFn, ExternalDrawFn, ExternalDrawGpu, ExternalDrawId, LensCaptureMarker,
+    Primitive, ScissorRect,
 };
 use crate::scene::{SceneDelta, SceneGraph};
 use crate::signal::RuntimeId;
 #[cfg(test)]
 use crate::text::GlyphFn;
-use crate::text::{TextMetrics, TextRunCache};
-use hashbrown::HashMap;
-use std::cell::RefCell;
-use std::rc::Rc;
-use std::sync::Arc;
-
-/// Encoder-facing decision for one external SceneItem.
-enum ExternalClipPlan {
-    Skip,
-    Draw {
-        scissor: ScissorRect,
-        apply_rounded_mask: bool,
-    },
-}
-
-fn rounded_corners_intersect(rect: ScissorRect, clip: &RoundedClip, viewport: &Viewport) -> bool {
-    if clip.behavior() == ClipBehavior::None {
-        return false;
-    }
-    let radii = clip.radii().as_array();
-    if radii.iter().all(|&r| r <= 0.0) {
-        return false;
-    }
-    let bounds = clip.rect();
-    let scale = viewport.scale_factor;
-    let phys = viewport.physical_size;
-    let corner_rects = [
-        Rect::from_min_size(bounds.min, crate::layout::Size::new(radii[0], radii[0])),
-        Rect::from_min_size(
-            crate::layout::Point::new(bounds.max.x - radii[1], bounds.min.y),
-            crate::layout::Size::new(radii[1], radii[1]),
-        ),
-        Rect::from_min_size(
-            crate::layout::Point::new(bounds.max.x - radii[2], bounds.max.y - radii[2]),
-            crate::layout::Size::new(radii[2], radii[2]),
-        ),
-        Rect::from_min_size(
-            crate::layout::Point::new(bounds.min.x, bounds.max.y - radii[3]),
-            crate::layout::Size::new(radii[3], radii[3]),
-        ),
-    ];
-    corner_rects.into_iter().enumerate().any(|(i, corner)| {
-        radii[i] > 0.0
-            && rect.intersects(&ExternalDrawContext::compute_scissor(corner, scale, phys))
-    })
-}
-
-impl ExternalClipPlan {
-    #[cfg(test)]
-    fn from(rect: Rect, clips: &[RoundedClip], viewport: &Viewport) -> Self {
-        Self::from_with_format(rect, clips, viewport, true)
-    }
-
-    fn from_with_format(
-        rect: Rect,
-        clips: &[RoundedClip],
-        viewport: &Viewport,
-        is_srgb: bool,
-    ) -> Self {
-        let mut scissor = ExternalDrawContext::compute_scissor(
-            rect,
-            viewport.scale_factor,
-            viewport.physical_size,
-        );
-        if scissor.is_empty() {
-            return Self::Skip;
-        }
-        for clip in clips {
-            if clip.behavior() == ClipBehavior::None {
-                continue;
-            }
-            let clip_scissor = ExternalDrawContext::compute_scissor(
-                clip.rect(),
-                viewport.scale_factor,
-                viewport.physical_size,
-            );
-            scissor = scissor.intersect(&clip_scissor);
-            if scissor.is_empty() {
-                return Self::Skip;
-            }
-        }
-        let mut apply_rounded_mask = false;
-        for clip in clips {
-            if clip.behavior() == ClipBehavior::None {
-                continue;
-            }
-            let has_radius = clip.radii().as_array().iter().any(|&r| r > 0.0);
-            if has_radius && (is_srgb || rounded_corners_intersect(scissor, clip, viewport)) {
-                apply_rounded_mask = true;
-            }
-        }
-        Self::Draw {
-            scissor,
-            apply_rounded_mask,
-        }
-    }
-}
-
-/// Callback arguments plus clip scissor for one external SceneItem.
-///
-/// Ancestor clips may shrink `scissor` and set `apply_rounded_mask`; they must
-/// not rewrite the draw id, allocation context, or Live/Retain mode.
-struct ExternalDrawInvocation {
-    id: ExternalDrawId,
-    context: ExternalDrawContext,
-    mode: ExternalDrawMode,
-    scissor: ScissorRect,
-    apply_rounded_mask: bool,
-    mask_slot: u32,
-}
-
+use crate::text::TextMetrics;
 #[cfg(test)]
-fn plan_external_draw(
-    id: impl Into<ExternalDrawId>,
-    rect: Rect,
-    clips: &[RoundedClip],
-    viewport: &Viewport,
-    eligible: bool,
-    commit: bool,
-) -> Option<ExternalDrawInvocation> {
-    plan_external_draw_for_format(id, rect, clips, viewport, eligible, commit, true, false)
-}
-
-fn single_rounded_clip_phys(
-    clips: &[RoundedClip],
-    viewport: &Viewport,
-) -> Option<Option<crate::scene::primitive::ExternalRoundedClip>> {
-    let mut found: Option<crate::scene::primitive::ExternalRoundedClip> = None;
-    let scale = viewport.scale_factor;
-    for clip in clips {
-        if clip.behavior() == ClipBehavior::None {
-            continue;
-        }
-        let radii = clip.radii().as_array();
-        if radii.iter().any(|&r| r > 0.0) {
-            if found.is_some() {
-                return None; // More than 1 active rounded clip: fall back to ExternalComposite.
-            }
-            let r = clip.rect();
-            found = Some(crate::scene::primitive::ExternalRoundedClip {
-                rect: [
-                    r.min.x * scale,
-                    r.min.y * scale,
-                    r.max.x * scale,
-                    r.max.y * scale,
-                ],
-                radii: radii.map(|v| v * scale),
-                hard_edge: clip.behavior() == ClipBehavior::HardEdge,
-            });
-        }
-    }
-    Some(found)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn plan_external_draw_for_format(
-    id: impl Into<ExternalDrawId>,
-    rect: Rect,
-    clips: &[RoundedClip],
-    viewport: &Viewport,
-    eligible: bool,
-    commit: bool,
-    is_srgb: bool,
-    self_clipped: bool,
-) -> Option<ExternalDrawInvocation> {
-    let id = id.into();
-    match ExternalClipPlan::from_with_format(rect, clips, viewport, is_srgb) {
-        ExternalClipPlan::Skip => None,
-        ExternalClipPlan::Draw {
-            scissor,
-            mut apply_rounded_mask,
-        } => {
-            let mut rounded_clip = None;
-            if self_clipped
-                && apply_rounded_mask
-                && let Some(single) = single_rounded_clip_phys(clips, viewport)
-            {
-                apply_rounded_mask = false;
-                rounded_clip = single;
-            }
-            Some(ExternalDrawInvocation {
-                id,
-                context: ExternalDrawContext::new(rect, viewport.clone())
-                    .with_rounded_clip(rounded_clip),
-                mode: ExternalDrawMode::from_eligibility(eligible, commit),
-                scissor,
-                apply_rounded_mask,
-                mask_slot: 0,
-            })
-        }
-    }
-}
+use crate::text::TextRunCache;
+use hashbrown::HashMap;
+use std::sync::Arc;
 
 /// Scene graph inputs required to encode one GPU frame.
 pub(crate) struct EncodeScene<'a> {
@@ -221,209 +46,6 @@ pub(crate) struct EncodeScene<'a> {
     pub(crate) external_self_clipped: &'a hashbrown::HashSet<ExternalDrawId>,
     pub(crate) auto_tone_darkness: &'a HashMap<u64, f32>,
     pub(crate) commit: bool,
-}
-
-fn scene_item_bounds(item: &crate::scene::SceneItem, viewport: &Viewport) -> ScissorRect {
-    let t = item.transform;
-    let is_identity = t.is_identity();
-    let rect = match &item.primitive {
-        Primitive::Quad { rect, .. }
-        | Primitive::Border { rect, .. }
-        | Primitive::OuterShadow { rect, .. }
-        | Primitive::Icon { rect, .. }
-        | Primitive::ProgressiveBlur { rect, .. } => {
-            if is_identity {
-                *rect
-            } else {
-                t.transform_rect(*rect)
-            }
-        }
-        Primitive::External { rect, .. } => *rect,
-        Primitive::Glass {
-            rect,
-            melt,
-            soft,
-            spec,
-            ..
-        } => {
-            let eff_rect = if is_identity {
-                *rect
-            } else {
-                t.transform_rect(*rect)
-            };
-            let scale_s = if is_identity { 1.0 } else { t.min_scale() };
-            let side = eff_rect.size().width.min(eff_rect.size().height);
-            let recipe = spec.inner().resolve_recipe(side);
-            let (out, _) = crate::glass::expanded_outset(
-                &recipe,
-                *melt * scale_s,
-                *soft * scale_s,
-                viewport.scale_factor,
-            );
-            out.expand_rect(eff_rect)
-        }
-        Primitive::Text { origin, text, .. } => {
-            // Conservative upper bound for text run damage checks.
-            let est_w = (text.chars().count() as f32 * 24.0).max(24.0);
-            let base = Rect::from_min_size(*origin, crate::layout::Size::new(est_w, 48.0));
-            if is_identity {
-                base
-            } else {
-                t.transform_rect(base)
-            }
-        }
-    };
-    let mut scissor =
-        ExternalDrawContext::compute_scissor(rect, viewport.scale_factor, viewport.physical_size);
-    for clip in &item.clips {
-        if clip.behavior() != ClipBehavior::None {
-            scissor = scissor.intersect(&ExternalDrawContext::compute_scissor(
-                clip.rect(),
-                viewport.scale_factor,
-                viewport.physical_size,
-            ));
-        }
-    }
-    scissor
-}
-
-#[derive(Default)]
-struct BackdropDamageTracker {
-    prev_item_bounds: HashMap<u64, ScissorRect>,
-    prev_clear_bits: Option<[u64; 4]>,
-    removed_rects: Vec<ScissorRect>,
-    dirty_ids: hashbrown::HashSet<u64>,
-    damage_below: Vec<(usize, ScissorRect)>,
-    backdrop_indices: HashMap<u64, usize>,
-    lens_by_scope: HashMap<u64, u64>,
-}
-
-impl BackdropDamageTracker {
-    fn snapshot_delta(
-        &mut self,
-        viewport: &Viewport,
-        encoded_viewport: Option<&Viewport>,
-        clear_color: wgpu::Color,
-        pending_delta: Option<&SceneDelta>,
-    ) -> bool {
-        let clear_bits = [
-            clear_color.r.to_bits(),
-            clear_color.g.to_bits(),
-            clear_color.b.to_bits(),
-            clear_color.a.to_bits(),
-        ];
-        let full_invalidate = encoded_viewport != Some(viewport)
-            || self.prev_clear_bits != Some(clear_bits)
-            || self.prev_item_bounds.is_empty();
-        self.prev_clear_bits = Some(clear_bits);
-
-        self.removed_rects.clear();
-        self.dirty_ids.clear();
-        if let Some(delta) = pending_delta {
-            for id in &delta.removed {
-                if let Some(&bounds) = self.prev_item_bounds.get(id) {
-                    self.removed_rects.push(bounds);
-                }
-            }
-            for item in &delta.added {
-                if !item.primitive.is_backdrop() {
-                    self.dirty_ids.insert(item.id);
-                }
-            }
-            for item in &delta.modified {
-                if !item.primitive.is_backdrop() {
-                    self.dirty_ids.insert(item.id);
-                    if let Some(&old_bounds) = self.prev_item_bounds.get(&item.id) {
-                        self.removed_rects.push(old_bounds);
-                    }
-                }
-            }
-        }
-        full_invalidate
-    }
-
-    fn collect_damage_and_indices(
-        &mut self,
-        items: &[crate::scene::SceneItem],
-        viewport: &Viewport,
-        full_invalidate: bool,
-        plan: &HashMap<u64, ExternalDrawInvocation>,
-        external_damage: &HashMap<ExternalDrawId, Arc<ExternalDamageFn>>,
-    ) {
-        self.damage_below.clear();
-        self.backdrop_indices.clear();
-        if !full_invalidate {
-            for (idx, item) in items.iter().enumerate() {
-                if !item.primitive.is_backdrop() && self.dirty_ids.contains(&item.id) {
-                    self.damage_below
-                        .push((idx, scene_item_bounds(item, viewport)));
-                }
-                if let Primitive::External { draw, .. } = &item.primitive
-                    && let Some(inv) = plan.get(&item.id)
-                {
-                    let ext_dmg = match external_damage.get(draw) {
-                        Some(cb) => cb(inv.id, &inv.context),
-                        None => Some(inv.scissor),
-                    };
-                    if let Some(r) = ext_dmg
-                        && !r.is_empty()
-                    {
-                        self.damage_below.push((idx, r));
-                    }
-                }
-            }
-        }
-        for (idx, item) in items.iter().enumerate() {
-            if item.primitive.is_backdrop() {
-                self.backdrop_indices.insert(item.id, idx);
-            }
-        }
-    }
-
-    fn is_crop_damaged(&self, full_invalidate: bool, filter_id: u64, crop: ScissorRect) -> bool {
-        if full_invalidate {
-            return true;
-        }
-        let Some(&filter_idx) = self.backdrop_indices.get(&filter_id) else {
-            return true;
-        };
-        if self.removed_rects.iter().any(|r| r.intersects(&crop)) {
-            return true;
-        }
-        self.damage_below
-            .iter()
-            .any(|&(idx, r)| idx < filter_idx && r.intersects(&crop))
-    }
-
-    fn update_item_bounds(&mut self, items: &[crate::scene::SceneItem], viewport: &Viewport) {
-        self.prev_item_bounds.clear();
-        if items.iter().any(|i| i.primitive.is_backdrop()) {
-            for item in items {
-                if !item.primitive.is_backdrop() {
-                    self.prev_item_bounds
-                        .insert(item.id, scene_item_bounds(item, viewport));
-                }
-            }
-        }
-    }
-
-    fn collect_lens_scopes(
-        &mut self,
-        items: &[crate::scene::SceneItem],
-        backdrop: Option<&BackdropRenderer>,
-    ) {
-        self.lens_by_scope.clear();
-        let Some(backdrop) = backdrop else {
-            return;
-        };
-        for item in items {
-            if let Some(LensCaptureMarker::Lens { scope_id }) = item.lens_capture
-                && backdrop.has_lens_content(item.id)
-            {
-                self.lens_by_scope.insert(scope_id, item.id);
-            }
-        }
-    }
 }
 
 struct FramePassState {
@@ -456,14 +78,7 @@ pub(crate) struct FrameEncoder {
     renderer: Option<QuadRenderer>,
     backdrop: Option<BackdropRenderer>,
     external_composite: Option<ExternalComposite>,
-    text_renderer: Option<TextRenderer>,
-    text_run_cache: TextRunCache,
-    text_atlas: Option<Rc<RefCell<WidgetTextAtlas>>>,
-    prepared_atlas_revision: Option<u64>,
-    prepared_raster_scale: Option<f32>,
-    prepared_metrics_stamp: Option<u64>,
-    text_scene_dirty: bool,
-    text_instances_dirty: bool,
+    text: TextEncodeResources,
     encoded_viewport: Option<Viewport>,
     damage: BackdropDamageTracker,
 }
@@ -482,14 +97,7 @@ impl FrameEncoder {
             renderer: None,
             backdrop: None,
             external_composite: None,
-            text_renderer: None,
-            text_run_cache: TextRunCache::new(),
-            text_atlas: None,
-            prepared_atlas_revision: None,
-            prepared_raster_scale: None,
-            prepared_metrics_stamp: None,
-            text_scene_dirty: true,
-            text_instances_dirty: false,
+            text: TextEncodeResources::new(),
             encoded_viewport: None,
             damage: BackdropDamageTracker::default(),
         }
@@ -513,6 +121,7 @@ impl FrameEncoder {
         backdrop.prewarm_glass(device);
     }
 
+    #[cfg(test)]
     pub(crate) fn init_text_renderer(
         &mut self,
         device: &wgpu::Device,
@@ -520,12 +129,8 @@ impl FrameEncoder {
         bind_group_layout: &wgpu::BindGroupLayout,
         bind_group: &wgpu::BindGroup,
     ) {
-        self.text_renderer = Some(TextRenderer::new(
-            device,
-            format,
-            bind_group_layout,
-            bind_group,
-        ));
+        self.text
+            .init_text_renderer(device, format, bind_group_layout, bind_group);
     }
 
     pub(crate) fn init_text_resources(
@@ -535,8 +140,7 @@ impl FrameEncoder {
         format: wgpu::TextureFormat,
         fonts: harbor_text::FontBook,
     ) {
-        let atlas = Rc::new(RefCell::new(WidgetTextAtlas::new(device, queue, fonts)));
-        self.bind_text_atlas(device, format, atlas);
+        self.text.init_text_resources(device, queue, format, fonts);
     }
 
     pub(crate) fn inherit_text_resources(
@@ -545,45 +149,20 @@ impl FrameEncoder {
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
     ) {
-        let Some(atlas) = parent.text_atlas.as_ref().map(Rc::clone) else {
-            return;
-        };
-        self.bind_text_atlas(device, format, atlas);
-    }
-
-    fn bind_text_atlas(
-        &mut self,
-        device: &wgpu::Device,
-        format: wgpu::TextureFormat,
-        atlas: Rc<RefCell<WidgetTextAtlas>>,
-    ) {
-        {
-            let atlas_ref = atlas.borrow();
-            self.init_text_renderer(
-                device,
-                format,
-                atlas_ref.bind_group_layout(),
-                atlas_ref.bind_group(),
-            );
-        }
-        self.text_atlas = Some(atlas);
+        self.text
+            .inherit_text_resources(&parent.text, device, format);
     }
 
     pub(crate) fn advance_width(&self, ch: char, scale: f32, fallback: f32) -> f32 {
-        self.text_atlas
-            .as_ref()
-            .map(|atlas| atlas.borrow_mut().advance_width(ch, scale, fallback))
-            .unwrap_or(fallback)
+        self.text.advance_width(ch, scale, fallback)
     }
 
     pub(crate) fn mark_text_scene_dirty(&mut self) {
-        self.text_scene_dirty = true;
+        self.text.mark_text_scene_dirty();
     }
 
     pub(crate) fn has_cached_text_run(&self, id: u64) -> bool {
-        self.text_run_cache
-            .get(crate::scene::primitive::TextRunId::new(id))
-            .is_some()
+        self.text.has_cached_text_run(id)
     }
 
     pub(crate) fn prepare_text(
@@ -595,83 +174,43 @@ impl FrameEncoder {
         metrics_stamp: u64,
         queue: &wgpu::Queue,
     ) {
-        let Some(atlas) = self.text_atlas.as_ref().map(Rc::clone) else {
-            return;
-        };
-        let norm_scale = crate::text::normalize_raster_scale(raster_scale);
-        let current_revision = atlas.borrow().revision();
-        if !self.text_scene_dirty
-            && self.prepared_atlas_revision == Some(current_revision)
-            && self.prepared_raster_scale == Some(norm_scale)
-            && self.prepared_metrics_stamp == Some(metrics_stamp)
-        {
-            return;
-        }
-        let mut atlas = atlas.borrow_mut();
-        let revision = atlas.ensure_scene_text(
-            owner,
-            scene_graph.items().iter().filter_map(|item| {
-                item.primitive
-                    .text_run()
-                    .map(|(text, _, _, scale)| (text, scale))
-            }),
-            raster_scale,
-            queue,
-        );
-        if self.prepared_atlas_revision != Some(revision)
-            && let Some(renderer) = &mut self.text_renderer
-        {
-            renderer.set_bind_group(atlas.bind_group());
-        }
-        self.prepare_scaled_text_runs(
+        self.text.prepare_text(
             scene_graph,
             metrics,
-            revision,
+            owner,
             raster_scale,
-            &|ch, text_scale| atlas.glyph(ch, raster_scale * text_scale).copied(),
+            metrics_stamp,
+            queue,
         );
-        self.text_scene_dirty = false;
-        self.prepared_raster_scale = Some(norm_scale);
-        self.prepared_metrics_stamp = Some(metrics_stamp);
     }
 
     pub(crate) fn release_text_owner(&mut self, owner: RuntimeId) {
-        if let Some(atlas) = &self.text_atlas {
-            atlas.borrow_mut().release_owner(owner);
-        }
+        self.text.release_text_owner(owner);
     }
 
     /// Replaces the shared UI `FontBook` on the widget atlas and invalidates cached
     /// text runs so the next prepare pass rebinds the new atlas and re-lays out runs.
     pub(crate) fn replace_text_fonts(&mut self, fonts: harbor_text::FontBook) {
-        if let Some(atlas) = &self.text_atlas {
-            atlas.borrow_mut().replace_fonts(fonts);
-        }
-        self.prepared_atlas_revision = None;
-        self.prepared_raster_scale = None;
-        self.prepared_metrics_stamp = None;
-        self.text_scene_dirty = true;
-        self.text_run_cache.clear();
-        self.text_instances_dirty = true;
+        self.text.replace_text_fonts(fonts);
     }
 
     pub(crate) fn cached_text_run_count(&self) -> usize {
-        self.text_run_cache.len()
+        self.text.cached_text_run_count()
     }
 
     #[cfg(test)]
     pub(crate) fn text_run_cache(&mut self) -> &mut TextRunCache {
-        &mut self.text_run_cache
+        self.text.text_run_cache()
     }
 
     #[cfg(test)]
     pub(crate) fn text_instances_dirty(&self) -> bool {
-        self.text_instances_dirty
+        self.text.text_instances_dirty()
     }
 
     #[cfg(test)]
     pub(crate) fn mark_text_instances_uploaded(&mut self) {
-        self.text_instances_dirty = false;
+        self.text.mark_text_instances_uploaded();
     }
 
     /// Prepares cached glyph layouts from the current retained scene.
@@ -686,7 +225,8 @@ impl FrameEncoder {
         atlas_revision: u64,
         glyph_fn: &GlyphFn<'_>,
     ) {
-        self.prepare_text_runs_at_scale(scene_graph, metrics, atlas_revision, 1.0, glyph_fn);
+        self.text
+            .prepare_text_runs(scene_graph, metrics, atlas_revision, glyph_fn);
     }
 
     #[cfg(test)]
@@ -698,55 +238,13 @@ impl FrameEncoder {
         raster_scale: f32,
         glyph_fn: &GlyphFn<'_>,
     ) {
-        self.prepare_scaled_text_runs(
+        self.text.prepare_text_runs_at_scale(
             scene_graph,
             metrics,
             atlas_revision,
             raster_scale,
-            &|ch, _| glyph_fn(ch),
+            glyph_fn,
         );
-    }
-
-    fn prepare_scaled_text_runs(
-        &mut self,
-        scene_graph: &SceneGraph,
-        metrics: &TextMetrics,
-        atlas_revision: u64,
-        raster_scale: f32,
-        glyph_fn: &dyn Fn(char, f32) -> Option<crate::text::AtlasGlyph>,
-    ) {
-        let revision_changed = self.prepared_atlas_revision != Some(atlas_revision);
-        if revision_changed {
-            self.text_run_cache.clear();
-        }
-
-        let mut changed = revision_changed;
-        let mut live_ids = Vec::new();
-        for item in scene_graph.items() {
-            if let Some((text, _, _, text_scale)) = item.primitive.text_run() {
-                let scaled_metrics = TextMetrics {
-                    cell_width: metrics.cell_width * text_scale,
-                    line_height: metrics.line_height * text_scale,
-                    ascent: metrics.ascent * text_scale,
-                    ..*metrics
-                };
-                let run_id = crate::scene::primitive::TextRunId::new(item.id);
-                changed |= self.text_run_cache.upsert_at_scale(
-                    run_id,
-                    text,
-                    &scaled_metrics,
-                    raster_scale,
-                    &|ch| glyph_fn(ch, text_scale),
-                );
-                live_ids.push(run_id);
-            }
-        }
-        let previous_len = self.text_run_cache.len();
-        self.text_run_cache.retain_live_ids(live_ids);
-        changed |= self.text_run_cache.len() != previous_len;
-
-        self.prepared_atlas_revision = Some(atlas_revision);
-        self.text_instances_dirty |= changed;
     }
 
     /// Encodes ordinary scenes into a caller-owned render pass.
@@ -768,7 +266,7 @@ impl FrameEncoder {
         if let Some(composite) = &mut self.external_composite {
             composite.release_scratch();
         }
-        self.damage.prev_item_bounds.clear();
+        self.damage.clear_bounds();
     }
 
     /// Initiates non-blocking `map_async` on any staged lowest-mip luminance readbacks
@@ -1103,7 +601,7 @@ impl FrameEncoder {
         while index < items.len() {
             let item = &items[index];
             if let Some(LensCaptureMarker::Content { scope_id }) = item.lens_capture
-                && let Some(&lens_item_id) = self.damage.lens_by_scope.get(&scope_id)
+                && let Some(lens_item_id) = self.damage.lens_item_id(scope_id)
                 && !state.captured_lens_scopes.contains(&scope_id)
             {
                 self.encode_lens_content_capture(
@@ -1272,26 +770,13 @@ impl FrameEncoder {
         if viewport_changed {
             renderer.refresh_viewport(queue, raw_items, viewport);
         }
-        let text_delta_dirty = non_empty_delta.is_some_and(|delta| {
-            delta
-                .added
-                .iter()
-                .chain(delta.modified.iter())
-                .any(|item| item.primitive.text_run().is_some())
-                || self.text_renderer.as_ref().is_some_and(|tr| {
-                    delta.removed.iter().any(|&id| tr.contains_item_id(id))
-                        || delta
-                            .modified
-                            .iter()
-                            .any(|item| tr.contains_item_id(item.id))
-                })
-        });
-        if (text_delta_dirty || viewport_changed || self.text_instances_dirty)
-            && let Some(ref mut tr) = self.text_renderer
-        {
-            tr.update(queue, scene.scene_graph, &self.text_run_cache, viewport);
-            self.text_instances_dirty = false;
-        }
+        self.text.update_if_dirty(
+            queue,
+            scene.scene_graph,
+            viewport,
+            non_empty_delta,
+            viewport_changed,
+        );
         self.encoded_viewport = Some(viewport.clone());
 
         let mut external_invocations = HashMap::new();
@@ -1369,7 +854,7 @@ impl FrameEncoder {
             match &item.primitive {
                 Primitive::External { draw, .. } => {
                     quad_run.flush(renderer, pass);
-                    if let Some(ref tr) = self.text_renderer {
+                    if let Some(tr) = self.text.renderer() {
                         flush_deferred_texts(tr, pass, &mut deferred_texts);
                     }
                     if let (Some(invocation), Some(cb)) =
@@ -1406,7 +891,7 @@ impl FrameEncoder {
                     }
                 }
                 Primitive::Text { .. } => {
-                    if let Some(ref tr) = self.text_renderer
+                    if let Some(tr) = self.text.renderer()
                         && let Some((start, end)) = tr.range_of(item.id)
                     {
                         deferred_texts.push((start, end, tr.bounds_of(item.id)));
@@ -1414,7 +899,7 @@ impl FrameEncoder {
                 }
                 primitive if primitive.is_backdrop() => {
                     quad_run.flush(renderer, pass);
-                    if let Some(ref tr) = self.text_renderer {
+                    if let Some(tr) = self.text.renderer() {
                         flush_deferred_texts(tr, pass, &mut deferred_texts);
                     }
                     if let Some(backdrop) = &self.backdrop
@@ -1438,14 +923,14 @@ impl FrameEncoder {
                         };
                         if overlaps_text {
                             quad_run.flush(renderer, pass);
-                            if let Some(ref tr) = self.text_renderer {
+                            if let Some(tr) = self.text.renderer() {
                                 flush_deferred_texts(tr, pass, &mut deferred_texts);
                             }
                         }
                         quad_run.extend(renderer, pass, order_idx);
                     } else {
                         quad_run.flush(renderer, pass);
-                        if let Some(ref tr) = self.text_renderer {
+                        if let Some(tr) = self.text.renderer() {
                             flush_deferred_texts(tr, pass, &mut deferred_texts);
                         }
                     }
@@ -1453,7 +938,7 @@ impl FrameEncoder {
             }
         }
         quad_run.flush(renderer, pass);
-        if let Some(ref tr) = self.text_renderer {
+        if let Some(tr) = self.text.renderer() {
             flush_deferred_texts(tr, pass, &mut deferred_texts);
         }
     }
@@ -1555,410 +1040,3 @@ impl TextRunBatch {
 #[cfg(test)]
 #[path = "layout_resources_tests.rs"]
 mod layout_resources_tests;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::decoration::BorderRadius;
-    use crate::layout::{Point, Size};
-
-    fn clip(rect: Rect, radius: f32, behavior: ClipBehavior) -> RoundedClip {
-        RoundedClip::new(rect, BorderRadius::all(radius).unwrap(), behavior).unwrap()
-    }
-
-    fn overlapping_hard_edge_clip(rect: Rect) -> [RoundedClip; 1] {
-        [clip(
-            Rect::from_min_size(
-                Point::new(rect.min.x + 10.0, rect.min.y - 10.0),
-                Size::new(20.0, rect.size().height + 20.0),
-            ),
-            4.0,
-            ClipBehavior::HardEdge,
-        )]
-    }
-
-    #[test]
-    fn should_draw_without_mask_when_clips_are_empty() {
-        let viewport = Viewport::new(800, 600, 1.0);
-        let rect = Rect::from_min_size(Point::new(10.0, 20.0), Size::new(100.0, 50.0));
-
-        let plan = ExternalClipPlan::from(rect, &[], &viewport);
-
-        match plan {
-            ExternalClipPlan::Draw {
-                scissor,
-                apply_rounded_mask,
-            } => {
-                assert_eq!(scissor, (10, 20, 100, 50));
-                assert!(!apply_rounded_mask);
-            }
-            ExternalClipPlan::Skip => panic!("drawable allocation must not skip"),
-        }
-    }
-
-    #[test]
-    fn should_ignore_none_clips_when_planning_external_mask() {
-        let viewport = Viewport::new(800, 600, 1.0);
-        let rect = Rect::from_min_size(Point::ZERO, Size::new(40.0, 40.0));
-        let clips = [clip(rect, 8.0, ClipBehavior::None)];
-
-        let plan = ExternalClipPlan::from(rect, &clips, &viewport);
-
-        match plan {
-            ExternalClipPlan::Draw {
-                apply_rounded_mask, ..
-            } => assert!(!apply_rounded_mask),
-            ExternalClipPlan::Skip => panic!("None clip must not skip a drawable allocation"),
-        }
-    }
-
-    #[test]
-    fn should_set_mask_when_hard_edge_or_anti_alias_clip_is_active() {
-        let viewport = Viewport::new(800, 600, 1.0);
-        let rect = Rect::from_min_size(Point::ZERO, Size::new(40.0, 40.0));
-
-        for behavior in [ClipBehavior::HardEdge, ClipBehavior::AntiAlias] {
-            let clips = [clip(rect, 8.0, behavior)];
-            match ExternalClipPlan::from(rect, &clips, &viewport) {
-                ExternalClipPlan::Draw {
-                    apply_rounded_mask, ..
-                } => assert!(apply_rounded_mask),
-                ExternalClipPlan::Skip => panic!("{behavior:?} clip must draw with a mask"),
-            }
-        }
-    }
-
-    #[test]
-    fn should_skip_when_allocation_or_surface_is_empty() {
-        let rect = Rect::from_min_size(Point::ZERO, Size::new(40.0, 40.0));
-        assert!(matches!(
-            ExternalClipPlan::from(rect, &[], &Viewport::new(0, 256, 1.0)),
-            ExternalClipPlan::Skip
-        ));
-        let empty = Rect::from_min_size(Point::ZERO, Size::ZERO);
-        assert!(matches!(
-            ExternalClipPlan::from(empty, &[], &Viewport::new(256, 256, 1.0)),
-            ExternalClipPlan::Skip
-        ));
-    }
-
-    #[test]
-    fn should_skip_when_ancestor_clip_aabb_does_not_overlap_allocation() {
-        let viewport = Viewport::new(800, 600, 1.0);
-        let rect = Rect::from_min_size(Point::new(100.0, 100.0), Size::new(40.0, 40.0));
-        let clips = [clip(
-            Rect::from_min_size(Point::ZERO, Size::new(20.0, 20.0)),
-            4.0,
-            ClipBehavior::HardEdge,
-        )];
-
-        assert!(matches!(
-            ExternalClipPlan::from(rect, &clips, &viewport),
-            ExternalClipPlan::Skip
-        ));
-    }
-
-    #[test]
-    fn should_intersect_scissor_with_overlapping_ancestor_clip_aabb() {
-        let viewport = Viewport::new(800, 600, 1.0);
-        let rect = Rect::from_min_size(Point::new(10.0, 10.0), Size::new(40.0, 40.0));
-        let clips = [clip(
-            Rect::from_min_size(Point::new(20.0, 0.0), Size::new(20.0, 80.0)),
-            4.0,
-            ClipBehavior::HardEdge,
-        )];
-
-        match ExternalClipPlan::from(rect, &clips, &viewport) {
-            ExternalClipPlan::Draw {
-                scissor,
-                apply_rounded_mask,
-            } => {
-                assert_eq!(scissor, (20, 10, 20, 40));
-                assert!(apply_rounded_mask);
-            }
-            ExternalClipPlan::Skip => panic!("overlapping clip AABB must remain drawable"),
-        }
-    }
-
-    #[test]
-    fn should_intersect_scissor_at_one_and_a_half_and_two_times_scale() {
-        let rect = Rect::from_min_size(Point::new(10.0, 10.0), Size::new(20.0, 20.0));
-        let clip_rect = Rect::from_min_size(Point::new(15.0, 0.0), Size::new(20.0, 40.0));
-        let clips = [clip(clip_rect, 4.0, ClipBehavior::AntiAlias)];
-
-        for (scale, expected) in [
-            (2.0, (30, 20, 30, 40)),
-            // Fractional clip edges round outward: 22.5 -> 22, 52.5 -> 53.
-            (1.5, (22, 15, 23, 30)),
-        ] {
-            match ExternalClipPlan::from(rect, &clips, &Viewport::new(800, 600, scale)) {
-                ExternalClipPlan::Draw { scissor, .. } => {
-                    assert_eq!(scissor, expected, "scale={scale}");
-                }
-                ExternalClipPlan::Skip => panic!("{scale}x overlapping clip must remain drawable"),
-            }
-        }
-    }
-
-    #[test]
-    fn should_draw_without_mask_when_none_clip_aabb_is_disjoint() {
-        // Arrange
-        let viewport = Viewport::new(800, 600, 1.0);
-        let rect = Rect::from_min_size(Point::new(100.0, 100.0), Size::new(40.0, 40.0));
-        let clips = [clip(
-            Rect::from_min_size(Point::ZERO, Size::new(20.0, 20.0)),
-            4.0,
-            ClipBehavior::None,
-        )];
-
-        // Act
-        let plan = ExternalClipPlan::from(rect, &clips, &viewport);
-
-        // Assert
-        match plan {
-            ExternalClipPlan::Draw {
-                scissor,
-                apply_rounded_mask,
-            } => {
-                assert_eq!(scissor, (100, 100, 40, 40));
-                assert!(!apply_rounded_mask);
-            }
-            ExternalClipPlan::Skip => panic!("None clip must not skip a drawable allocation"),
-        }
-    }
-
-    #[test]
-    fn should_keep_callback_id_and_geometry_when_rounded_clip_is_active() {
-        // Arrange
-        let viewport = Viewport::new(800, 600, 2.0);
-        let rect = Rect::from_min_size(Point::new(10.0, 20.0), Size::new(40.0, 30.0));
-        let clips = overlapping_hard_edge_clip(rect);
-        let draw_id = 7;
-
-        // Act
-        let invocation = plan_external_draw(draw_id, rect, &clips, &viewport, true, false)
-            .expect("overlapping rounded clip must remain drawable");
-
-        // Assert
-        assert_eq!(invocation.id, draw_id);
-        assert_eq!(invocation.context.logical_rect, rect);
-        assert_eq!(invocation.context.surface_size(), (800, 600));
-        assert_eq!(invocation.context.scale_factor(), 2.0);
-        assert!(invocation.apply_rounded_mask);
-        assert_ne!(invocation.scissor, invocation.context.scissor_rect());
-    }
-
-    #[test]
-    fn should_use_live_mode_when_eligible_and_rounded_clip_is_active() {
-        // Arrange
-        let viewport = Viewport::new(800, 600, 1.0);
-        let rect = Rect::from_min_size(Point::new(10.0, 10.0), Size::new(40.0, 40.0));
-        let clips = overlapping_hard_edge_clip(rect);
-
-        // Act
-        let invocation = plan_external_draw(1, rect, &clips, &viewport, true, false)
-            .expect("overlapping rounded clip must remain drawable");
-
-        // Assert
-        assert_eq!(invocation.mode, ExternalDrawMode::Live);
-    }
-
-    #[test]
-    fn should_use_retain_mode_when_ineligible_without_commit_and_rounded_clip_is_active() {
-        // Arrange
-        let viewport = Viewport::new(800, 600, 1.0);
-        let rect = Rect::from_min_size(Point::new(10.0, 10.0), Size::new(40.0, 40.0));
-        let clips = overlapping_hard_edge_clip(rect);
-
-        // Act
-        let invocation = plan_external_draw(1, rect, &clips, &viewport, false, false)
-            .expect("overlapping rounded clip must remain drawable");
-
-        // Assert
-        assert_eq!(invocation.mode, ExternalDrawMode::Retain);
-    }
-
-    #[test]
-    fn should_use_live_mode_when_commit_overrides_ineligible_and_rounded_clip_is_active() {
-        // Arrange
-        let viewport = Viewport::new(800, 600, 1.0);
-        let rect = Rect::from_min_size(Point::new(10.0, 10.0), Size::new(40.0, 40.0));
-        let clips = overlapping_hard_edge_clip(rect);
-
-        // Act
-        let invocation = plan_external_draw(1, rect, &clips, &viewport, false, true)
-            .expect("overlapping rounded clip must remain drawable");
-
-        // Assert
-        assert_eq!(invocation.mode, ExternalDrawMode::Live);
-    }
-
-    #[test]
-    fn should_omit_callback_when_clip_plan_skips() {
-        // Arrange
-        let viewport = Viewport::new(800, 600, 1.0);
-        let rect = Rect::from_min_size(Point::new(100.0, 100.0), Size::new(40.0, 40.0));
-        let clips = [clip(
-            Rect::from_min_size(Point::ZERO, Size::new(20.0, 20.0)),
-            4.0,
-            ClipBehavior::HardEdge,
-        )];
-
-        // Act
-        let invocation = plan_external_draw(1, rect, &clips, &viewport, true, false);
-
-        // Assert
-        assert!(invocation.is_none());
-    }
-
-    #[test]
-    fn should_intersect_scissor_when_two_ancestor_clips_overlap() {
-        // Arrange
-        let viewport = Viewport::new(800, 600, 1.0);
-        let rect = Rect::from_min_size(Point::new(10.0, 10.0), Size::new(40.0, 40.0));
-        let clips = [
-            clip(
-                Rect::from_min_size(Point::new(20.0, 0.0), Size::new(20.0, 80.0)),
-                4.0,
-                ClipBehavior::HardEdge,
-            ),
-            clip(
-                Rect::from_min_size(Point::new(0.0, 20.0), Size::new(80.0, 20.0)),
-                4.0,
-                ClipBehavior::AntiAlias,
-            ),
-        ];
-
-        // Act
-        let plan = ExternalClipPlan::from(rect, &clips, &viewport);
-
-        // Assert
-        match plan {
-            ExternalClipPlan::Draw {
-                scissor,
-                apply_rounded_mask,
-            } => {
-                assert_eq!(scissor, (20, 20, 20, 20));
-                assert!(apply_rounded_mask);
-            }
-            ExternalClipPlan::Skip => panic!("nested overlapping clips must remain drawable"),
-        }
-    }
-
-    #[test]
-    fn non_srgb_interior_external_skips_rounded_mask_when_outside_corners() {
-        let viewport = Viewport::new(800, 600, 1.0);
-        let rounded_outer = [clip(
-            Rect::from_min_size(Point::new(0.0, 0.0), Size::new(800.0, 600.0)),
-            8.0,
-            ClipBehavior::AntiAlias,
-        )];
-        let interior = Rect::from_min_size(Point::new(100.0, 100.0), Size::new(200.0, 200.0));
-        match ExternalClipPlan::from_with_format(interior, &rounded_outer, &viewport, false) {
-            ExternalClipPlan::Draw {
-                apply_rounded_mask, ..
-            } => assert!(!apply_rounded_mask),
-            ExternalClipPlan::Skip => panic!("interior rect must draw"),
-        }
-        // Corner-overlapping child still requires the mask.
-        let corner = Rect::from_min_size(Point::new(0.0, 0.0), Size::new(200.0, 200.0));
-        match ExternalClipPlan::from_with_format(corner, &rounded_outer, &viewport, false) {
-            ExternalClipPlan::Draw {
-                apply_rounded_mask, ..
-            } => assert!(apply_rounded_mask),
-            ExternalClipPlan::Skip => panic!("corner rect must draw"),
-        }
-        // sRGB surfaces retain the mask for premultiplied-alpha interior adjustment.
-        match ExternalClipPlan::from_with_format(interior, &rounded_outer, &viewport, true) {
-            ExternalClipPlan::Draw {
-                apply_rounded_mask, ..
-            } => assert!(apply_rounded_mask),
-            ExternalClipPlan::Skip => panic!("sRGB interior rect must draw"),
-        }
-    }
-
-    #[test]
-    fn should_intersect_only_active_clips_when_none_clip_is_mixed_in() {
-        // Arrange
-        let viewport = Viewport::new(800, 600, 1.0);
-        let rect = Rect::from_min_size(Point::new(10.0, 10.0), Size::new(40.0, 40.0));
-        let clips = [
-            clip(
-                Rect::from_min_size(Point::ZERO, Size::new(5.0, 5.0)),
-                1.0,
-                ClipBehavior::None,
-            ),
-            clip(
-                Rect::from_min_size(Point::new(20.0, 0.0), Size::new(20.0, 80.0)),
-                4.0,
-                ClipBehavior::HardEdge,
-            ),
-        ];
-
-        // Act
-        let plan = ExternalClipPlan::from(rect, &clips, &viewport);
-
-        // Assert
-        match plan {
-            ExternalClipPlan::Draw {
-                scissor,
-                apply_rounded_mask,
-            } => {
-                assert_eq!(scissor, (20, 10, 20, 40));
-                assert!(apply_rounded_mask);
-            }
-            ExternalClipPlan::Skip => {
-                panic!("disjoint None clip must not skip an overlapping HardEdge clip")
-            }
-        }
-    }
-
-    #[test]
-    fn scene_item_bounds_accounts_for_visual_transform_on_quad_text_and_glass() {
-        let viewport = Viewport::new(400, 400, 1.0);
-        let base_rect = Rect::from_min_size(Point::new(100.0, 100.0), Size::new(40.0, 20.0));
-        let tf = crate::scene::VisualTransform::new(
-            Point::new(120.0, 110.0), // center of base_rect
-            1.5,
-            2.0,
-            10.0,
-            -5.0,
-        )
-        .unwrap();
-
-        let quad_item = crate::scene::SceneItem {
-            id: 1,
-            primitive: Primitive::quad(base_rect, crate::scene::primitive::Color::RED, 0.0),
-            clips: Vec::new(),
-            paint_order: 0,
-            transform: tf,
-            lens_capture: None,
-        };
-        // Scaled width=60 (120-30..120+30) + dx=10 => x=100..160;
-        // Scaled height=40 (110-20..110+20) + dy=-5 => y=85..125.
-        assert_eq!(scene_item_bounds(&quad_item, &viewport), (100, 85, 60, 40));
-
-        let glass_untransformed = crate::scene::SceneItem {
-            id: 2,
-            primitive: Primitive::glass(
-                base_rect,
-                [8.0; 4],
-                crate::glass::GlassSpec::regular(true),
-            ),
-            clips: Vec::new(),
-            paint_order: 1,
-            transform: crate::scene::VisualTransform::IDENTITY,
-            lens_capture: None,
-        };
-        let glass_transformed = crate::scene::SceneItem {
-            transform: tf,
-            ..glass_untransformed.clone()
-        };
-        let b_id = scene_item_bounds(&glass_untransformed, &viewport);
-        let b_tf = scene_item_bounds(&glass_transformed, &viewport);
-        assert!(
-            b_tf.width > b_id.width && b_tf.height > b_id.height,
-            "scaled glass damage bounds must expand beyond identity bounds: id={b_id:?}, tf={b_tf:?}"
-        );
-    }
-}

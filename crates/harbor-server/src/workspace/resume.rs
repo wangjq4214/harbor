@@ -27,18 +27,6 @@ impl ResumeCoordinator {
         Self { store, is_elevated }
     }
 
-    pub(super) fn is_elevated(&self) -> bool {
-        self.is_elevated
-    }
-
-    pub(super) fn store(&self) -> &ResumeRecordStore {
-        &self.store
-    }
-
-    pub(super) fn store_mut(&mut self) -> &mut ResumeRecordStore {
-        &mut self.store
-    }
-
     pub(super) fn should_inject_token(
         &self,
         settings: &ResumeSettings,

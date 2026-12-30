@@ -2,29 +2,28 @@
 
 use std::time::Instant;
 
+use harbor_app::ProfileLaunchIntent;
 use harbor_app::command::{
     AppCommand, AppCommandRequest, CommandCompletion, CommandSource, PaneCommand, TabGroupCommand,
 };
-use harbor_app::profiles::ProfileLaunchIntent;
-use harbor_app::tab_manager::SessionId;
-use harbor_app::tab_view::TabCommand;
+use harbor_app::tab_model::SessionId;
+use harbor_app::tab_rail::view::TabCommand;
 use harbor_ipc::protocol::{
     ClientMessage, GroupActionDto, GroupIdDto, LogicalSizeDto, ScratchpadActionDto,
-    ScrollActionDto, SearchOptionsDto, SearchScopeDto, SearchStepDto, SessionActionDto,
-    SessionIdDto, UpdateChannelDto,
+    ScrollActionDto, SearchStepDto, SessionActionDto, SessionIdDto, UpdateChannelDto,
 };
 use harbor_terminal::input::{
-    PasteDisposition, TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
+    TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
 };
 use harbor_widget::effects::ControlFlowEffect;
 use harbor_widget::winit::WinitWindowHost;
 use winit::event_loop::ActiveEventLoop;
 
+use super::admission::AppActionAdmission;
 use super::convert;
 use super::pane_registry::FontZoomAction;
 use super::{HostEffects as CommandEffect, RemoteSessionCoordinator};
 use crate::effects::merge_wait;
-use crate::event::AppEvent;
 
 /// Application-visible result of draining one FIFO tab action batch.
 #[derive(Debug, Default)]
@@ -33,33 +32,7 @@ pub(crate) struct TabDrainOutcome {
     pub(crate) close_window: bool,
 }
 
-/// One step in the Host's drained FIFO: admission policy before execution.
-enum AppActionAdmission {
-    Execute {
-        request: AppCommandRequest,
-        clear_palette_focus: bool,
-        profile: Option<ProfileLaunchIntent>,
-    },
-    Rejected {
-        request: AppCommandRequest,
-        reason: &'static str,
-        restore_terminal_focus: bool,
-    },
-}
-
 impl RemoteSessionCoordinator {
-    fn complete_palette(
-        &self,
-        command: AppCommand,
-        from_palette: bool,
-        completion: CommandCompletion,
-    ) {
-        if from_palette {
-            self.workspace_ui
-                .report_palette_completion(command, Ok(completion));
-        }
-    }
-
     pub(crate) fn drain_app_commands(
         &mut self,
         host: &mut WinitWindowHost,
@@ -342,11 +315,10 @@ impl RemoteSessionCoordinator {
                     return CommandEffect::default();
                 };
                 let focus = if self.workspace_ui.scratchpad().is_expanded() {
-                    self.cancel_scratchpad_search();
+                    self.cancel_search(super::SearchTarget::Scratchpad);
                     self.workspace_ui.scratchpad().focus_handle()
                 } else {
-                    self.clear_search_highlights(super::SearchTarget::Main);
-                    self.workspace_ui.close_search();
+                    self.cancel_search(super::SearchTarget::Main);
                     self.workspace_ui.terminal_focus()
                 };
                 self.ipc.send(&ClientMessage::SessionAction {
@@ -438,7 +410,7 @@ impl RemoteSessionCoordinator {
         match command {
             AppCommand::ToggleScratchpad => {
                 let effect = if self.workspace_ui.scratchpad().is_expanded() {
-                    self.cancel_scratchpad_search();
+                    self.cancel_search(super::SearchTarget::Scratchpad);
                     self.workspace_ui.scratchpad().minimize(Instant::now());
                     CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus())
                 } else if self.workspace_ui.scratchpad().has_live_session() {
@@ -458,7 +430,7 @@ impl RemoteSessionCoordinator {
                 effect
             }
             AppCommand::MinimizeScratchpad => {
-                self.cancel_scratchpad_search();
+                self.cancel_search(super::SearchTarget::Scratchpad);
                 if self.workspace_ui.scratchpad().minimize(Instant::now()) {
                     CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus())
                 } else {
@@ -467,7 +439,7 @@ impl RemoteSessionCoordinator {
             }
             AppCommand::PromoteScratchpadToTab | AppCommand::CloseScratchpad => {
                 if self.workspace_ui.scratchpad().has_live_session() {
-                    self.cancel_scratchpad_search();
+                    self.cancel_search(super::SearchTarget::Scratchpad);
                     let action = if command == AppCommand::PromoteScratchpadToTab {
                         ScratchpadActionDto::PromoteToTab
                     } else {
@@ -553,27 +525,16 @@ impl RemoteSessionCoordinator {
                 self.complete_palette(command, from_palette, CommandCompletion::Applied);
                 CommandEffect::focus_and_frame(focus)
             }
-            AppCommand::SearchClose => match target {
-                super::SearchTarget::Scratchpad => {
-                    self.cancel_scratchpad_search();
-                    CommandEffect::focus_and_frame(self.workspace_ui.scratchpad().focus_handle())
-                }
-                super::SearchTarget::Main => {
-                    self.clear_search_highlights(super::SearchTarget::Main);
-                    self.search.pending_navigation = false;
-                    if let Some(sid) = self.panes.active_session_id() {
-                        self.ipc.send(&ClientMessage::SearchQuery {
-                            session_id: sid,
-                            query: None,
-                            options: SearchOptionsDto::default(),
-                            scope: SearchScopeDto::default(),
-                            step: None,
-                        });
+            AppCommand::SearchClose => {
+                self.cancel_search(target);
+                let focus = match target {
+                    super::SearchTarget::Scratchpad => {
+                        self.workspace_ui.scratchpad().focus_handle()
                     }
-                    self.workspace_ui.close_search();
-                    CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus())
-                }
-            },
+                    super::SearchTarget::Main => self.workspace_ui.terminal_focus(),
+                };
+                CommandEffect::focus_and_frame(focus)
+            }
             AppCommand::SearchChanged => {
                 self.send_current_search_query(target, None);
                 CommandEffect::default()
@@ -621,7 +582,7 @@ impl RemoteSessionCoordinator {
                     SearchStepDto::Previous
                 };
                 if target == super::SearchTarget::Main {
-                    self.search.pending_navigation = true;
+                    self.search.mark_pending_navigation();
                 }
                 self.send_current_search_query(target, Some(step));
                 CommandEffect::default()
@@ -648,7 +609,7 @@ impl RemoteSessionCoordinator {
                     CommandEffect::default()
                 } else {
                     self.workspace_ui.publish_configuration_notice(
-                        harbor_app::notifications::ConfigurationNoticeSource::QuickSave,
+                        harbor_app::overlay::notifications::ConfigurationNoticeSource::QuickSave,
                         Some("No current session".into()),
                     );
                     CommandEffect::frame()
@@ -854,10 +815,10 @@ impl RemoteSessionCoordinator {
 
     fn dispatch_target_group_action(
         &mut self,
-        gid: Option<harbor_app::tab_manager::TabGroupId>,
+        gid: Option<harbor_app::tab_model::TabGroupId>,
         request: AppCommandRequest,
         from_palette: bool,
-        build_action: impl FnOnce(&Self, harbor_app::tab_manager::TabGroupId) -> Option<GroupActionDto>,
+        build_action: impl FnOnce(&Self, harbor_app::tab_model::TabGroupId) -> Option<GroupActionDto>,
     ) -> CommandEffect {
         if let CommandSource::Popup { generation } = request.source {
             self.workspace_ui.close_group_popup(generation);
@@ -880,10 +841,7 @@ impl RemoteSessionCoordinator {
         let Some(sid) = self.panes.target_terminal_session_id(&self.workspace_ui) else {
             return CommandEffect::default();
         };
-        let has_sel = self
-            .panes
-            .get(&sid)
-            .is_some_and(|p| p.remote.has_selection());
+        let has_sel = self.panes.has_selection(&sid);
         if has_sel {
             self.ipc.send(&ClientMessage::SessionAction {
                 session_id: sid,
@@ -911,40 +869,44 @@ impl RemoteSessionCoordinator {
         let CommandSource::Popup { generation } = request.source else {
             return CommandEffect::default();
         };
+        let Some(pending) = self.confirmation.take_if_matching(generation) else {
+            return CommandEffect::default();
+        };
         let confirmed = matches!(request.command, AppCommand::ConfirmConfirmation);
-        if let Some((ui_gen, server_gen)) = self.pending_update_confirmation
-            && ui_gen == generation
-        {
-            self.pending_update_confirmation = None;
-            self.workspace_ui.close_confirmation(generation);
-            self.ipc.send(&ClientMessage::RespondUpdateConfirmation {
-                generation: server_gen,
-                confirmed,
-            });
-            return CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus());
-        }
-        if let Some((sid, raw_text, from_palette)) =
-            self.paste.confirmation.take_if_matching(generation)
-        {
-            self.workspace_ui.close_confirmation(generation);
-            if confirmed {
-                self.ipc.send(&ClientMessage::PasteText {
-                    session_id: sid,
-                    text: raw_text,
+        self.workspace_ui.close_confirmation(generation);
+        match pending {
+            super::PendingConfirmation::Update {
+                server_generation, ..
+            } => {
+                self.ipc.send(&ClientMessage::RespondUpdateConfirmation {
+                    generation: server_generation,
+                    confirmed,
                 });
             }
-            self.complete_palette(
-                AppCommand::Paste,
+            super::PendingConfirmation::Paste {
+                session_id,
+                raw_text,
                 from_palette,
+                ..
+            } => {
                 if confirmed {
-                    CommandCompletion::Applied
-                } else {
-                    CommandCompletion::Unchanged
-                },
-            );
-            return CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus());
+                    self.ipc.send(&ClientMessage::PasteText {
+                        session_id,
+                        text: raw_text,
+                    });
+                }
+                self.complete_palette(
+                    AppCommand::Paste,
+                    from_palette,
+                    if confirmed {
+                        CommandCompletion::Applied
+                    } else {
+                        CommandCompletion::Unchanged
+                    },
+                );
+            }
         }
-        CommandEffect::default()
+        CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus())
     }
 
     fn dispatch_session_action(
@@ -996,263 +958,5 @@ impl RemoteSessionCoordinator {
             request_frame: changed,
             ..CommandEffect::default()
         }
-    }
-
-    fn handle_paste_command(&mut self, from_palette: bool, command: AppCommand) -> CommandEffect {
-        let Some(sid) = self.panes.target_terminal_session_id(&self.workspace_ui) else {
-            return CommandEffect::default();
-        };
-        let mut clipboard = match arboard::Clipboard::new() {
-            Ok(clipboard) => clipboard,
-            Err(_) => {
-                self.complete_palette(command, from_palette, CommandCompletion::Unchanged);
-                return CommandEffect::default();
-            }
-        };
-        if let Ok(text) = clipboard.get_text()
-            && !text.is_empty()
-        {
-            let modes = self
-                .panes
-                .get(&sid)
-                .map(|p| p.remote.input_modes())
-                .unwrap_or_default();
-            return match PasteDisposition::decide(modes, &text) {
-                PasteDisposition::SendDirect => {
-                    self.ipc.send(&ClientMessage::PasteText {
-                        session_id: sid,
-                        text,
-                    });
-                    self.complete_palette(command, from_palette, CommandCompletion::Applied);
-                    CommandEffect::default()
-                }
-                PasteDisposition::Confirm { raw_text } => {
-                    let preview_lines: Vec<String> = raw_text
-                        .lines()
-                        .map(harbor_terminal::ext::safe_preview_line)
-                        .collect();
-                    let preview = preview_lines.join("\n");
-                    let req = harbor_app::confirmation::ConfirmationRequest::paste(
-                        raw_text.lines().count(),
-                        preview,
-                    );
-                    let (generation, focus) = self.workspace_ui.open_confirmation(req);
-                    self.paste
-                        .confirmation
-                        .open(generation, sid, raw_text, from_palette);
-                    CommandEffect::focus_and_frame(focus)
-                }
-            };
-        }
-
-        if !self.paste.image_path {
-            self.complete_palette(command, from_palette, CommandCompletion::Unchanged);
-            return CommandEffect::default();
-        }
-        let image = match clipboard.get_image() {
-            Ok(image) => image,
-            Err(_) => {
-                self.complete_palette(command, from_palette, CommandCompletion::Unchanged);
-                return CommandEffect::default();
-            }
-        };
-        match decide_clipboard_image_paste(
-            self.paste.image_path,
-            self.panes.is_remote_ssh_session(sid),
-            &self.paste.clipboard_images_dir,
-            image.width,
-            image.height,
-            &image.bytes,
-            std::time::SystemTime::now(),
-        ) {
-            ClipboardImagePasteOutcome::Inject(path) => {
-                self.ipc.send(&ClientMessage::PasteImagePath {
-                    session_id: sid,
-                    path: path.to_string_lossy().into_owned(),
-                });
-                self.complete_palette(command, from_palette, CommandCompletion::Applied);
-                CommandEffect::default()
-            }
-            ClipboardImagePasteOutcome::Notice(message) => {
-                self.workspace_ui.publish_configuration_notice(
-                    harbor_app::notifications::ConfigurationNoticeSource::Operation,
-                    Some(message),
-                );
-                self.complete_palette(command, from_palette, CommandCompletion::Unchanged);
-                CommandEffect::frame()
-            }
-            ClipboardImagePasteOutcome::Unchanged => {
-                self.complete_palette(command, from_palette, CommandCompletion::Unchanged);
-                CommandEffect::default()
-            }
-        }
-    }
-
-    fn spawn_diagnostics_export(&self, host: &WinitWindowHost) {
-        let adapter = host.shared_gpu().adapter_info();
-        let log_dir = crate::diagnostics::active_log_dir();
-        let config_diagnostics = self.config_diagnostics_snapshot();
-        let gpu = crate::diagnostics::DiagnosticGpuSummary {
-            initialized: true,
-            adapter_name: Some(adapter.name),
-            backend: Some(format!("{:?}", adapter.backend)),
-            device_type: Some(format!("{:?}", adapter.device_type)),
-        };
-        let proxy = self.ipc.event_proxy().clone();
-        let endpoint = self.ipc.endpoint().clone();
-        let _ = std::thread::Builder::new()
-            .name("harbor-diagnostics-export".into())
-            .spawn(move || {
-                let input = crate::diagnostics::DiagnosticBundleInput::for_running_app(
-                    &endpoint,
-                    log_dir,
-                    config_diagnostics,
-                    gpu,
-                );
-                let outcome = crate::diagnostics::export_diagnostic_bundle(&input);
-                let _ = proxy.send_event(AppEvent::DiagnosticsExported(outcome));
-            });
-    }
-
-    fn admit_action(&self, request: AppCommandRequest) -> Option<AppActionAdmission> {
-        if !self.workspace_ui.popup_request_is_current(request) {
-            return None;
-        }
-        if !self.workspace_ui.active_popup_admits(request) {
-            return None;
-        }
-        let blocked = self.is_confirmation_blocked();
-        let palette = matches!(request.source, CommandSource::Palette { .. });
-        // Guard the atomic paste-confirmation gate even if no ConfirmationOverlayState
-        // popup is currently mounted; when mounted, `admits_command` already enforces it.
-        if blocked && !palette && !self.workspace_ui.confirmation_is_open() {
-            return None;
-        }
-        if palette {
-            let profile = self.workspace_ui.palette_profile_intent(request);
-            let tabs_state = self.workspace_ui.tabs.state.read().clone();
-            if let Err(reason) = self.workspace_ui.take_palette_request_with(
-                request,
-                &tabs_state.snapshots,
-                tabs_state.active_bridge.as_ref(),
-                |id| self.panes.is_session_live(id),
-                blocked,
-            ) {
-                return Some(AppActionAdmission::Rejected {
-                    request,
-                    reason,
-                    restore_terminal_focus: !self.workspace_ui.popup_is_open() && !blocked,
-                });
-            }
-            if request.command == AppCommand::LaunchProfile && profile.is_none() {
-                return Some(AppActionAdmission::Rejected {
-                    request,
-                    reason: "Profile selection expired",
-                    restore_terminal_focus: !self.workspace_ui.popup_is_open(),
-                });
-            }
-            return Some(AppActionAdmission::Execute {
-                request,
-                clear_palette_focus: true,
-                profile,
-            });
-        }
-        Some(AppActionAdmission::Execute {
-            request,
-            clear_palette_focus: false,
-            profile: None,
-        })
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum ClipboardImagePasteOutcome {
-    Inject(std::path::PathBuf),
-    Notice(String),
-    Unchanged,
-}
-
-fn decide_clipboard_image_paste(
-    enabled: bool,
-    is_remote_ssh: bool,
-    dir: &std::path::Path,
-    width: usize,
-    height: usize,
-    rgba: &[u8],
-    now: std::time::SystemTime,
-) -> ClipboardImagePasteOutcome {
-    if !enabled {
-        return ClipboardImagePasteOutcome::Unchanged;
-    }
-    if is_remote_ssh {
-        return ClipboardImagePasteOutcome::Notice(
-            "Remote SSH sessions do not support clipboard image upload or path injection."
-                .to_owned(),
-        );
-    }
-    let (Ok(w), Ok(h)) = (u32::try_from(width), u32::try_from(height)) else {
-        return ClipboardImagePasteOutcome::Notice(format!(
-            "Clipboard image paste failed: {}",
-            crate::clipboard_image::ClipboardImageError::InvalidDimensions
-        ));
-    };
-    match crate::clipboard_image::save_rgba_png(dir, w, h, rgba, now) {
-        Ok(path) => ClipboardImagePasteOutcome::Inject(path),
-        Err(err) => {
-            ClipboardImagePasteOutcome::Notice(format!("Clipboard image paste failed: {err}"))
-        }
-    }
-}
-
-#[cfg(test)]
-mod clipboard_image_paste_tests {
-    use super::*;
-
-    #[test]
-    fn disabled_and_ssh_refuse_without_writing_temp_files() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().join("clipboard-images");
-        let rgba = vec![255u8; 4 * 2 * 2];
-        let now = std::time::SystemTime::now();
-
-        assert_eq!(
-            decide_clipboard_image_paste(false, false, &dir, 2, 2, &rgba, now),
-            ClipboardImagePasteOutcome::Unchanged
-        );
-        assert!(!dir.exists());
-
-        match decide_clipboard_image_paste(true, true, &dir, 2, 2, &rgba, now) {
-            ClipboardImagePasteOutcome::Notice(msg) => {
-                assert!(msg.contains("Remote SSH"));
-            }
-            other => panic!("expected SSH notice, got {other:?}"),
-        }
-        assert!(!dir.exists(), "SSH refusal must happen before writing PNG");
-
-        match decide_clipboard_image_paste(true, false, &dir, 2, 2, &rgba, now) {
-            ClipboardImagePasteOutcome::Inject(path) => {
-                assert!(path.exists());
-                let long_dir = crate::temp_store::to_long_path(dir.clone());
-                assert!(
-                    path.starts_with(&long_dir),
-                    "expected {path:?} to start with {long_dir:?}"
-                );
-            }
-            other => panic!("expected inject outcome, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn invalid_image_reports_non_leaky_notice() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().join("secret-dir-sentinel");
-        let now = std::time::SystemTime::now();
-        match decide_clipboard_image_paste(true, false, &dir, 2, 2, &[0u8; 4], now) {
-            ClipboardImagePasteOutcome::Notice(msg) => {
-                assert!(!msg.contains("secret-dir-sentinel"));
-            }
-            other => panic!("expected notice, got {other:?}"),
-        }
-        assert!(!dir.exists());
     }
 }

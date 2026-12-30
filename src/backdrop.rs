@@ -429,17 +429,35 @@ fn style_tint_abgr(style: &WindowBackdropStyle) -> u32 {
 
 // ── Tier 1: Windows App SDK DesktopAcrylicController ────────────────────────
 
+#[cfg(target_os = "windows")]
+enum WasdkState {
+    UninitializedOrOpaque,
+    Active(wasdk::AcrylicState),
+    FallbackAccentPolicy,
+}
+
 /// Keeps the controller and its desktop target alive for the window lifetime.
 #[cfg(target_os = "windows")]
 pub(crate) struct WasdkAcrylicBackend {
-    state: RefCell<Option<wasdk::AcrylicState>>,
+    state: RefCell<WasdkState>,
 }
 
 #[cfg(target_os = "windows")]
 impl WasdkAcrylicBackend {
     pub(crate) fn new() -> Self {
         Self {
-            state: RefCell::new(None),
+            state: RefCell::new(WasdkState::UninitializedOrOpaque),
+        }
+    }
+
+    fn take_active(&self) -> Option<wasdk::AcrylicState> {
+        let mut guard = self.state.borrow_mut();
+        match std::mem::replace(&mut *guard, WasdkState::UninitializedOrOpaque) {
+            WasdkState::Active(state) => Some(state),
+            other => {
+                *guard = other;
+                None
+            }
         }
     }
 }
@@ -458,7 +476,7 @@ impl WindowBackdropBackend for WasdkAcrylicBackend {
         let controller_applied = frame_extended
             && match wasdk::apply_controller(window, style) {
                 Ok(state) => {
-                    *self.state.borrow_mut() = Some(state);
+                    *self.state.borrow_mut() = WasdkState::Active(state);
                     true
                 }
                 Err(error) => {
@@ -466,6 +484,7 @@ impl WindowBackdropBackend for WasdkAcrylicBackend {
                         %error,
                         "Windows App SDK acrylic failed; falling back to accent policy"
                     );
+                    *self.state.borrow_mut() = WasdkState::FallbackAccentPolicy;
                     false
                 }
             };
@@ -475,6 +494,7 @@ impl WindowBackdropBackend for WasdkAcrylicBackend {
                 backdrop_available: true,
             };
         }
+        *self.state.borrow_mut() = WasdkState::FallbackAccentPolicy;
         accent_policy_status(window, style)
     }
 
@@ -491,7 +511,7 @@ impl WindowBackdropBackend for WasdkAcrylicBackend {
         let opaque = resolved.opaque_surfaces();
         let is_light = resolved.preset == ResolvedAppearancePreset::Light;
         if opaque {
-            if let Some(state) = self.state.borrow_mut().take() {
+            if let Some(state) = self.take_active() {
                 state.teardown(window);
             }
             let _ = apply_accent_disabled_backdrop(window);
@@ -500,29 +520,45 @@ impl WindowBackdropBackend for WasdkAcrylicBackend {
                 backdrop_available: false,
             };
         }
-        let updated = self
-            .state
-            .borrow()
-            .as_ref()
-            .map(|state| state.update(style, is_light, false, resolved.window_active));
-        match updated {
-            Some(Ok(())) => BackdropStatus {
+        enum UpdateOutcome {
+            Updated,
+            NeedsReapply,
+            Uninitialized,
+            Fallback,
+        }
+        let outcome = match &*self.state.borrow() {
+            WasdkState::Active(state) => {
+                if state
+                    .update(style, is_light, false, resolved.window_active)
+                    .is_ok()
+                {
+                    UpdateOutcome::Updated
+                } else {
+                    UpdateOutcome::NeedsReapply
+                }
+            }
+            WasdkState::UninitializedOrOpaque => UpdateOutcome::Uninitialized,
+            WasdkState::FallbackAccentPolicy => UpdateOutcome::Fallback,
+        };
+        match outcome {
+            UpdateOutcome::Updated => BackdropStatus {
                 tier: BackdropTier::WasdkAcrylic,
                 backdrop_available: true,
             },
-            Some(Err(_)) => {
-                if let Some(old) = self.state.borrow_mut().take() {
+            UpdateOutcome::NeedsReapply => {
+                if let Some(old) = self.take_active() {
                     old.teardown(window);
                 }
                 self.apply(window, style)
             }
-            None => {
+            UpdateOutcome::Uninitialized => {
                 let applied = self.apply(window, style);
-                if let Some(state) = self.state.borrow().as_ref() {
+                if let WasdkState::Active(state) = &*self.state.borrow() {
                     let _ = state.update(style, is_light, false, resolved.window_active);
                 }
                 applied
             }
+            UpdateOutcome::Fallback => accent_policy_status(window, style),
         }
     }
 }

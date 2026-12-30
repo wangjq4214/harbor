@@ -1,11 +1,10 @@
 //! Application split-tree projection and identity-qualified allocation exchange.
 use crate::{
-    tab_manager::{PaneBinding, PaneId},
+    tab_model::{PaneBinding, PaneId},
     terminal_view::TerminalWidgetBridge,
 };
-use harbor_widget::{
-    LayoutObserver, SplitAxis, SplitController, layout::Rect, scene::primitive::ExternalDrawId,
-};
+use harbor_widget::ext::ExternalDrawId;
+use harbor_widget::prelude::{LayoutObserver, Rect, SplitAxis, SplitController};
 use std::sync::{Arc, Mutex};
 
 /// Read-only application projection. Sessions are owned by `harbor-server`, never this tree.
@@ -179,8 +178,8 @@ impl PaneAllocations {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tab_manager::{SessionId, TabId};
-    use harbor_widget::layout::{Point, Size};
+    use crate::tab_model::{SessionId, TabId};
+    use harbor_widget::prelude::{Point, Size};
 
     fn make_allocation(id: u64, rect: Rect) -> PaneAllocation {
         PaneAllocation {

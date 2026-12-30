@@ -328,7 +328,6 @@ fn editor_settings_parse_valid_and_reject_invalid_on_reload() {
         "[editor]\nprogram = 'ok.exe'\nargs = '--wait'",
         "[editor]\nprogram = 'ok.exe'\nargs = [1]",
         "[editor]\nprogram = 'ok.exe'\nargs = [\"a\\u0000b\"]",
-        "[editor]\nprogram = 'ok.exe'\nunknown = true",
     ] {
         let loaded = parse(raw);
         assert_eq!(loaded.settings.editor, None, "{raw}");
@@ -347,6 +346,20 @@ fn editor_settings_parse_valid_and_reject_invalid_on_reload() {
             "{raw}"
         );
     }
+
+    let unknown_editor = "[editor]\nprogram = 'ok.exe'\nunknown = true";
+    let loaded = parse(unknown_editor);
+    assert_eq!(
+        loaded.settings.editor,
+        Some(EditorSettings {
+            program: "ok.exe".to_owned(),
+            args: Vec::new(),
+        })
+    );
+    assert_eq!(loaded.diagnostics.len(), 1);
+    assert_eq!(loaded.diagnostics[0].level, DiagnosticLevel::Warning);
+    assert!(loaded.diagnostics[0].message.contains("editor.unknown"));
+    assert!(candidate_from_source(Path::new("config.toml"), unknown_editor).is_ok());
 }
 
 #[test]
@@ -1595,7 +1608,6 @@ fn cursor_settings_parse_recover_and_reject_invalid_reload_candidates() {
         "[cursor]\nblink = \"yes\"",
         "[cursor]\nunfocused = \"beam\"",
         "[cursor]\nunfocused = true",
-        "[cursor]\nextra_field = true",
     ] {
         let startup = parse(invalid);
         assert!(
@@ -1615,6 +1627,14 @@ fn cursor_settings_parse_recover_and_reject_invalid_reload_candidates() {
             "expected live reload rejection for: {invalid}"
         );
     }
+
+    let unknown_cursor = "[cursor]\nshape = \"bar\"\nextra_field = true";
+    let loaded = parse(unknown_cursor);
+    assert_eq!(loaded.settings.cursor.shape, CursorShape::Bar);
+    assert_eq!(loaded.diagnostics.len(), 1);
+    assert_eq!(loaded.diagnostics[0].level, DiagnosticLevel::Warning);
+    assert!(loaded.diagnostics[0].message.contains("cursor.extra_field"));
+    assert!(candidate_from_source(&config_path, unknown_cursor).is_ok());
 
     // Startup recovers invalid fields independently while preserving valid siblings.
     let mixed = "[cursor]\nshape = \"triangle\"\nblink = false\nunfocused = \"hollow\"\n";
@@ -1668,7 +1688,6 @@ fn gpu_settings_parse_recover_and_reject_invalid_reload_candidates() {
         "[gpu]\npreference = \"discrete\"",
         "[gpu]\npreference = 123",
         "[gpu]\npreference = true",
-        "[gpu]\nextra_field = true",
     ] {
         let startup = parse(invalid);
         assert!(
@@ -1684,6 +1703,14 @@ fn gpu_settings_parse_recover_and_reject_invalid_reload_candidates() {
             "expected live reload rejection for: {invalid}"
         );
     }
+
+    let unknown_gpu = "[gpu]\npreference = \"low-power\"\nextra_field = true";
+    let loaded = parse(unknown_gpu);
+    assert_eq!(loaded.settings.gpu.preference, GpuPreference::LowPower);
+    assert_eq!(loaded.diagnostics.len(), 1);
+    assert_eq!(loaded.diagnostics[0].level, DiagnosticLevel::Warning);
+    assert!(loaded.diagnostics[0].message.contains("gpu.extra_field"));
+    assert!(candidate_from_source(&config_path, unknown_gpu).is_ok());
 
     fs::remove_dir_all(dir).unwrap();
 }
@@ -1739,13 +1766,20 @@ fn update_settings_parse_recover_and_reject_invalid_reload_candidates() {
         "[update]\ncheck_interval_hours = 0",
         "[update]\ncheck_interval_hours = 721",
         "[update]\ncheck_interval_hours = \"24\"",
-        "[update]\nextra = true",
     ] {
         assert!(
             candidate_from_source(&config_path, invalid).is_err(),
             "expected live reload rejection for: {invalid}"
         );
     }
+
+    let unknown_update = "[update]\nchannel = \"nightly\"\nextra = true";
+    let loaded = parse(unknown_update);
+    assert_eq!(loaded.settings.update.channel, UpdateChannel::Nightly);
+    assert_eq!(loaded.diagnostics.len(), 1);
+    assert_eq!(loaded.diagnostics[0].level, DiagnosticLevel::Warning);
+    assert!(loaded.diagnostics[0].message.contains("update.extra"));
+    assert!(candidate_from_source(&config_path, unknown_update).is_ok());
 
     // Portable/instance isolation helper for update staging directory.
     let exe_dir = dir.join("portable");

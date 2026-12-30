@@ -1,6 +1,6 @@
 use super::*;
 use harbor_terminal::Terminal;
-use harbor_widget::scene::primitive::{ExternalDrawContext, ExternalDrawMode};
+use harbor_widget::ext::{ExternalDrawContext, ExternalDrawGpu, ExternalDrawMode};
 
 fn context(logical: Rect, physical: (u32, u32), scale: f32) -> ExternalDrawContext {
     ExternalDrawContext::new(logical, Viewport::new(physical.0, physical.1, scale))
@@ -10,7 +10,6 @@ fn context(logical: Rect, physical: (u32, u32), scale: f32) -> ExternalDrawConte
 #[ignore = "gpu: run the matching explicit test recipe"]
 fn remote_bridge_attach_detach_and_shared_font_swap_rebuilds_in_one_frame() {
     use harbor_terminal::render::SharedTerminalRenderResources;
-    use harbor_widget::scene::primitive::ExternalDrawGpu;
 
     let (device, queue) = crate::test_gpu::device();
     let format = wgpu::TextureFormat::Bgra8Unorm;
@@ -158,7 +157,6 @@ fn remote_bridge_attach_detach_and_shared_font_swap_rebuilds_in_one_frame() {
 #[ignore = "gpu: run the matching explicit test recipe"]
 fn remote_bridge_damage_tracks_idle_ranges_and_conservative_fallbacks() {
     use harbor_terminal::render::SharedTerminalRenderResources;
-    use harbor_widget::scene::primitive::ExternalDrawGpu;
 
     let (device, queue) = crate::test_gpu::device();
     let format = wgpu::TextureFormat::Bgra8Unorm;
@@ -268,7 +266,6 @@ fn remote_bridge_damage_tracks_idle_ranges_and_conservative_fallbacks() {
 #[ignore = "gpu: run the matching explicit test recipe"]
 fn remote_bridge_clears_consumed_damage_and_skips_idle_live_prepare() {
     use harbor_terminal::render::SharedTerminalRenderResources;
-    use harbor_widget::scene::primitive::ExternalDrawGpu;
 
     let (device, queue) = crate::test_gpu::device();
     let format = wgpu::TextureFormat::Bgra8Unorm;

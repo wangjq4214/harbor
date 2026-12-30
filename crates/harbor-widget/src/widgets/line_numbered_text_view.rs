@@ -57,6 +57,11 @@ impl LineNumberedTextView {
         metrics.line_height + ROW_VERTICAL_PADDING * 2.0
     }
 
+    /// Row height using the widget runtime's default UI text metrics.
+    pub fn default_row_height() -> f32 {
+        Self::row_height(&crate::runtime::DEFAULT_TEXT_METRICS)
+    }
+
     fn fallback_width(metrics: &TextMetrics) -> f32 {
         if metrics.cell_width.is_finite() && metrics.cell_width > 0.0 {
             metrics.cell_width

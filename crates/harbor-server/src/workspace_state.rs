@@ -10,13 +10,13 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use harbor_config::state_json::{
-    JsonValue, find_field, parse_json, push_json_string, read_optional_state_file,
-    write_atomic_state_file,
+    JsonValue, find_field, optional_string_field, parse_json, push_json_string,
+    push_optional_json_string, read_optional_state_file, write_atomic_state_file,
 };
 use harbor_config::{SPLIT_RATIO_MAX, SPLIT_RATIO_MIN};
 use harbor_ipc::protocol::{GroupIdDto, PaneIdDto, RailItemDto, SplitAxisDto, TabIdDto};
 
-use crate::group_state::{normalize_group_directory, normalize_group_name};
+use crate::group_state::{normalize_group_directory, normalize_group_name, trim_non_empty};
 
 const STATE_SCHEMA_VERSION: u64 = 1;
 const MAX_JSON_DEPTH: usize = 64;
@@ -134,7 +134,7 @@ fn serialize_persisted_workspace(workspace: &PersistedWorkspace) -> String {
             push_json_string(&mut out, &group.name);
             let _ = writeln!(out, ",");
             let _ = write!(out, "      \"default_directory\": ");
-            push_opt_string(&mut out, group.default_directory.as_deref());
+            push_optional_json_string(&mut out, group.default_directory.as_deref());
             let _ = writeln!(out, ",");
             let _ = writeln!(out, "      \"collapsed\": {},", group.collapsed);
             let _ = writeln!(out, "      \"persistent\": {}", group.persistent);
@@ -201,10 +201,10 @@ fn serialize_persisted_workspace(workspace: &PersistedWorkspace) -> String {
                 let _ = writeln!(out, "        {{");
                 let _ = writeln!(out, "          \"id\": {},", pane.id.0);
                 let _ = write!(out, "          \"profile_id\": ");
-                push_opt_string(&mut out, pane.profile_id.as_deref());
+                push_optional_json_string(&mut out, pane.profile_id.as_deref());
                 let _ = writeln!(out, ",");
                 let _ = write!(out, "          \"cwd\": ");
-                push_opt_string(&mut out, pane.cwd.as_deref());
+                push_optional_json_string(&mut out, pane.cwd.as_deref());
                 if let Some(resume) = &pane.resume {
                     let _ = writeln!(out, ",");
                     let _ = write!(out, "          \"resume\": ");
@@ -278,13 +278,6 @@ fn push_pane_node(out: &mut String, node: &PersistedPaneNode, indent: usize) {
     }
 }
 
-fn push_opt_string(out: &mut String, value: Option<&str>) {
-    match value {
-        Some(s) => push_json_string(out, s),
-        None => out.push_str("null"),
-    }
-}
-
 fn parse_persisted_workspace(source: &str) -> Result<PersistedWorkspace> {
     let root = parse_json(source, MAX_JSON_DEPTH).map_err(|err| anyhow!(err))?;
     let fields = match root {
@@ -317,7 +310,8 @@ fn parse_persisted_workspace(source: &str) -> Result<PersistedWorkspace> {
         let raw_name = find_field(entry, "name")
             .and_then(JsonValue::as_str)
             .ok_or_else(|| anyhow!("group {raw_id} missing string 'name'"))?;
-        let default_directory = optional_string(entry, "default_directory", "group")?;
+        let default_directory =
+            optional_string_field(entry, "default_directory", "group").map_err(|e| anyhow!(e))?;
         let collapsed = find_field(entry, "collapsed")
             .and_then(JsonValue::as_bool)
             .ok_or_else(|| anyhow!("group {raw_id} missing boolean 'collapsed'"))?;
@@ -387,9 +381,12 @@ fn parse_persisted_workspace(source: &str) -> Result<PersistedWorkspace> {
                 bail!("duplicate pane id {raw_pid}");
             }
             tab_pane_ids.insert(raw_pid);
-            let profile_id =
-                normalize_group_directory(optional_string(pentry, "profile_id", "pane")?);
-            let cwd = normalize_group_directory(optional_string(pentry, "cwd", "pane")?);
+            let profile_id = trim_non_empty(
+                optional_string_field(pentry, "profile_id", "pane").map_err(|e| anyhow!(e))?,
+            );
+            let cwd = trim_non_empty(
+                optional_string_field(pentry, "cwd", "pane").map_err(|e| anyhow!(e))?,
+            );
             let resume = match find_field(pentry, "resume") {
                 None | Some(JsonValue::Null) => None,
                 Some(value) => Some(value.clone()),
@@ -577,14 +574,6 @@ fn require_nonzero_u64(fields: &[(String, JsonValue)], key: &str, ctx: &str) -> 
         .and_then(JsonValue::as_u64)
         .filter(|&n| n > 0)
         .ok_or_else(|| anyhow!("{ctx} missing positive integer '{key}'"))
-}
-
-fn optional_string(fields: &[(String, JsonValue)], key: &str, ctx: &str) -> Result<Option<String>> {
-    match find_field(fields, key) {
-        None | Some(JsonValue::Null) => Ok(None),
-        Some(JsonValue::String(s)) => Ok(Some(s.clone())),
-        Some(_) => bail!("{ctx} field '{key}' must be string or null"),
-    }
 }
 
 #[cfg(test)]

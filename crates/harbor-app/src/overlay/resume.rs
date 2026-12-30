@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use harbor_widget::{FocusHandle, ScrollController};
+use harbor_widget::prelude::{FocusHandle, ScrollController};
 
 /// Display-escaped, token-free summary of a single persisted OSC 7577 resume record.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -47,9 +47,9 @@ impl ResumeOverlayState {
     }
 }
 
-impl crate::popups::Popup for ResumeOverlayState {
-    fn as_active_ref(&self) -> Option<crate::popups::ActivePopupRef<'_>> {
-        Some(crate::popups::ActivePopupRef::Resume(self))
+impl crate::overlay::popups::Popup for ResumeOverlayState {
+    fn as_active_ref(&self) -> Option<crate::overlay::popups::ActivePopupRef<'_>> {
+        Some(crate::overlay::popups::ActivePopupRef::Resume(self))
     }
 
     fn focus(&self) -> FocusHandle {
@@ -116,7 +116,7 @@ impl crate::workspace::WorkspaceUiController {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::popups::{ActivePopupRef, PopupSlot};
+    use crate::overlay::popups::{ActivePopupRef, PopupSlot};
 
     fn sample_view(id: u64) -> ResumeRecordView {
         ResumeRecordView {

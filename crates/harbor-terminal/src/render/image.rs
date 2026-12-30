@@ -531,10 +531,9 @@ impl ImageLayer {
 mod tests {
     use super::*;
     use crate::TerminalProjection;
-    use crate::render::RenderTarget;
-    use crate::render::TerminalRenderPipeline;
+    use crate::render::{RenderTarget, TerminalRenderPipeline, load_system_fonts};
     use harbor_config::FontSettings;
-    use harbor_text::{TextMetrics, load_system_fonts};
+    use harbor_text::TextMetrics;
 
     fn sample_descriptor(
         image_id: u32,

@@ -5,6 +5,47 @@ use harbor_ipc::protocol::{
     SplitAxisDto, SplitBranchDto,
 };
 
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum PaneTree {
+    Leaf {
+        pane_id: PaneIdDto,
+        session_id: SessionIdDto,
+    },
+    Split {
+        axis: SplitAxisDto,
+        ratio: f32,
+        first: Box<PaneTree>,
+        second: Box<PaneTree>,
+    },
+}
+
+impl PaneTree {
+    /// Projects this domain tree onto the wire DTO, computing per-leaf remote SSH flags.
+    pub(super) fn to_dto(&self, is_remote_ssh: &impl Fn(SessionIdDto) -> bool) -> PaneNodeDto {
+        match self {
+            Self::Leaf {
+                pane_id,
+                session_id,
+            } => PaneNodeDto::Leaf {
+                pane_id: *pane_id,
+                session_id: *session_id,
+                is_remote_ssh: is_remote_ssh(*session_id),
+            },
+            Self::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            } => PaneNodeDto::Split {
+                axis: *axis,
+                ratio: *ratio,
+                first: Box::new(first.to_dto(is_remote_ssh)),
+                second: Box::new(second.to_dto(is_remote_ssh)),
+            },
+        }
+    }
+}
+
 const DEFAULT_RESIZE_RATIO_STEP: f32 = 0.05;
 const MIN_RESIZE_RATIO_STEP: f32 = 0.01;
 const MAX_RESIZE_RATIO_STEP: f32 = 0.05;
@@ -33,39 +74,38 @@ fn clamp_ratio(ratio: f32) -> f32 {
 }
 
 fn node_at_path_mut<'a>(
-    mut cursor: &'a mut PaneNodeDto,
+    mut cursor: &'a mut PaneTree,
     path: &[SplitBranchDto],
-) -> Option<&'a mut PaneNodeDto> {
+) -> Option<&'a mut PaneTree> {
     for branch in path {
         cursor = match cursor {
-            PaneNodeDto::Split { first, second, .. } => match branch {
+            PaneTree::Split { first, second, .. } => match branch {
                 SplitBranchDto::First => first,
                 SplitBranchDto::Second => second,
             },
-            PaneNodeDto::Leaf { .. } => return None,
+            PaneTree::Leaf { .. } => return None,
         };
     }
     Some(cursor)
 }
 
-pub(super) fn collect_preorder(node: &PaneNodeDto, out: &mut Vec<(PaneIdDto, SessionIdDto)>) {
+pub(super) fn collect_preorder(node: &PaneTree, out: &mut Vec<(PaneIdDto, SessionIdDto)>) {
     match node {
-        PaneNodeDto::Leaf {
+        PaneTree::Leaf {
             pane_id,
             session_id,
-            ..
         } => out.push((*pane_id, *session_id)),
-        PaneNodeDto::Split { first, second, .. } => {
+        PaneTree::Split { first, second, .. } => {
             collect_preorder(first, out);
             collect_preorder(second, out);
         }
     }
 }
 
-pub(super) fn collect_preorder_sessions(node: &PaneNodeDto, out: &mut Vec<SessionIdDto>) {
+pub(super) fn collect_preorder_sessions(node: &PaneTree, out: &mut Vec<SessionIdDto>) {
     match node {
-        PaneNodeDto::Leaf { session_id, .. } => out.push(*session_id),
-        PaneNodeDto::Split { first, second, .. } => {
+        PaneTree::Leaf { session_id, .. } => out.push(*session_id),
+        PaneTree::Split { first, second, .. } => {
             collect_preorder_sessions(first, out);
             collect_preorder_sessions(second, out);
         }
@@ -73,21 +113,20 @@ pub(super) fn collect_preorder_sessions(node: &PaneNodeDto, out: &mut Vec<Sessio
 }
 
 pub(super) fn split_tree(
-    node: &mut PaneNodeDto,
+    node: &mut PaneTree,
     source: PaneIdDto,
     target: PaneIdDto,
     target_session: SessionIdDto,
     axis: SplitAxisDto,
 ) -> bool {
     match node {
-        PaneNodeDto::Leaf { pane_id, .. } if *pane_id == source => {
+        PaneTree::Leaf { pane_id, .. } if *pane_id == source => {
             let first = Box::new(node.clone());
-            let second = Box::new(PaneNodeDto::Leaf {
+            let second = Box::new(PaneTree::Leaf {
                 pane_id: target,
                 session_id: target_session,
-                is_remote_ssh: false,
             });
-            *node = PaneNodeDto::Split {
+            *node = PaneTree::Split {
                 axis,
                 ratio: 0.5,
                 first,
@@ -95,8 +134,8 @@ pub(super) fn split_tree(
             };
             true
         }
-        PaneNodeDto::Leaf { .. } => false,
-        PaneNodeDto::Split { first, second, .. } => {
+        PaneTree::Leaf { .. } => false,
+        PaneTree::Split { first, second, .. } => {
             split_tree(first, source, target, target_session, axis)
                 || split_tree(second, source, target, target_session, axis)
         }
@@ -104,34 +143,32 @@ pub(super) fn split_tree(
 }
 
 /// Swaps two leaf panes in-place, preserving the split tree structure and ratios.
-pub(super) fn swap_leaves(node: &mut PaneNodeDto, a: PaneIdDto, b: PaneIdDto) -> bool {
+pub(super) fn swap_leaves(node: &mut PaneTree, a: PaneIdDto, b: PaneIdDto) -> bool {
     if a == b {
         return false;
     }
-    fn find_session(node: &PaneNodeDto, target: PaneIdDto) -> Option<SessionIdDto> {
+    fn find_session(node: &PaneTree, target: PaneIdDto) -> Option<SessionIdDto> {
         match node {
-            PaneNodeDto::Leaf {
+            PaneTree::Leaf {
                 pane_id,
                 session_id,
-                ..
             } => (*pane_id == target).then_some(*session_id),
-            PaneNodeDto::Split { first, second, .. } => {
+            PaneTree::Split { first, second, .. } => {
                 find_session(first, target).or_else(|| find_session(second, target))
             }
         }
     }
     fn rewrite(
-        node: &mut PaneNodeDto,
+        node: &mut PaneTree,
         a: PaneIdDto,
         sa: SessionIdDto,
         b: PaneIdDto,
         sb: SessionIdDto,
     ) {
         match node {
-            PaneNodeDto::Leaf {
+            PaneTree::Leaf {
                 pane_id,
                 session_id,
-                ..
             } => {
                 if *pane_id == a {
                     *pane_id = b;
@@ -141,7 +178,7 @@ pub(super) fn swap_leaves(node: &mut PaneNodeDto, a: PaneIdDto, b: PaneIdDto) ->
                     *session_id = sa;
                 }
             }
-            PaneNodeDto::Split { first, second, .. } => {
+            PaneTree::Split { first, second, .. } => {
                 rewrite(first, a, sa, b, sb);
                 rewrite(second, a, sa, b, sb);
             }
@@ -156,12 +193,12 @@ pub(super) fn swap_leaves(node: &mut PaneNodeDto, a: PaneIdDto, b: PaneIdDto) ->
 
 /// Detaches `source` from `tree` and inserts it as a split on `side` of `target`.
 pub(super) fn dock_pane(
-    tree: PaneNodeDto,
+    tree: PaneTree,
     source: PaneIdDto,
     source_session: SessionIdDto,
     target: PaneIdDto,
     side: PaneDirectionDto,
-) -> Option<PaneNodeDto> {
+) -> Option<PaneTree> {
     if source == target {
         return None;
     }
@@ -173,7 +210,7 @@ pub(super) fn dock_pane(
         PaneDirectionDto::Down => (SplitAxisDto::Vertical, false),
     };
     fn insert_on_side(
-        node: &mut PaneNodeDto,
+        node: &mut PaneTree,
         source: PaneIdDto,
         source_session: SessionIdDto,
         target: PaneIdDto,
@@ -181,19 +218,18 @@ pub(super) fn dock_pane(
         source_first: bool,
     ) -> bool {
         match node {
-            PaneNodeDto::Leaf { pane_id, .. } if *pane_id == target => {
+            PaneTree::Leaf { pane_id, .. } if *pane_id == target => {
                 let target_leaf = Box::new(node.clone());
-                let source_leaf = Box::new(PaneNodeDto::Leaf {
+                let source_leaf = Box::new(PaneTree::Leaf {
                     pane_id: source,
                     session_id: source_session,
-                    is_remote_ssh: false,
                 });
                 let (first, second) = if source_first {
                     (source_leaf, target_leaf)
                 } else {
                     (target_leaf, source_leaf)
                 };
-                *node = PaneNodeDto::Split {
+                *node = PaneTree::Split {
                     axis,
                     ratio: 0.5,
                     first,
@@ -201,8 +237,8 @@ pub(super) fn dock_pane(
                 };
                 true
             }
-            PaneNodeDto::Leaf { .. } => false,
-            PaneNodeDto::Split { first, second, .. } => {
+            PaneTree::Leaf { .. } => false,
+            PaneTree::Split { first, second, .. } => {
                 insert_on_side(first, source, source_session, target, axis, source_first)
                     || insert_on_side(second, source, source_session, target, axis, source_first)
             }
@@ -219,10 +255,10 @@ pub(super) fn dock_pane(
     .then_some(reduced)
 }
 
-pub(super) fn remove_from_tree(node: PaneNodeDto, target: PaneIdDto) -> Option<PaneNodeDto> {
+pub(super) fn remove_from_tree(node: PaneTree, target: PaneIdDto) -> Option<PaneTree> {
     match node {
-        PaneNodeDto::Leaf { pane_id, .. } => (pane_id != target).then_some(node),
-        PaneNodeDto::Split {
+        PaneTree::Leaf { pane_id, .. } => (pane_id != target).then_some(node),
+        PaneTree::Split {
             axis,
             ratio,
             first,
@@ -231,7 +267,7 @@ pub(super) fn remove_from_tree(node: PaneNodeDto, target: PaneIdDto) -> Option<P
             remove_from_tree(*first, target),
             remove_from_tree(*second, target),
         ) {
-            (Some(first), Some(second)) => Some(PaneNodeDto::Split {
+            (Some(first), Some(second)) => Some(PaneTree::Split {
                 axis,
                 ratio,
                 first: Box::new(first),
@@ -242,10 +278,10 @@ pub(super) fn remove_from_tree(node: PaneNodeDto, target: PaneIdDto) -> Option<P
     }
 }
 
-fn collect_pane_rects(node: &PaneNodeDto, rect: NormRect, out: &mut Vec<(PaneIdDto, NormRect)>) {
+fn collect_pane_rects(node: &PaneTree, rect: NormRect, out: &mut Vec<(PaneIdDto, NormRect)>) {
     match node {
-        PaneNodeDto::Leaf { pane_id, .. } => out.push((*pane_id, rect)),
-        PaneNodeDto::Split {
+        PaneTree::Leaf { pane_id, .. } => out.push((*pane_id, rect)),
+        PaneTree::Split {
             axis,
             ratio,
             first,
@@ -367,7 +403,7 @@ fn directional_metrics(
 }
 
 pub(super) fn select_directional_pane(
-    tree: &PaneNodeDto,
+    tree: &PaneTree,
     focused: PaneIdDto,
     dir: PaneDirectionDto,
 ) -> Option<PaneIdDto> {
@@ -436,7 +472,7 @@ pub(super) fn select_directional_pane(
 }
 
 fn adaptive_resize_ratio_step(
-    root: &PaneNodeDto,
+    root: &PaneTree,
     path_to_target: &[SplitBranchDto],
     required_axis: SplitAxisDto,
     viewport_size: Option<LogicalSizeDto>,
@@ -454,7 +490,7 @@ fn adaptive_resize_ratio_step(
 
     let mut cursor = root;
     for branch in path_to_target {
-        let PaneNodeDto::Split {
+        let PaneTree::Split {
             axis,
             ratio,
             first,
@@ -484,7 +520,7 @@ fn adaptive_resize_ratio_step(
 }
 
 pub(super) fn resize_split_direction(
-    node: &mut PaneNodeDto,
+    node: &mut PaneTree,
     focused: PaneIdDto,
     dir: PaneDirectionDto,
     viewport_size: Option<LogicalSizeDto>,
@@ -494,10 +530,10 @@ pub(super) fn resize_split_direction(
         PaneDirectionDto::Up | PaneDirectionDto::Down => SplitAxisDto::Vertical,
     };
 
-    fn find_path(node: &PaneNodeDto, target: PaneIdDto, path: &mut Vec<SplitBranchDto>) -> bool {
+    fn find_path(node: &PaneTree, target: PaneIdDto, path: &mut Vec<SplitBranchDto>) -> bool {
         match node {
-            PaneNodeDto::Leaf { pane_id, .. } => *pane_id == target,
-            PaneNodeDto::Split { first, second, .. } => {
+            PaneTree::Leaf { pane_id, .. } => *pane_id == target,
+            PaneTree::Split { first, second, .. } => {
                 path.push(SplitBranchDto::First);
                 if find_path(first, target, path) {
                     return true;
@@ -519,9 +555,9 @@ pub(super) fn resize_split_direction(
     }
 
     let mut deepest_match = None;
-    let mut cursor: &PaneNodeDto = node;
+    let mut cursor: &PaneTree = node;
     for (depth, branch) in path.iter().enumerate() {
-        let PaneNodeDto::Split {
+        let PaneTree::Split {
             axis,
             first,
             second,
@@ -548,8 +584,7 @@ pub(super) fn resize_split_direction(
         PaneDirectionDto::Left | PaneDirectionDto::Up => -step,
         PaneDirectionDto::Right | PaneDirectionDto::Down => step,
     };
-    let Some(PaneNodeDto::Split { ratio, .. }) = node_at_path_mut(node, &path[..target_depth])
-    else {
+    let Some(PaneTree::Split { ratio, .. }) = node_at_path_mut(node, &path[..target_depth]) else {
         return false;
     };
     let next = clamp_ratio(clamp_ratio(*ratio) + delta);
@@ -560,11 +595,11 @@ pub(super) fn resize_split_direction(
     false
 }
 
-pub(super) fn set_split_ratio(node: &mut PaneNodeDto, path: &[SplitBranchDto], ratio: f32) -> bool {
+pub(super) fn set_split_ratio(node: &mut PaneTree, path: &[SplitBranchDto], ratio: f32) -> bool {
     if !ratio.is_finite() {
         return false;
     }
-    let Some(PaneNodeDto::Split { ratio: current, .. }) = node_at_path_mut(node, path) else {
+    let Some(PaneTree::Split { ratio: current, .. }) = node_at_path_mut(node, path) else {
         return false;
     };
     let clamped = clamp_ratio(ratio);
@@ -575,20 +610,20 @@ pub(super) fn set_split_ratio(node: &mut PaneNodeDto, path: &[SplitBranchDto], r
     false
 }
 
-fn collect_leaves(node: &PaneNodeDto, out: &mut Vec<PaneNodeDto>) {
+fn collect_leaves(node: &PaneTree, out: &mut Vec<PaneTree>) {
     match node {
-        PaneNodeDto::Leaf { .. } => out.push(node.clone()),
-        PaneNodeDto::Split { first, second, .. } => {
+        PaneTree::Leaf { .. } => out.push(node.clone()),
+        PaneTree::Split { first, second, .. } => {
             collect_leaves(first, out);
             collect_leaves(second, out);
         }
     }
 }
 
-fn axis_span(node: &PaneNodeDto, axis: SplitAxisDto) -> usize {
+fn axis_span(node: &PaneTree, axis: SplitAxisDto) -> usize {
     match node {
-        PaneNodeDto::Leaf { .. } => 1,
-        PaneNodeDto::Split {
+        PaneTree::Leaf { .. } => 1,
+        PaneTree::Split {
             axis: split_axis,
             first,
             second,
@@ -603,10 +638,10 @@ fn axis_span(node: &PaneNodeDto, axis: SplitAxisDto) -> usize {
     }
 }
 
-fn equalize_tree(node: &PaneNodeDto) -> PaneNodeDto {
+fn equalize_tree(node: &PaneTree) -> PaneTree {
     match node {
-        PaneNodeDto::Leaf { .. } => node.clone(),
-        PaneNodeDto::Split {
+        PaneTree::Leaf { .. } => node.clone(),
+        PaneTree::Split {
             axis,
             first,
             second,
@@ -615,7 +650,7 @@ fn equalize_tree(node: &PaneNodeDto) -> PaneNodeDto {
             let left_span = axis_span(first, *axis) as f32;
             let right_span = axis_span(second, *axis) as f32;
             let ratio = clamp_ratio(left_span / (left_span + right_span));
-            PaneNodeDto::Split {
+            PaneTree::Split {
                 axis: *axis,
                 ratio,
                 first: Box::new(equalize_tree(first)),
@@ -625,13 +660,13 @@ fn equalize_tree(node: &PaneNodeDto) -> PaneNodeDto {
     }
 }
 
-fn build_chain(leaves: &[PaneNodeDto], axis: SplitAxisDto) -> PaneNodeDto {
+fn build_chain(leaves: &[PaneTree], axis: SplitAxisDto) -> PaneTree {
     debug_assert!(!leaves.is_empty());
     if leaves.len() == 1 {
         return leaves[0].clone();
     }
     let ratio = clamp_ratio(1.0 / leaves.len() as f32);
-    PaneNodeDto::Split {
+    PaneTree::Split {
         axis,
         ratio,
         first: Box::new(leaves[0].clone()),
@@ -654,11 +689,11 @@ pub(super) fn preset_supports_pane_count(preset: PaneLayoutPresetDto, pane_count
 
 /// Applies a quick layout preset to a `2..=6` pane split tree, preserving live leaf identity.
 pub(super) fn apply_layout_preset(
-    tree: &PaneNodeDto,
+    tree: &PaneTree,
     preset: PaneLayoutPresetDto,
     focused_pane: PaneIdDto,
     anchor_pane: Option<PaneIdDto>,
-) -> Option<PaneNodeDto> {
+) -> Option<PaneTree> {
     let mut leaves = Vec::new();
     collect_leaves(tree, &mut leaves);
     if !preset_supports_pane_count(preset, leaves.len()) {
@@ -670,7 +705,7 @@ pub(super) fn apply_layout_preset(
         PaneLayoutPresetDto::Rows => Some(build_chain(&leaves, SplitAxisDto::Vertical)),
         PaneLayoutPresetDto::Grid => {
             let top_count = leaves.len().div_ceil(2);
-            Some(PaneNodeDto::Split {
+            Some(PaneTree::Split {
                 axis: SplitAxisDto::Vertical,
                 ratio: 0.5,
                 first: Box::new(build_chain(&leaves[..top_count], SplitAxisDto::Horizontal)),
@@ -680,7 +715,7 @@ pub(super) fn apply_layout_preset(
         PaneLayoutPresetDto::MainStack => {
             let find_leaf = |target: PaneIdDto| {
                 leaves.iter().position(
-                    |node| matches!(node, PaneNodeDto::Leaf { pane_id, .. } if *pane_id == target),
+                    |node| matches!(node, PaneTree::Leaf { pane_id, .. } if *pane_id == target),
                 )
             };
             let main_idx = anchor_pane
@@ -688,7 +723,7 @@ pub(super) fn apply_layout_preset(
                 .or_else(|| find_leaf(focused_pane))
                 .unwrap_or(0);
             let main_leaf = leaves.remove(main_idx);
-            Some(PaneNodeDto::Split {
+            Some(PaneTree::Split {
                 axis: SplitAxisDto::Horizontal,
                 ratio: clamp_ratio(MAIN_STACK_RATIO),
                 first: Box::new(main_leaf),

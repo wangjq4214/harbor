@@ -2,9 +2,9 @@
 use super::*;
 pub(super) use harbor_app::command::{command_availability, validate_keybindings};
 pub(super) use harbor_widget::{
-    TextEditingController,
     effects::ClipboardEffect,
-    input::event::{FocusEvent, ImePreedit},
+    ext::{FocusEvent, ImePreedit},
+    state::TextEditingController,
 };
 
 pub(super) type Capture = Arc<Mutex<Vec<u8>>>;
@@ -59,7 +59,7 @@ impl TestTab {
             working_directory: None,
             shell_integration: None,
             command_status: None,
-            progress: harbor_app::tab_manager::ProgressState::Hidden,
+            progress: harbor_app::tab_model::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
             active,
@@ -294,9 +294,7 @@ pub(super) fn palette_geometry(runtime: &Runtime) -> (Rect, Rect) {
     let panel = items
         .iter()
         .find_map(|item| match item.primitive {
-            Primitive::Glass { rect, spec, .. }
-                if spec.variant() == harbor_widget::GlassVariant::Regular =>
-            {
+            Primitive::Glass { rect, spec, .. } if spec.variant() == GlassVariant::Regular => {
                 Some(rect)
             }
             _ => None,
@@ -307,7 +305,7 @@ pub(super) fn palette_geometry(runtime: &Runtime) -> (Rect, Rect) {
         .find_map(|item| match item.primitive {
             Primitive::Quad {
                 rect,
-                paint: harbor_widget::Paint::Solid(color),
+                paint: Paint::Solid(color),
                 corner_radii,
             } if corner_radii == [12.0; 4] && panel.contains(rect.min) && color.a > 0.0 => {
                 Some(rect)
@@ -358,7 +356,7 @@ pub(super) fn row_surface(runtime: &Runtime, alpha: f32) -> Option<Rect> {
         .find_map(|item| match item.primitive {
             Primitive::Quad {
                 rect,
-                paint: harbor_widget::Paint::Solid(color),
+                paint: Paint::Solid(color),
                 corner_radii,
             } if corner_radii == [12.0; 4] && color.a == alpha => Some(rect),
             _ => None,
@@ -411,7 +409,7 @@ pub(super) fn selected_result_viewport(runtime: &Runtime) -> (Rect, Rect) {
             Primitive::Quad {
                 rect,
                 corner_radii: [12.0, 12.0, 12.0, 12.0],
-                paint: harbor_widget::Paint::Solid(color),
+                paint: Paint::Solid(color),
             } if color.a > 0.0 => Some((
                 rect,
                 item.clips.last().expect("result viewport clip").rect(),
@@ -430,7 +428,7 @@ pub(super) fn palette_thumb(runtime: &Runtime) -> Option<Rect> {
         .find_map(|item| match item.primitive {
             Primitive::Quad {
                 rect,
-                paint: harbor_widget::Paint::Solid(color),
+                paint: Paint::Solid(color),
                 corner_radii: [r, ..],
             } if r == 3.0 && (color.a == 0.35 || color.a == 0.6) => Some(rect),
             _ => None,

@@ -4,15 +4,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use harbor_widget::{
-    layout::{Point, Rect},
-    signal::Signal,
-};
+use harbor_widget::prelude::{Point, Rect};
+use harbor_widget::state::Signal;
 
 use crate::{
     command::TabGroupCommand,
-    tab_manager::{RailItem, TabGroupId, TabGroupSnapshot, TabId, TabSnapshot},
-    tab_view::TabUiState,
+    tab_model::{RailItem, TabGroupId, TabGroupSnapshot, TabId, TabSnapshot},
+    tab_rail::view::TabUiState,
 };
 
 /// Minimum pointer travel before a tab press becomes an active drag gesture.
@@ -239,7 +237,7 @@ impl TabDragController {
     }
 
     /// Advances the hover-to-group dwell timer at `now`.
-    pub fn advance_dwell(&self, now: Instant, _state: &TabUiState) -> (bool, Option<Instant>) {
+    pub fn advance_dwell(&self, now: Instant) -> (bool, Option<Instant>) {
         let mut promoted = None;
         let mut next_deadline = None;
         {
@@ -357,22 +355,122 @@ struct DropEvaluation {
     dwell_deadline: Option<Instant>,
 }
 
-enum RailRowKind {
+pub(crate) enum RailHitRow {
     UngroupedTab {
         tab_id: TabId,
-        rail_index_without_dragged: usize,
+        rail_index: usize,
         rect: Rect,
     },
     GroupHeader {
         group_id: TabGroupId,
-        rail_index_without_dragged: usize,
+        rail_index: usize,
         rect: Rect,
     },
     GroupedTab {
+        tab_id: TabId,
         group_id: TabGroupId,
-        group_index_without_dragged: usize,
+        group_index: usize,
         rect: Rect,
     },
+}
+
+pub(crate) fn collect_rail_hit_rows(
+    state: &TabUiState,
+    tab_rects: &HashMap<TabId, Rect>,
+    group_header_rects: &HashMap<TabGroupId, Rect>,
+    exclude_tab: Option<TabId>,
+) -> (Vec<RailHitRow>, usize) {
+    let mut rail_len = 0usize;
+    let mut rows = Vec::new();
+    for &item in &state.rail_order {
+        if let Some(excluded) = exclude_tab
+            && item == RailItem::Tab(excluded)
+        {
+            continue;
+        }
+        let rail_index = rail_len;
+        rail_len += 1;
+        match item {
+            RailItem::Tab(tab_id) => {
+                if let Some(&rect) = tab_rects.get(&tab_id) {
+                    rows.push(RailHitRow::UngroupedTab {
+                        tab_id,
+                        rail_index,
+                        rect,
+                    });
+                }
+            }
+            RailItem::Group(group_id) => {
+                if let Some(&rect) = group_header_rects.get(&group_id) {
+                    rows.push(RailHitRow::GroupHeader {
+                        group_id,
+                        rail_index,
+                        rect,
+                    });
+                }
+                let is_collapsed = state
+                    .groups
+                    .iter()
+                    .find(|g| g.id == group_id)
+                    .is_some_and(|g| g.collapsed);
+                if !is_collapsed {
+                    let mut group_index = 0usize;
+                    for snap in &state.snapshots {
+                        if snap.group_id != Some(group_id) || Some(snap.id) == exclude_tab {
+                            continue;
+                        }
+                        if let Some(&rect) = tab_rects.get(&snap.id) {
+                            rows.push(RailHitRow::GroupedTab {
+                                tab_id: snap.id,
+                                group_id,
+                                group_index,
+                                rect,
+                            });
+                        }
+                        group_index += 1;
+                    }
+                }
+            }
+        }
+    }
+    (rows, rail_len)
+}
+
+pub(crate) fn resolve_rail_gap_slot(
+    rows: &[RailHitRow],
+    rail_len: usize,
+    pos_y: f32,
+) -> (Option<TabGroupId>, usize, Option<f32>) {
+    for row in rows {
+        let rect = match *row {
+            RailHitRow::UngroupedTab { rect, .. }
+            | RailHitRow::GroupHeader { rect, .. }
+            | RailHitRow::GroupedTab { rect, .. } => rect,
+        };
+        let mid = (rect.min.y + rect.max.y) * 0.5;
+        if pos_y < mid {
+            return match *row {
+                RailHitRow::UngroupedTab {
+                    rail_index, rect, ..
+                }
+                | RailHitRow::GroupHeader {
+                    rail_index, rect, ..
+                } => (None, rail_index, Some(rect.min.y)),
+                RailHitRow::GroupedTab {
+                    group_id,
+                    group_index,
+                    rect,
+                    ..
+                } => (Some(group_id), group_index, Some(rect.min.y)),
+            };
+        }
+    }
+    let bottom_y = rows.last().map(|row| match *row {
+        RailHitRow::UngroupedTab { rect, .. }
+        | RailHitRow::GroupHeader { rect, .. }
+        | RailHitRow::GroupedTab { rect, .. } => rect.max.y,
+    });
+    (None, rail_len, bottom_y)
 }
 
 fn evaluate_drop_target(
@@ -384,63 +482,13 @@ fn evaluate_drop_target(
     now: Instant,
 ) -> DropEvaluation {
     let dragged_tab = session.dragged_tab;
-    let filtered_rail: Vec<RailItem> = state
-        .rail_order
-        .iter()
-        .copied()
-        .filter(|item| *item != RailItem::Tab(dragged_tab))
-        .collect();
-
-    let mut rows = Vec::new();
-    for (rail_idx, item) in filtered_rail.iter().enumerate() {
-        match *item {
-            RailItem::Tab(tid) => {
-                if let Some(&rect) = tab_rects.get(&tid) {
-                    rows.push(RailRowKind::UngroupedTab {
-                        tab_id: tid,
-                        rail_index_without_dragged: rail_idx,
-                        rect,
-                    });
-                }
-            }
-            RailItem::Group(gid) => {
-                if let Some(&rect) = group_header_rects.get(&gid) {
-                    rows.push(RailRowKind::GroupHeader {
-                        group_id: gid,
-                        rail_index_without_dragged: rail_idx,
-                        rect,
-                    });
-                }
-                let is_collapsed = state
-                    .groups
-                    .iter()
-                    .find(|g| g.id == gid)
-                    .is_some_and(|g| g.collapsed);
-                if !is_collapsed {
-                    let members: Vec<TabId> = state
-                        .snapshots
-                        .iter()
-                        .filter(|s| s.group_id == Some(gid) && s.id != dragged_tab)
-                        .map(|s| s.id)
-                        .collect();
-                    for (member_idx, tid) in members.into_iter().enumerate() {
-                        if let Some(&rect) = tab_rects.get(&tid) {
-                            rows.push(RailRowKind::GroupedTab {
-                                group_id: gid,
-                                group_index_without_dragged: member_idx,
-                                rect,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-    }
+    let (rows, filtered_rail_len) =
+        collect_rail_hit_rows(state, tab_rects, group_header_rects, Some(dragged_tab));
 
     // 1. Check direct vertical containment in a mounted row or group header.
     for row in &rows {
         match *row {
-            RailRowKind::GroupHeader { group_id, rect, .. }
+            RailHitRow::GroupHeader { group_id, rect, .. }
                 if pos.y >= rect.min.y && pos.y <= rect.max.y =>
             {
                 session.hover_merge = None;
@@ -453,9 +501,9 @@ fn evaluate_drop_target(
                     dwell_deadline: None,
                 };
             }
-            RailRowKind::UngroupedTab {
+            RailHitRow::UngroupedTab {
                 tab_id,
-                rail_index_without_dragged,
+                rail_index,
                 rect,
             } if pos.y >= rect.min.y && pos.y <= rect.max.y => {
                 let height = (rect.max.y - rect.min.y).max(1.0);
@@ -484,9 +532,9 @@ fn evaluate_drop_target(
                         };
                     }
                     let insert_idx = if rel < 0.5 {
-                        rail_index_without_dragged
+                        rail_index
                     } else {
-                        rail_index_without_dragged + 1
+                        rail_index + 1
                     };
                     let indicator_y = if rel < 0.5 { rect.min.y } else { rect.max.y };
                     return DropEvaluation {
@@ -498,31 +546,23 @@ fn evaluate_drop_target(
 
                 session.hover_merge = None;
                 let before = rel < 0.5;
-                let insert_idx = if before {
-                    rail_index_without_dragged
-                } else {
-                    rail_index_without_dragged + 1
-                };
+                let insert_idx = if before { rail_index } else { rail_index + 1 };
                 return DropEvaluation {
                     target: TabDropTarget::UngroupedInsert { index: insert_idx },
                     indicator_y: Some(if before { rect.min.y } else { rect.max.y }),
                     dwell_deadline: None,
                 };
             }
-            RailRowKind::GroupedTab {
+            RailHitRow::GroupedTab {
                 group_id,
-                group_index_without_dragged,
+                group_index,
                 rect,
                 ..
             } if pos.y >= rect.min.y && pos.y <= rect.max.y => {
                 session.hover_merge = None;
                 let mid = (rect.min.y + rect.max.y) * 0.5;
                 let before = pos.y < mid;
-                let insert_idx = if before {
-                    group_index_without_dragged
-                } else {
-                    group_index_without_dragged + 1
-                };
+                let insert_idx = if before { group_index } else { group_index + 1 };
                 return DropEvaluation {
                     target: TabDropTarget::GroupInsert {
                         group_id,
@@ -538,58 +578,17 @@ fn evaluate_drop_target(
 
     // 2. Gap between rows or above/below all rows.
     session.hover_merge = None;
-    for row in &rows {
-        let rect = match *row {
-            RailRowKind::UngroupedTab { rect, .. }
-            | RailRowKind::GroupHeader { rect, .. }
-            | RailRowKind::GroupedTab { rect, .. } => rect,
-        };
-        let mid = (rect.min.y + rect.max.y) * 0.5;
-        if pos.y < mid {
-            return match *row {
-                RailRowKind::UngroupedTab {
-                    rail_index_without_dragged,
-                    rect,
-                    ..
-                }
-                | RailRowKind::GroupHeader {
-                    rail_index_without_dragged,
-                    rect,
-                    ..
-                } => DropEvaluation {
-                    target: TabDropTarget::UngroupedInsert {
-                        index: rail_index_without_dragged,
-                    },
-                    indicator_y: Some(rect.min.y),
-                    dwell_deadline: None,
-                },
-                RailRowKind::GroupedTab {
-                    group_id,
-                    group_index_without_dragged,
-                    rect,
-                    ..
-                } => DropEvaluation {
-                    target: TabDropTarget::GroupInsert {
-                        group_id,
-                        index: Some(group_index_without_dragged),
-                    },
-                    indicator_y: Some(rect.min.y),
-                    dwell_deadline: None,
-                },
-            };
-        }
-    }
-
-    let bottom_y = rows.last().map(|row| match *row {
-        RailRowKind::UngroupedTab { rect, .. }
-        | RailRowKind::GroupHeader { rect, .. }
-        | RailRowKind::GroupedTab { rect, .. } => rect.max.y,
-    });
-    DropEvaluation {
-        target: TabDropTarget::UngroupedInsert {
-            index: filtered_rail.len(),
+    let (group_id, index, indicator_y) = resolve_rail_gap_slot(&rows, filtered_rail_len, pos.y);
+    let target = match group_id {
+        Some(group_id) => TabDropTarget::GroupInsert {
+            group_id,
+            index: Some(index),
         },
-        indicator_y: bottom_y,
+        None => TabDropTarget::UngroupedInsert { index },
+    };
+    DropEvaluation {
+        target,
+        indicator_y,
         dwell_deadline: None,
     }
 }
@@ -597,8 +596,8 @@ fn evaluate_drop_target(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tab_manager::{PaneBinding, PaneId, SessionId};
-    use crate::tab_view::RailPresentation;
+    use crate::tab_model::{PaneBinding, PaneId, SessionId};
+    use crate::tab_rail::view::RailPresentation;
     use harbor_widget::ext::ExternalDrawId;
 
     fn snap(id: u64, group: Option<u64>) -> TabSnapshot {
@@ -614,7 +613,7 @@ mod tests {
             working_directory: None,
             shell_integration: None,
             command_status: None,
-            progress: crate::tab_manager::ProgressState::Hidden,
+            progress: crate::tab_model::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
             unread: false,
@@ -673,12 +672,12 @@ mod tests {
         );
 
         // Before deadline: remains reorder.
-        let (changed, rem) = drag.advance_dwell(t0 + Duration::from_millis(200), &state);
+        let (changed, rem) = drag.advance_dwell(t0 + Duration::from_millis(200));
         assert!(!changed);
         assert_eq!(rem, Some(deadline));
 
         // Past deadline: promotes to MergeWithTab.
-        let (changed, rem) = drag.advance_dwell(deadline, &state);
+        let (changed, rem) = drag.advance_dwell(deadline);
         assert!(changed);
         assert!(rem.is_none());
         assert_eq!(

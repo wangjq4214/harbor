@@ -64,18 +64,23 @@ pub enum UpdateWorkerEvent {
         result: Result<ReleaseManifest, String>,
     },
     DownloadFinished {
-        generation: u64,
         result: Result<(ApplyUpdatePlan, PathBuf), String>,
     },
+}
+
+/// Candidate release metadata shared between `UpdateCoordinator::available` and `PendingUpdate`.
+#[derive(Clone)]
+struct UpdateCandidate {
+    manifest: ReleaseManifest,
+    is_channel_switch: bool,
+    is_msi_downgrade: bool,
+    config_pinned_channel: Option<ReleaseChannel>,
 }
 
 /// Pending user-confirmed update candidate held until the client responds or replaces it.
 struct PendingUpdate {
     generation: u64,
-    manifest: ReleaseManifest,
-    is_channel_switch: bool,
-    is_msi_downgrade: bool,
-    config_pinned_channel: Option<ReleaseChannel>,
+    candidate: UpdateCandidate,
     dto: UpdateConfirmationDto,
 }
 
@@ -90,7 +95,7 @@ pub struct UpdateCoordinator {
     next_check_at: Option<Instant>,
     busy: bool,
     next_generation: u64,
-    available: Option<(ReleaseManifest, bool, bool, Option<ReleaseChannel>)>,
+    available: Option<UpdateCandidate>,
     pending_confirm: Option<PendingUpdate>,
 }
 
@@ -151,17 +156,19 @@ impl UpdateCoordinator {
         self.busy
     }
 
+    #[cfg(test)]
     pub fn session_override(&self) -> Option<ReleaseChannel> {
         self.session_override
     }
 
+    #[cfg(test)]
     pub fn next_check_at(&self) -> Option<Instant> {
         self.next_check_at
     }
 
     pub fn available_summary(&self) -> Option<UpdateSummaryDto> {
-        let (manifest, is_channel_switch, is_msi_downgrade, _) = self.available.as_ref()?;
-        Some(self.build_summary(manifest, *is_channel_switch, *is_msi_downgrade))
+        let candidate = self.available.as_ref()?;
+        Some(self.build_summary(candidate))
     }
 
     pub fn pending_confirmation_dto(&self) -> Option<UpdateConfirmationDto> {
@@ -292,15 +299,11 @@ impl UpdateCoordinator {
         if self.busy {
             return Err("An update operation is already in progress.".to_owned());
         }
-        let Some((manifest, is_channel_switch, is_msi_downgrade, pinned)) = self.available.clone()
-        else {
+        let Some(candidate) = self.available.clone() else {
             return Err("No update is currently available. Check for updates first.".to_owned());
         };
         Ok(self.create_pending_confirmation(
-            manifest,
-            is_channel_switch,
-            is_msi_downgrade,
-            pinned,
+            candidate,
             active_session_count,
             restore_session_enabled,
         ))
@@ -352,18 +355,16 @@ impl UpdateCoordinator {
                 is_channel_switch,
                 is_msi_downgrade,
             } => {
-                self.available = Some((
-                    manifest.clone(),
+                let candidate = UpdateCandidate {
+                    manifest,
                     is_channel_switch,
                     is_msi_downgrade,
                     config_pinned_channel,
-                ));
+                };
+                self.available = Some(candidate.clone());
                 if open_confirm {
                     let dto = self.create_pending_confirmation(
-                        manifest,
-                        is_channel_switch,
-                        is_msi_downgrade,
-                        config_pinned_channel,
+                        candidate,
                         active_session_count,
                         restore_session_enabled,
                     );
@@ -373,19 +374,19 @@ impl UpdateCoordinator {
                         spawn_frontend: true,
                     }
                 } else {
-                    let label = if is_channel_switch {
+                    let label = if candidate.is_channel_switch {
                         format!(
                             "Channel switch ready: {} -> {} ({}). Run 'Update: Install available update' to confirm.",
                             self.local.display_version(),
-                            manifest.display_version,
-                            manifest.channel.as_str()
+                            candidate.manifest.display_version,
+                            candidate.manifest.channel.as_str()
                         )
                     } else {
                         format!(
                             "Update available: {} -> {} ({}). Run 'Update: Install available update' to confirm.",
                             self.local.display_version(),
-                            manifest.display_version,
-                            manifest.channel.as_str()
+                            candidate.manifest.display_version,
+                            candidate.manifest.channel.as_str()
                         )
                     };
                     CheckOutcome {
@@ -400,17 +401,14 @@ impl UpdateCoordinator {
 
     fn create_pending_confirmation(
         &mut self,
-        manifest: ReleaseManifest,
-        is_channel_switch: bool,
-        is_msi_downgrade: bool,
-        config_pinned_channel: Option<ReleaseChannel>,
+        candidate: UpdateCandidate,
         active_session_count: usize,
         restore_session_enabled: bool,
     ) -> UpdateConfirmationDto {
         let generation = self.next_generation;
         self.next_generation += 1;
-        let asset = manifest.asset_for(&self.install_kind);
-        let summary = self.build_summary(&manifest, is_channel_switch, is_msi_downgrade);
+        let asset = candidate.manifest.asset_for(&self.install_kind);
+        let summary = self.build_summary(&candidate);
         let dto = UpdateConfirmationDto {
             generation,
             summary,
@@ -420,33 +418,25 @@ impl UpdateCoordinator {
             expected_sha256: asset.sha256.clone(),
             active_session_count,
             restore_session_enabled,
-            config_pinned_channel: config_pinned_channel.map(to_channel_dto),
+            config_pinned_channel: candidate.config_pinned_channel.map(to_channel_dto),
         };
         self.pending_confirm = Some(PendingUpdate {
             generation,
-            manifest,
-            is_channel_switch,
-            is_msi_downgrade,
-            config_pinned_channel,
+            candidate,
             dto: dto.clone(),
         });
         dto
     }
 
-    fn build_summary(
-        &self,
-        manifest: &ReleaseManifest,
-        is_channel_switch: bool,
-        is_msi_downgrade: bool,
-    ) -> UpdateSummaryDto {
+    fn build_summary(&self, candidate: &UpdateCandidate) -> UpdateSummaryDto {
         UpdateSummaryDto {
             current_display_version: self.local.display_version(),
             current_channel: self.local.channel.map(to_channel_dto),
-            target_display_version: manifest.display_version.clone(),
-            target_version: manifest.version.clone(),
-            target_channel: to_channel_dto(manifest.channel),
-            is_channel_switch,
-            is_msi_downgrade,
+            target_display_version: candidate.manifest.display_version.clone(),
+            target_version: candidate.manifest.version.clone(),
+            target_channel: to_channel_dto(candidate.manifest.channel),
+            is_channel_switch: candidate.is_channel_switch,
+            is_msi_downgrade: candidate.is_msi_downgrade,
         }
     }
 
@@ -490,7 +480,7 @@ impl UpdateCoordinator {
                 install_dir,
                 product_code,
             } => {
-                if pending.is_msi_downgrade && product_code.is_none() {
+                if pending.candidate.is_msi_downgrade && product_code.is_none() {
                     return Some((
                         true,
                         "Guided MSI downgrade could not find the installed product code. Uninstall the newer nightly MSI manually before installing stable."
@@ -501,13 +491,17 @@ impl UpdateCoordinator {
                     scope: *scope,
                     install_dir: install_dir.clone(),
                     product_code: product_code.clone(),
-                    is_downgrade: pending.is_msi_downgrade,
+                    is_downgrade: pending.candidate.is_msi_downgrade,
                 }
             }
             InstallKind::UnpackagedDev { .. } => unreachable!(),
         };
 
-        let asset = pending.manifest.asset_for(&self.install_kind).clone();
+        let asset = pending
+            .candidate
+            .manifest
+            .asset_for(&self.install_kind)
+            .clone();
         let stage_dir = self.staging_root.clone();
         let pkg_path = stage_dir.join(&asset.name);
         let allow_loopback = self.allow_loopback_http;
@@ -515,17 +509,11 @@ impl UpdateCoordinator {
         if let Some(pid) = client_pid {
             wait_pids.push(pid);
         }
-        let relaunch_args = relaunch_args_for_endpoint(endpoint);
-        let generation = pending.generation;
+        let relaunch_args = endpoint.cli_args();
 
         self.busy = true;
         // Keep metadata available so user can retry if download fails.
-        self.available = Some((
-            pending.manifest,
-            pending.is_channel_switch,
-            pending.is_msi_downgrade,
-            pending.config_pinned_channel,
-        ));
+        self.available = Some(pending.candidate);
         let tx = control_tx.clone();
         let _ = thread::Builder::new()
             .name("harbor-server-updater-dl".into())
@@ -554,10 +542,7 @@ impl UpdateCoordinator {
                     Ok((plan, stage_dir))
                 })();
                 let _ = tx.send(ServerControl::UpdateEvent(Box::new(
-                    UpdateWorkerEvent::DownloadFinished {
-                        generation,
-                        result: res,
-                    },
+                    UpdateWorkerEvent::DownloadFinished { result: res },
                 )));
             });
 
@@ -575,19 +560,6 @@ impl UpdateCoordinator {
         let (plan, stage_dir) = result?;
         spawn_detached_applier(&plan, &stage_dir)
     }
-}
-
-fn relaunch_args_for_endpoint(endpoint: &PipeEndpoint) -> Vec<String> {
-    let mut args = Vec::new();
-    if endpoint.pipe_overridden {
-        args.push("--pipe".to_owned());
-        args.push(endpoint.pipe_name.clone());
-    }
-    if let Some(instance) = &endpoint.instance_name {
-        args.push("--instance".to_owned());
-        args.push(instance.clone());
-    }
-    args
 }
 
 pub struct CheckOutcome {

@@ -78,7 +78,7 @@ fn sequence(rows: usize) -> anyhow::Result<()> {
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
     let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
     for fixture in ["ordinary", "persistent_emoji"] {
-        let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
+        let fonts = harbor_terminal::render::load_system_fonts(&harbor_config::FontSettings {
             family: Some("Consolas".into()),
             size: 16.0,
             ..harbor_config::FontSettings::default()
@@ -228,7 +228,7 @@ fn suite_scroll_frame() -> anyhow::Result<()> {
     let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
 
     for (rows, cols) in [(24usize, 80usize), (50usize, 200usize)] {
-        let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
+        let fonts = harbor_terminal::render::load_system_fonts(&harbor_config::FontSettings {
             family: Some("Consolas".into()),
             size: 16.0,
             ..harbor_config::FontSettings::default()

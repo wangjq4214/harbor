@@ -23,3 +23,4 @@ pub use crate::view::PrimitiveLeaf;
 pub use crate::widgets::external_surface::{
     ExternalCursorFn, ExternalInputFn, ExternalSurface, ExternalUnmountFn,
 };
+pub use wgpu::RenderPass;

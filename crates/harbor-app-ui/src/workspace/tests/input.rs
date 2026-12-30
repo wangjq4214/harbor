@@ -206,9 +206,10 @@ fn programmatic_terminal_focus_reaches_ime_provider_and_preedit_input() {
     let ime = effects.ime.expect("focused terminal IME effect");
     assert_eq!(ime.allowed, Some(true));
 
-    runtime.dispatch(UiEvent::ImePreedit(
-        harbor_widget::input::event::ImePreedit::new("draft", Some((0, 5))),
-    ));
+    runtime.dispatch(UiEvent::ImePreedit(harbor_widget::ext::ImePreedit::new(
+        "draft",
+        Some((0, 5)),
+    )));
     assert_eq!(
         terminal
             .lock()

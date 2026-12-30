@@ -1,10 +1,9 @@
 use super::*;
-use harbor_app::confirmation::ConfirmationRequest;
+use harbor_app::overlay::confirmation::ConfirmationRequest;
 use harbor_app::scratchpad::{ScratchpadMetadata, ScratchpadRect, ScratchpadVisibility};
-use harbor_app::tab_view::RailPresentation;
+use harbor_app::tab_rail::view::RailPresentation;
 use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
-use harbor_widget::CursorEffect;
-use harbor_widget::CursorShape;
+use harbor_widget::prelude::{CursorEffect, CursorShape};
 
 fn fiber_rect(runtime: &Runtime, key: &str) -> Option<Rect> {
     fiber_ids(runtime).into_iter().find_map(|id| {
@@ -374,7 +373,7 @@ fn minimized_bottom_right_pill_coexists_with_hidden_rail_fades_on_idle_and_resto
     // After 2500ms idle, corner pill transitions to idle ghost (220ms EaseInOut).
     let (idle_changed, _) = ui
         .scratchpad()
-        .advance_idle(t0 + harbor_app::rail_hover::HIDDEN_BUTTON_IDLE_DELAY);
+        .advance_idle(t0 + harbor_app::tab_rail::hover::HIDDEN_BUTTON_IDLE_DELAY);
     assert!(idle_changed);
     assert!(ui.scratchpad().is_idle());
     runtime.update(t0 + Duration::from_millis(2800));
@@ -529,7 +528,7 @@ fn multi_frame_rebuild_drag_and_resize_preserve_cumulative_delta() {
 #[test]
 fn inner_terminal_card_clips_concentric_rounded_corners_and_inherits_terminal_palette() {
     use harbor_config::{Palette, Rgba};
-    use harbor_widget::{ClipBehavior, Paint, scene::primitive::Color};
+    use harbor_widget::style::{ClipBehavior, Color, Paint};
 
     let (ui, mut runtime, _ws_bytes, _sp_bytes) = scratchpad_fixture(1000, 640);
     let card_rect = fiber_rect(&runtime, "scratchpad-terminal-card").expect("terminal card rect");
@@ -619,8 +618,7 @@ fn inner_terminal_card_clips_concentric_rounded_corners_and_inherits_terminal_pa
 
 mod gpu {
     use super::*;
-    use harbor_widget::renderer::FrameTarget;
-    use harbor_widget::scene::primitive::ExternalDrawGpu;
+    use harbor_widget::ext::{ExternalDrawGpu, FrameTarget};
 
     #[test]
     #[ignore = "GPU pixel acceptance; run explicitly with --ignored --nocapture"]

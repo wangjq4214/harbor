@@ -54,6 +54,7 @@ impl WorkspaceTopology {
         self.tabs.is_empty()
     }
 
+    #[cfg(test)]
     pub(super) fn scratchpad_session_id(&self) -> Option<SessionIdDto> {
         self.scratchpad_session
     }
@@ -114,10 +115,64 @@ impl WorkspaceTopology {
     }
 
     pub(super) fn session_group_id(&self, session_id: SessionIdDto) -> Option<GroupIdDto> {
+        self.find_tab_by_session(session_id)
+            .and_then(|t| t.group_id)
+    }
+
+    pub(super) fn find_pane(&self, pane_id: PaneIdDto) -> Option<(TabIdDto, SessionIdDto)> {
+        for tab in &self.tabs {
+            if let Some(pane) = tab.panes.iter().find(|p| p.id == pane_id) {
+                return Some((tab.id, pane.session_id));
+            }
+        }
+        None
+    }
+
+    pub(super) fn find_tab_by_session(&self, session_id: SessionIdDto) -> Option<&ServerTab> {
         self.tabs
             .iter()
             .find(|t| t.panes.iter().any(|p| p.session_id == session_id))
-            .and_then(|t| t.group_id)
+    }
+
+    pub(super) fn find_tab_index_by_session(&self, session_id: SessionIdDto) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|t| t.panes.iter().any(|p| p.session_id == session_id))
+    }
+
+    pub(super) fn remove_tab(&mut self, tab_id: TabIdDto) -> Option<(usize, ServerTab)> {
+        let idx = self.tabs.iter().position(|t| t.id == tab_id)?;
+        let tab = self.tabs.remove(idx);
+        if tab.group_id.is_none() {
+            self.rail_order
+                .retain(|item| *item != RailItemDto::Tab(tab_id));
+        }
+        Some((idx, tab))
+    }
+
+    pub(super) fn delete_group(&mut self, group_id: GroupIdDto) -> Result<ServerTabGroup> {
+        let Some(pos) = self.groups.iter().position(|g| g.id == group_id) else {
+            return Err(anyhow!("tab group {} does not exist", group_id.0));
+        };
+        let removed = self.groups.remove(pos);
+        let mut member_ids = Vec::new();
+        for tab in &mut self.tabs {
+            if tab.group_id == Some(group_id) {
+                tab.group_id = None;
+                member_ids.push(tab.id);
+            }
+        }
+        let mut next_rail = Vec::with_capacity(self.rail_order.len() + member_ids.len());
+        for item in std::mem::take(&mut self.rail_order) {
+            if item == RailItemDto::Group(group_id) {
+                next_rail.extend(member_ids.iter().copied().map(RailItemDto::Tab));
+            } else {
+                next_rail.push(item);
+            }
+        }
+        self.rail_order = next_rail;
+        self.normalize_tab_order();
+        Ok(removed)
     }
 
     pub(super) fn active_session_in_group(&self, group_id: GroupIdDto) -> Option<SessionIdDto> {

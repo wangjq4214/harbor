@@ -169,6 +169,18 @@ pub fn write_atomic_state_file(
     temp_prefix: &str,
     payload: &str,
 ) -> std::io::Result<()> {
+    write_atomic_state_file_with(path, temp_prefix, payload, |_| Ok(()))
+}
+
+/// Atomically writes `payload` to `path`, invoking `prepare_staged` on the empty
+/// sibling temp file **before** any payload bytes are written (for example, to
+/// apply an owner-only DACL prior to writing sensitive data).
+pub fn write_atomic_state_file_with(
+    path: &Path,
+    temp_prefix: &str,
+    payload: &str,
+    prepare_staged: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
         std::io::Error::new(
             ErrorKind::InvalidInput,
@@ -180,10 +192,32 @@ pub fn write_atomic_state_file(
     let mut staged = tempfile::Builder::new()
         .prefix(temp_prefix)
         .tempfile_in(parent)?;
+    prepare_staged(staged.path())?;
     staged.write_all(payload.as_bytes())?;
     staged.as_file().sync_all()?;
     staged.persist(path).map_err(|err| err.error)?;
     Ok(())
+}
+
+/// Appends an optional JSON string value (`"..."` or `null`) to `out`.
+pub fn push_optional_json_string(out: &mut String, value: Option<&str>) {
+    match value {
+        Some(s) => push_json_string(out, s),
+        None => out.push_str("null"),
+    }
+}
+
+/// Extracts an optional string field (`string`, `null`, or missing) from a JSON object slice.
+pub fn optional_string_field(
+    fields: &[(String, JsonValue)],
+    key: &str,
+    ctx: &str,
+) -> Result<Option<String>, String> {
+    match find_field(fields, key) {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(JsonValue::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(format!("{ctx} field '{key}' must be string or null")),
+    }
 }
 
 struct JsonParser<'a> {

@@ -9,15 +9,11 @@ use crate::appearance::{
 };
 use harbor_app::{
     command::{AppCommand, AppCommandRequest},
-    notifications::ConfigurationNoticeSource,
+    overlay::notifications::ConfigurationNoticeSource,
     workspace::{QuickSaveLifetime, QuickSaveState, ResolvedAppearance, WorkspaceUiController},
 };
-use harbor_widget::{
-    ActionHandler, ActionOutcome, Align, Alignment2D, BuildCx, Button, Checkbox, Column,
-    ComponentExt as _, ConstrainedBox, CrossAxisAlignment, Disclosure, Expanded, Focus, FocusScope,
-    FormField, IconButton, Insets, IntoChildView as _, KeyChord, LucideIcon, Modifiers, Padding,
-    Portal, Row, ScrollView, SelectableText, ShortcutMap, TextField, TextLabel, View, ext::Key,
-};
+use harbor_widget::ext::Key;
+use harbor_widget::prelude::*;
 
 pub(crate) fn render_with_appearance(
     _cx: &mut BuildCx,
@@ -81,7 +77,7 @@ fn review_label(text: &str, tokens: &ProductTokens) -> TextLabel {
 
 fn review_divider(key: &'static str, tokens: &ProductTokens) -> View {
     View::deferred(
-        harbor_widget::Separator::horizontal()
+        Separator::horizontal()
             .color(tokens.divider)
             .unwrap()
             .keyed(key),
@@ -89,11 +85,7 @@ fn review_divider(key: &'static str, tokens: &ProductTokens) -> View {
 }
 
 /// A label stays closer to its field than to the next field or section.
-pub(super) fn review_field(
-    label: &str,
-    field: impl harbor_widget::IntoChildView,
-    tokens: &ProductTokens,
-) -> View {
+pub(super) fn review_field(label: &str, field: impl IntoChildView, tokens: &ProductTokens) -> View {
     harbor_widget::view! {
         FormField::new(review_label(label, tokens))
             .gap(design::LABEL_GAP)
@@ -109,7 +101,7 @@ pub(super) fn review_heading(
     title: &str,
     heading_key: &'static str,
     tokens: &ProductTokens,
-) -> harbor_widget::Keyed<TextLabel> {
+) -> Keyed<TextLabel> {
     design::text_with_tokens(title, TextRole::Section, tokens).keyed(heading_key)
 }
 
@@ -118,7 +110,7 @@ fn review_header(
     cx: &BuildCx,
     name: &str,
     generation: u64,
-    dispatch: &harbor_widget::Dispatcher<AppCommandRequest>,
+    dispatch: &Dispatcher<AppCommandRequest>,
     tokens: &ProductTokens,
 ) -> View {
     let back = dispatch.clone();
@@ -239,7 +231,7 @@ fn source_details_section(
     generation: u64,
     tokens: &ProductTokens,
 ) -> View {
-    let suspicious_source = harbor_config::project::suspected_credentials(&save.draft.launch.args);
+    let suspicious_source = save.draft.has_suspected_credentials();
     let change = ui.clone();
     let quiet_style = design::control_with_tokens(cx, ControlRole::Quiet, tokens);
     let arguments = if suspicious_source {
@@ -337,7 +329,7 @@ fn review_footer(
     ui: &WorkspaceUiController,
     generation: u64,
     recipe_blocked: bool,
-    dispatch: &harbor_widget::Dispatcher<AppCommandRequest>,
+    dispatch: &Dispatcher<AppCommandRequest>,
     tokens: &ProductTokens,
 ) -> View {
     let cancel = dispatch.clone();
@@ -353,7 +345,7 @@ fn review_footer(
             review_divider("actions-divider", tokens);
             Row::new()
                 .wrap(true)
-                .main_axis_alignment(harbor_widget::MainAxisAlignment::End)
+                .main_axis_alignment(MainAxisAlignment::End)
                 .gap(8.0) => {
                 Button::text("Cancel")
                     .style(quiet_style)
@@ -384,7 +376,7 @@ fn naming_step(
     generation: u64,
     appearance: &GlassAppearance,
     tokens: &ProductTokens,
-    dispatch: &harbor_widget::Dispatcher<AppCommandRequest>,
+    dispatch: &Dispatcher<AppCommandRequest>,
 ) -> View {
     let changed = ui.clone();
     let submit = dispatch.clone();
@@ -515,7 +507,7 @@ fn panel(
                             .cross_axis_alignment(CrossAxisAlignment::Stretch)
                             .gap(design::LABEL_GAP) => {
                             header;
-                            harbor_widget::Flexible::new()
+                            Flexible::new()
                                 => ScrollView::new()
                                     .controller(save.review_scroll.clone())
                                     .shrink_wrap(true)

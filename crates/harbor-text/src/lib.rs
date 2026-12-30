@@ -15,7 +15,9 @@ pub use atlas::{AtlasGlyph, AtlasUv, GlyphAtlas, GlyphBitmapBounds, GlyphUpload,
 pub use contracts::{
     FaceId, FontSize, FontStyle, GlyphId, GlyphKey, GlyphResolution, ResolutionKey,
 };
-pub use font::{FontBook, load_system_fonts, load_system_ui_fonts, load_ui_fonts};
-pub use harbor_config::UiFontSettings;
+pub use font::{
+    DEFAULT_FONT_SIZE, DEFAULT_UI_FONT_SIZE, FontBook, FontSpec, load_system_fonts,
+    load_system_ui_fonts, load_ui_fonts,
+};
 pub use metrics::{FontMetrics, TextMetrics};
 pub use presentation::*;

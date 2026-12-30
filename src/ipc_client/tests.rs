@@ -63,12 +63,10 @@ fn sample_snapshot() -> ServerMessage {
             projection: dto,
         }],
         config: ConfigUpdateDto {
-            font_family: None,
-            font_size: 14.0,
-            font_fallback: Vec::new(),
-            ui_font_family: None,
-            ui_font_size: harbor_config::DEFAULT_UI_FONT_SIZE,
-            ui_font_fallback: Vec::new(),
+            font: harbor_config::FontSettings {
+                size: 14.0,
+                ..harbor_config::FontSettings::default()
+            },
             palette: Palette::default(),
             cursor: harbor_config::CursorSettings::default(),
             gpu: harbor_config::GpuSettings::default(),

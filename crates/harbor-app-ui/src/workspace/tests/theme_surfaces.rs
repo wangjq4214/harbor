@@ -1,8 +1,8 @@
 use super::*;
-use harbor_app::confirmation::{ConfirmationOverlayState, ConfirmationRequest};
-use harbor_app::notifications::ConfigurationNoticeSource;
+use harbor_app::overlay::confirmation::{ConfirmationOverlayState, ConfirmationRequest};
+use harbor_app::overlay::notifications::ConfigurationNoticeSource;
 use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings, Palette};
-use harbor_widget::scene::primitive::Primitive;
+use harbor_widget::ext::Primitive;
 
 fn appearance_controller(
     appearance: AppearanceSettings,
@@ -66,7 +66,7 @@ fn opaque_and_high_contrast_modes_degrade_all_surfaces_and_preserve_modal_safety
                 .chain(&delta.modified)
                 .any(|item| matches!(
                     item.primitive,
-                    Primitive::Quad { paint: harbor_widget::Paint::Solid(color), .. } if color.a == 1.0
+                    Primitive::Quad { paint: Paint::Solid(color), .. } if color.a == 1.0
                 )),
             "opaque/high-contrast mode ({mode:?}) must paint solid opaque surfaces"
         );
@@ -198,7 +198,7 @@ fn command_palette_translucent_modes_emit_unified_glass_without_idle_row_backdro
             .filter_map(|item| match item.primitive {
                 Primitive::Glass {
                     corner_radii, spec, ..
-                } if spec.variant() == harbor_widget::GlassVariant::Regular => Some(corner_radii),
+                } if spec.variant() == GlassVariant::Regular => Some(corner_radii),
                 _ => None,
             })
             .collect();
@@ -212,7 +212,7 @@ fn command_palette_translucent_modes_emit_unified_glass_without_idle_row_backdro
                         spec,
                         ..
                     } if corner_radii == [12.0; 4]
-                        && spec.variant() == harbor_widget::GlassVariant::Clear
+                        && spec.variant() == GlassVariant::Clear
                 )
             })
             .count();
@@ -235,7 +235,7 @@ fn command_palette_translucent_modes_emit_unified_glass_without_idle_row_backdro
 
 #[test]
 fn translucent_workspace_overlays_emit_only_outer_floating_glass_with_zero_nested_glass() {
-    use harbor_app::confirmation::ConfirmationRequest;
+    use harbor_app::overlay::confirmation::ConfirmationRequest;
 
     for mode in [AppearanceMode::Dark, AppearanceMode::Light] {
         let configured = AppearanceSettings {
@@ -254,7 +254,7 @@ fn translucent_workspace_overlays_emit_only_outer_floating_glass_with_zero_neste
                     matches!(
                         item.primitive,
                         Primitive::Glass { spec, .. }
-                            if spec.variant() == harbor_widget::GlassVariant::Regular
+                            if spec.variant() == GlassVariant::Regular
                     )
                 })
                 .count();

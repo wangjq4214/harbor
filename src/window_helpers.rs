@@ -12,12 +12,27 @@ pub(crate) fn format_window_title(title: &str) -> String {
     format!("{title} — Harbor")
 }
 
+pub(crate) fn focus_and_raise_window(window: &Window) {
+    window.set_minimized(false);
+    window.set_visible(true);
+    window.focus_window();
+    #[cfg(windows)]
+    if let Some(hwnd) = crate::chrome::win32_hwnd(window) {
+        // SAFETY: `hwnd` is obtained from the live `window`.
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(
+                windows::Win32::Foundation::HWND(hwnd as *mut std::ffi::c_void),
+            );
+        }
+    }
+}
+
 pub(crate) fn logical_window_width(window: &Window) -> f64 {
     logical_width_from_physical(window.inner_size().width, window.scale_factor())
 }
 
 /// Returns the current OS pointer position in window-client logical dp coordinates.
-pub(crate) fn cursor_logical_position(window: &Window) -> Option<harbor_widget::layout::Point> {
+pub(crate) fn cursor_logical_position(window: &Window) -> Option<harbor_widget::prelude::Point> {
     #[cfg(target_os = "windows")]
     {
         use windows::Win32::Foundation::{HWND, POINT};
@@ -37,7 +52,7 @@ pub(crate) fn cursor_logical_position(window: &Window) -> Option<harbor_widget::
         if !scale.is_finite() || scale <= 0.0 {
             return None;
         }
-        Some(harbor_widget::layout::Point {
+        Some(harbor_widget::prelude::Point {
             x: (pt.x as f64 / scale) as f32,
             y: (pt.y as f64 / scale) as f32,
         })

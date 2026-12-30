@@ -768,3 +768,55 @@ fn segmented_pill_matches_single_slot_width_under_tight_parent_and_pointer_click
         "collapsing GlassMenu must hide menu item text before glass finishes disappearing"
     );
 }
+
+#[test]
+fn glass_menu_repeated_pointer_move_over_same_row_does_not_schedule_extra_work() {
+    let mut rt = Runtime::new();
+    rt.set_viewport(Viewport::new(400, 320, 1.0));
+    rt.set_root(
+        GlassMenu::new("Actions")
+            .open(true)
+            .item(GlassMenuItem::new("Alpha"))
+            .item(GlassMenuItem::new("Beta")),
+    );
+    let t0 = Instant::now();
+    // Settle initial morph animation.
+    for step in 0..80 {
+        let eff = rt.update(t0 + Duration::from_millis(step * 16));
+        if eff.control_flow != Some(ControlFlowEffect::Poll) && step > 2 {
+            break;
+        }
+    }
+
+    let menu_rect = __bench::paint_only(&mut rt)
+        .iter()
+        .find_map(|item| match item.primitive {
+            Primitive::Glass { rect, .. } if rect.size().height > 50.0 => Some(rect),
+            _ => None,
+        })
+        .expect("open menu glass rect");
+    let hover_x = menu_rect.min.x + 24.0;
+    let hover_y = menu_rect.min.y + 20.0;
+
+    // First hover sets active_index = Some(0).
+    rt.dispatch(pointer_event(
+        hover_x,
+        hover_y,
+        PointerPhase::Move,
+        PointerButton::Left,
+    ));
+    let _ = rt.update(t0 + Duration::from_secs(2));
+
+    // Repeated move over the exact same item must leave the frame clean (no dirty fiber).
+    rt.dispatch(pointer_event(
+        hover_x + 4.0,
+        hover_y,
+        PointerPhase::Move,
+        PointerButton::Left,
+    ));
+    let eff = rt.update(t0 + Duration::from_secs(2) + Duration::from_millis(16));
+    assert!(
+        !eff.request_redraw,
+        "pointer move over unchanged menu item must not dirty/redraw GlassMenu"
+    );
+}

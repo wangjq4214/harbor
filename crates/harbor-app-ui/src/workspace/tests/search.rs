@@ -173,7 +173,7 @@ fn search_status_changes_do_not_resize_input_or_shift_result_and_buttons() {
 
 #[test]
 fn search_overlay_preserves_terminal_geometry_and_uses_equal_icon_controls() {
-    use harbor_widget::layout::Size;
+    use harbor_widget::prelude::Size;
     for (width, height, scale) in [(1000, 500, 1.0), (1200, 800, 2.0), (400, 240, 1.0)] {
         let controller = controller(
             width as f64 / scale as f64,
@@ -348,7 +348,7 @@ fn search_overlay_preserves_terminal_geometry_and_uses_equal_icon_controls() {
 
 #[test]
 fn search_buttons_show_transient_glass_without_geometry_cursor_or_command_regressions() {
-    use harbor_widget::{CursorEffect, CursorShape};
+    use harbor_widget::prelude::{CursorEffect, CursorShape};
     for (width, height, scale) in [(1000, 500, 1.0), (1200, 800, 1.5), (1200, 800, 2.0)] {
         let controller = controller(
             width as f64 / scale as f64,
@@ -695,7 +695,7 @@ fn search_entry_limits_and_query_cancellation_are_visible_and_coalesced() {
 
 #[test]
 fn reusable_search_editor_replaces_at_limit_and_keeps_clipboard_out_of_terminal_commands() {
-    use harbor_widget::{TextSelection, effects::ClipboardEffect};
+    use harbor_widget::{effects::ClipboardEffect, state::TextSelection};
     let controller = controller(1000.0, vec![snapshot(1, true, false)], 1);
     controller.open_search(SessionId(1));
     let mut runtime = mount(controller.clone(), 1000, 500);

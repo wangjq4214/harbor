@@ -17,13 +17,20 @@ use super::*;
 use crate::appearance::{GlassAppearance, popup_icon_button_style};
 use crate::search_bar::search_bar;
 use harbor_app::command::{AppCommand, AppCommandRequest};
-use harbor_app::notifications::{ConfigurationNoticeSource, ConfigurationNotices};
-use harbor_app::tab_manager::{PaneBinding, PaneId, SessionId, TabId, TabIndex, TabSnapshot};
-use harbor_app::tab_view::{COMPACT_RAIL_WIDTH, RailPresentation, TabCommand, TabFocusPolicy};
+use harbor_app::overlay::notifications::{ConfigurationNoticeSource, ConfigurationNotices};
+use harbor_app::tab_model::{PaneBinding, PaneId, SessionId, TabId, TabIndex, TabSnapshot};
+use harbor_app::tab_rail::view::{
+    COMPACT_RAIL_WIDTH, RailPresentation, TabCommand, TabFocusPolicy,
+};
 use harbor_app::terminal_view::RemoteTerminalHandle;
 use harbor_app::workspace::{SEARCH_PANEL_HEIGHT, SEARCH_PANEL_INSET, SearchUiState};
 use harbor_terminal::Terminal;
-use harbor_widget::{Align, FocusHandle, LucideIcon, Portal, TextField, layout::Rect};
+use harbor_widget::ext::{
+    ExternalDrawId, Key, KeyboardEvent, Modifiers, PointerButton, PointerEvent, PointerPhase,
+    Primitive, UiEvent, Viewport,
+};
+use harbor_widget::fiber::FiberId;
+use harbor_widget::runtime::Runtime;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
@@ -32,17 +39,6 @@ use std::sync::{
 mod palette {
     pub use harbor_app::workspace::PaletteState;
 }
-use harbor_widget::{
-    ConstrainedBox, DecoratedBox, Row,
-    fiber::FiberId,
-    input::event::{
-        Key, KeyboardEvent, Modifiers, PointerButton, PointerEvent, PointerPhase, UiEvent,
-    },
-    layout::Point,
-    renderer::Viewport,
-    runtime::Runtime,
-    scene::primitive::{ExternalDrawId, Primitive},
-};
 use std::{any::TypeId, sync::atomic::AtomicBool, time::Instant};
 
 fn snapshot(id: u64, active: bool, unread: bool) -> TabSnapshot {
@@ -60,7 +56,7 @@ fn snapshot(id: u64, active: bool, unread: bool) -> TabSnapshot {
         working_directory: None,
         shell_integration: None,
         command_status: None,
-        progress: harbor_app::tab_manager::ProgressState::Hidden,
+        progress: harbor_app::tab_model::ProgressState::Hidden,
         program_status: None,
         needs_attention: false,
         active,
@@ -202,16 +198,16 @@ fn tab_rows(runtime: &Runtime) -> Vec<FiberId> {
             let children = fiber.children();
             let slot_wrapped = fiber
                 .key()
-                .is_some_and(|key| key.text() == harbor_widget::CONTENT_SLOT_KEY);
+                .is_some_and(|key| key.text() == harbor_widget::widgets::CONTENT_SLOT_KEY);
             (fiber.widget_type() == TypeId::of::<Row>() || slot_wrapped)
                 && children.last().is_some_and(|child| {
                     let child = runtime.arena().get(*child).unwrap();
                     (child.widget_type() == TypeId::of::<ConstrainedBox>() && children.len() == 3)
                         || (children.len() == 1
-                            && child.widget_type() == TypeId::of::<harbor_widget::SizedBox>()
+                            && child.widget_type() == TypeId::of::<SizedBox>()
                             && child.children().first().is_some_and(|stack| {
                                 runtime.arena().get(*stack).unwrap().widget_type()
-                                    == TypeId::of::<harbor_widget::Stack>()
+                                    == TypeId::of::<Stack>()
                             }))
                 })
         })
@@ -252,9 +248,9 @@ fn close_is_visible(runtime: &Runtime, row: FiberId) -> bool {
     let rect = runtime.arena().get(row).unwrap().layout_rect().unwrap();
     let delta = runtime.pending_delta().unwrap();
     delta.added.iter().chain(&delta.modified).any(|item| {
-            matches!(&item.primitive, Primitive::Icon { icon: harbor_widget::LucideIcon::X, rect: icon_rect, color }
+        matches!(&item.primitive, Primitive::Icon { icon: LucideIcon::X, rect: icon_rect, color }
                 if rect.contains(icon_rect.min) && color.a > 0.0)
-        })
+    })
 }
 
 fn search_panel_rect(runtime: &Runtime) -> Rect {
@@ -277,7 +273,7 @@ fn search_button_surfaces(runtime: &Runtime) -> Vec<(Rect, f32)> {
         !items.iter().any(|item| matches!(
             item.primitive,
             Primitive::Glass { rect, .. }
-                if rect.size() == harbor_widget::layout::Size::new(28.0, 28.0)
+                if rect.size() == Size::new(28.0, 28.0)
         )),
         "interior search buttons must not emit nested glass or backdrop primitives"
     );
@@ -286,9 +282,9 @@ fn search_button_surfaces(runtime: &Runtime) -> Vec<(Rect, f32)> {
         .filter_map(|item| match item.primitive {
             Primitive::Quad {
                 rect,
-                paint: harbor_widget::Paint::Solid(color),
+                paint: Paint::Solid(color),
                 corner_radii,
-            } if rect.size() == harbor_widget::layout::Size::new(28.0, 28.0)
+            } if rect.size() == Size::new(28.0, 28.0)
                 && corner_radii == [7.0; 4]
                 && color.a > 0.0 =>
             {
@@ -419,10 +415,10 @@ fn disconnect_overlay_traps_tab_focus_and_blocks_background_clicks() {
 #[allow(clippy::arc_with_non_send_sync)]
 fn broadcast_active_tab_renders_warning_chrome_and_one_click_shutoff() {
     use harbor_app::command::{AppCommand, CommandSource, PaneCommand};
-    use harbor_app::pane_layout::PaneLayout;
-    use harbor_app::tab_view::TabFocusPolicy;
+    use harbor_app::pane::layout::PaneLayout;
+    use harbor_app::tab_rail::view::TabFocusPolicy;
     use harbor_app::workspace::ResolvedAppearance;
-    use harbor_widget::{SplitAxis, SplitController};
+    use harbor_widget::prelude::{SplitAxis, SplitController};
 
     let mut snap = snapshot(1, true, false);
     snap.pane_count = 2;
@@ -461,7 +457,7 @@ fn broadcast_active_tab_renders_warning_chrome_and_one_click_shutoff() {
             s
         }],
         groups: Vec::new(),
-        rail_order: vec![harbor_app::tab_manager::RailItem::Tab(TabId(1))],
+        rail_order: vec![harbor_app::tab_model::RailItem::Tab(TabId(1))],
         active_bridge: Some(b1),
         layout: Some(layout),
         live_sessions: &[SessionId(1), SessionId(2)],
@@ -506,19 +502,13 @@ fn broadcast_active_tab_renders_warning_chrome_and_one_click_shutoff() {
     );
 
     let has_icon =
-        |target: harbor_widget::LucideIcon| {
+        |target: LucideIcon| {
             delta.added.iter().chain(&delta.modified).any(
                 |item| matches!(item.primitive, Primitive::Icon { icon, .. } if icon == target),
             )
         };
-    assert!(
-        has_icon(harbor_widget::LucideIcon::Radio),
-        "expected Radio icon primitive"
-    );
-    assert!(
-        has_icon(harbor_widget::LucideIcon::X),
-        "expected X close icon primitive"
-    );
+    assert!(has_icon(LucideIcon::Radio), "expected Radio icon primitive");
+    assert!(has_icon(LucideIcon::X), "expected X close icon primitive");
 
     let warning =
         crate::appearance::design_system::ProductTokens::resolve(ResolvedAppearance::default())
@@ -526,7 +516,7 @@ fn broadcast_active_tab_renders_warning_chrome_and_one_click_shutoff() {
     let has_warning_border = delta.added.iter().chain(&delta.modified).any(|item| {
         matches!(
             item.primitive,
-            Primitive::Border { paint: harbor_widget::Paint::Solid(color), width, .. }
+            Primitive::Border { paint: Paint::Solid(color), width, .. }
                 if width >= 1.0
                     && (color.r - warning.r).abs() < 1e-4
                     && (color.g - warning.g).abs() < 1e-4
@@ -601,10 +591,10 @@ fn broadcast_active_tab_renders_warning_chrome_and_one_click_shutoff() {
 
 #[test]
 fn pane_hover_pill_single_pane_invariant_expansion_targeted_actions_and_maximized_chrome() {
-    use harbor_app::pane_layout::PaneLayout;
-    use harbor_app::tab_manager::RailItem;
+    use harbor_app::pane::layout::PaneLayout;
+    use harbor_app::tab_model::RailItem;
     use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
-    use harbor_widget::{SplitAxis, SplitController};
+    use harbor_widget::prelude::{SplitAxis, SplitController};
 
     let has_keyed = |rt: &Runtime, name: &str| {
         fiber_ids(rt).into_iter().any(|id| {
@@ -883,10 +873,10 @@ fn pane_hover_pill_single_pane_invariant_expansion_targeted_actions_and_maximize
 
 #[test]
 fn pane_drag_gesture_shows_preview_cancels_on_escape_and_dispatches_swap_dock_and_merge() {
-    use harbor_app::pane_drag::PaneDockSide;
-    use harbor_app::pane_layout::PaneLayout;
-    use harbor_app::tab_manager::RailItem;
-    use harbor_widget::{SplitAxis, SplitController};
+    use harbor_app::pane::drag::PaneDockSide;
+    use harbor_app::pane::layout::PaneLayout;
+    use harbor_app::tab_model::RailItem;
+    use harbor_widget::prelude::{SplitAxis, SplitController};
 
     let has_keyed = |rt: &Runtime, name: &str| {
         fiber_ids(rt).into_iter().any(|id| {
@@ -1088,10 +1078,10 @@ fn pane_drag_gesture_shows_preview_cancels_on_escape_and_dispatches_swap_dock_an
 
 #[test]
 fn expanded_pane_pill_drags_from_button_and_padding_in_single_move() {
-    use harbor_app::pane_layout::PaneLayout;
-    use harbor_app::tab_manager::RailItem;
+    use harbor_app::pane::layout::PaneLayout;
+    use harbor_app::tab_model::RailItem;
     use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
-    use harbor_widget::{SplitAxis, SplitController};
+    use harbor_widget::prelude::{SplitAxis, SplitController};
 
     let has_keyed = |rt: &Runtime, name: &str| {
         fiber_ids(rt).into_iter().any(|id| {
@@ -1268,9 +1258,9 @@ fn expanded_pane_pill_drags_from_button_and_padding_in_single_move() {
 
 #[test]
 fn pane_drag_feedback_shows_ghost_card_source_dim_and_cursors() {
-    use harbor_app::pane_layout::PaneLayout;
-    use harbor_app::tab_manager::RailItem;
-    use harbor_widget::{CursorEffect, CursorShape, SplitAxis, SplitController};
+    use harbor_app::pane::layout::PaneLayout;
+    use harbor_app::tab_model::RailItem;
+    use harbor_widget::prelude::{CursorEffect, CursorShape, SplitAxis, SplitController};
 
     let has_keyed = |rt: &Runtime, name: &str| {
         fiber_ids(rt).into_iter().any(|id| {
@@ -1517,8 +1507,8 @@ fn pane_drag_feedback_shows_ghost_card_source_dim_and_cursors() {
 
 #[test]
 fn file_drop_highlight_overlay_mounts_on_single_pane_and_clears() {
-    use harbor_app::pane_layout::PaneLayout;
-    use harbor_app::tab_manager::RailItem;
+    use harbor_app::pane::layout::PaneLayout;
+    use harbor_app::tab_model::RailItem;
 
     let has_keyed = |rt: &Runtime, name: &str| {
         fiber_ids(rt).into_iter().any(|id| {
@@ -1563,13 +1553,12 @@ fn file_drop_highlight_overlay_mounts_on_single_pane_and_clears() {
 #[cfg(test)]
 mod gpu {
     use super::*;
-    use harbor_app::pane_layout::PaneLayout;
-    use harbor_app::tab_manager::RailItem;
+    use harbor_app::pane::layout::PaneLayout;
+    use harbor_app::tab_model::RailItem;
     use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
     use harbor_widget::{
-        SplitAxis, SplitController,
-        renderer::{FrameTarget, Viewport},
-        scene::primitive::ExternalDrawGpu,
+        ext::{ExternalDrawGpu, FrameTarget, Viewport},
+        prelude::{SplitAxis, SplitController},
     };
 
     #[test]
@@ -1832,10 +1821,10 @@ mod gpu {
 #[test]
 fn expanded_pane_pill_quick_layout_buttons_adapt_to_pane_count_width_and_accessibility() {
     use harbor_app::command::PaneLayoutPreset;
-    use harbor_app::pane_layout::PaneLayout;
-    use harbor_app::tab_manager::RailItem;
+    use harbor_app::pane::layout::PaneLayout;
+    use harbor_app::tab_model::RailItem;
     use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
-    use harbor_widget::{SplitAxis, SplitController};
+    use harbor_widget::prelude::{SplitAxis, SplitController};
 
     let has_keyed = |rt: &Runtime, name: &str| {
         fiber_ids(rt).into_iter().any(|id| {
@@ -2056,10 +2045,10 @@ fn expanded_pane_pill_quick_layout_buttons_adapt_to_pane_count_width_and_accessi
 
 #[test]
 fn pane_hover_pill_emits_single_outer_glass_and_snaps_with_zero_polls_under_reduced_motion() {
-    use harbor_app::pane_layout::PaneLayout;
-    use harbor_app::tab_manager::RailItem;
+    use harbor_app::pane::layout::PaneLayout;
+    use harbor_app::tab_model::RailItem;
     use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
-    use harbor_widget::{SplitAxis, SplitController};
+    use harbor_widget::prelude::{SplitAxis, SplitController};
 
     let b1 = bridge(1);
     let b2 = bridge(2);
@@ -2127,7 +2116,7 @@ fn pane_hover_pill_emits_single_outer_glass_and_snaps_with_zero_polls_under_redu
     let effect = rt.update(Instant::now());
     assert_ne!(
         effect.control_flow,
-        Some(harbor_widget::ControlFlowEffect::Poll),
+        Some(harbor_widget::effects::ControlFlowEffect::Poll),
         "reduced_motion must snap PaneHoverPill expansion immediately with 0 Poll frames"
     );
 
@@ -2170,17 +2159,17 @@ fn pane_hover_pill_emits_single_outer_glass_and_snaps_with_zero_polls_under_redu
     let follow_up = rt.update(Instant::now());
     assert!(
         !follow_up.request_redraw
-            && follow_up.control_flow != Some(harbor_widget::ControlFlowEffect::Poll),
+            && follow_up.control_flow != Some(harbor_widget::effects::ControlFlowEffect::Poll),
         "snapped PaneHoverPill must require zero follow-up animation frames"
     );
 }
 
 #[test]
 fn pane_pills_adapt_translucent_contrast_to_terminal_background_luminance() {
-    use harbor_app::pane_layout::PaneLayout;
-    use harbor_app::tab_manager::RailItem;
+    use harbor_app::pane::layout::PaneLayout;
+    use harbor_app::tab_model::RailItem;
     use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings, Palette, Rgba};
-    use harbor_widget::{GlassVariant, SplitAxis, SplitController};
+    use harbor_widget::prelude::{GlassVariant, SplitAxis, SplitController};
 
     let keyed_rect = |rt: &Runtime, name: &str| {
         fiber_ids(rt)
@@ -2544,10 +2533,10 @@ fn pane_pills_adapt_translucent_contrast_to_terminal_background_luminance() {
 
 #[test]
 fn pane_pills_keep_preset_unchanged_in_opaque_and_high_contrast_modes() {
-    use harbor_app::pane_layout::PaneLayout;
-    use harbor_app::tab_manager::RailItem;
+    use harbor_app::pane::layout::PaneLayout;
+    use harbor_app::tab_model::RailItem;
     use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings, Palette, Rgba};
-    use harbor_widget::{SplitAxis, SplitController};
+    use harbor_widget::prelude::{SplitAxis, SplitController};
 
     let keyed_rect = |rt: &Runtime, name: &str| {
         fiber_ids(rt)
@@ -2757,4 +2746,47 @@ fn pane_pills_keep_preset_unchanged_in_opaque_and_high_contrast_modes() {
             assert!(bc_text_color.r < 0.2);
         }
     }
+}
+
+#[test]
+fn main_window_root_reacts_when_backdrop_availability_changes_after_mount() {
+    let ui = controller(1200.0, vec![snapshot(1, true, false)], 1);
+    ui.set_backdrop(false, [0.25, 0.5, 0.75]);
+    let keybindings =
+        harbor_app::command::resolve_keybindings(&harbor_config::RawKeybindings::default())
+            .keybindings;
+
+    let mut rt = Runtime::new();
+    rt.set_viewport(Viewport::new(1200, 700, 1.0));
+    rt.set_root(main_window_root(MainWindowRootInputs::new(
+        ui.clone(),
+        keybindings,
+    )));
+    rt.update(Instant::now());
+
+    let full_window = Rect::from_min_size(Point::new(0.0, 0.0), Size::new(1200.0, 700.0));
+    let has_opaque_root_quad = |runtime: &Runtime| {
+        let delta = runtime.pending_delta().expect("scene delta");
+        delta.added.iter().chain(&delta.modified).any(
+            |item| matches!(item.primitive, Primitive::Quad { rect, .. } if rect == full_window),
+        )
+    };
+    assert!(
+        has_opaque_root_quad(&rt),
+        "initial opaque fallback should emit full-window root quad"
+    );
+
+    ui.set_backdrop(true, [0.25, 0.5, 0.75]);
+    rt.update(Instant::now());
+    assert!(
+        !has_opaque_root_quad(&rt),
+        "enabling backdrop after mount must clear opaque root fallback quad"
+    );
+
+    ui.set_backdrop(false, [0.25, 0.5, 0.75]);
+    rt.update(Instant::now());
+    assert!(
+        has_opaque_root_quad(&rt),
+        "disabling backdrop after mount must restore opaque root fallback quad"
+    );
 }

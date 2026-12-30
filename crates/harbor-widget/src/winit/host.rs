@@ -744,7 +744,7 @@ impl WinitWindowHost {
     /// Returns any non-fatal font selection/fallback warnings.
     pub fn reload_ui_fonts(
         &mut self,
-        settings: &harbor_text::UiFontSettings,
+        settings: &crate::text::FontSpec,
     ) -> anyhow::Result<(Vec<String>, HostIdleOutcome)> {
         let fonts = harbor_text::load_ui_fonts(settings)?;
         let warnings = fonts.selection_warnings().to_vec();

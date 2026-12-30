@@ -28,7 +28,7 @@ use harbor_app::workspace::{MainWindowRootInputs, ResolvedAppearance};
 use harbor_app_ui::workspace::main_window_root;
 use harbor_ipc::endpoint::PipeEndpoint;
 use harbor_widget::effects::ControlFlowEffect;
-use harbor_widget::view::{BuildCx, Component, View};
+use harbor_widget::prelude::{BuildCx, Component, View};
 use harbor_widget::winit::{
     HostFrameOutcome, HostInitContext, HostStartupError, WinitWindowHost, WinitWindowHostBuilder,
 };
@@ -49,8 +49,6 @@ pub(crate) struct ActiveSession {
     last_reconciled_ui_fonts: Option<harbor_config::UiFontSettings>,
     #[cfg(windows)]
     taskbar: crate::taskbar::TaskbarProgress,
-    #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
-    hmr_root_inputs: Rc<RefCell<Option<MainWindowRootInputs>>>,
     main_host: WinitWindowHost,
 }
 
@@ -161,9 +159,7 @@ impl ApplicationHandler<AppEvent> for Shell {
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         if let Some(mut session) = self.session.take() {
-            session.persist_window_state_once();
-            session.clear_taskbar_progress();
-            session.remote.detach_and_close();
+            session.teardown();
         }
     }
 }
@@ -200,10 +196,14 @@ impl ActiveSession {
         self.state_saved_on_shutdown = true;
     }
 
-    fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
+    fn teardown(&mut self) {
         self.persist_window_state_once();
         self.clear_taskbar_progress();
         self.remote.detach_and_close();
+    }
+
+    fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
+        self.teardown();
         event_loop.exit();
     }
 
@@ -266,12 +266,11 @@ impl ActiveSession {
             .reconcile_appearance(self.main_host.window(), resolved);
         self.main_host.set_surface_compositing(effective_backdrop);
         self.remote.set_backdrop_available(effective_backdrop);
+        self.remote.workspace_ui.set_backdrop(
+            effective_backdrop,
+            backdrop_style_for_appearance(resolved).fallback,
+        );
         self.last_reconciled_appearance = Some(resolved);
-        #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
-        if let Some(inputs) = self.hmr_root_inputs.borrow_mut().as_mut() {
-            inputs.backdrop_available = effective_backdrop;
-            inputs.backdrop_fallback = backdrop_style_for_appearance(resolved).fallback;
-        }
     }
 
     fn reconcile_appearance_if_changed(&mut self) -> bool {
@@ -288,12 +287,17 @@ impl ActiveSession {
             return false;
         }
         let next = self.remote.ui_fonts().clone();
-        match self.main_host.reload_ui_fonts(&next) {
+        let spec = harbor_widget::text::FontSpec {
+            family: next.family.clone(),
+            size: next.size,
+            fallback: next.fallback.clone(),
+        };
+        match self.main_host.reload_ui_fonts(&spec) {
             Ok((warnings, _outcome)) => {
                 self.last_reconciled_ui_fonts = Some(next);
                 if notify && !warnings.is_empty() {
                     self.remote.workspace_ui.publish_configuration_notice(
-                        harbor_app::notifications::ConfigurationNoticeSource::Resource,
+                        harbor_app::overlay::notifications::ConfigurationNoticeSource::Resource,
                         Some(warnings.join("; ")),
                     );
                 }
@@ -304,7 +308,7 @@ impl ActiveSession {
                 self.last_reconciled_ui_fonts = Some(next);
                 if notify {
                     self.remote.workspace_ui.publish_configuration_notice(
-                        harbor_app::notifications::ConfigurationNoticeSource::Resource,
+                        harbor_app::overlay::notifications::ConfigurationNoticeSource::Resource,
                         Some(format!("failed to load UI fonts: {error}")),
                     );
                 }
@@ -352,7 +356,7 @@ impl ActiveSession {
                     Err(error) => format!("Export diagnostics failed: {error}"),
                 };
                 self.remote.workspace_ui.publish_configuration_notice(
-                    harbor_app::notifications::ConfigurationNoticeSource::Command,
+                    harbor_app::overlay::notifications::ConfigurationNoticeSource::Command,
                     Some(message),
                 );
                 merge_wait(&mut wait, self.main_host.request_frame().wait);
@@ -482,28 +486,26 @@ impl ActiveSession {
         }
 
         match &event {
-            WindowEvent::HoveredFile(_) => {
-                let pos = crate::window_helpers::cursor_logical_position(self.main_host.window());
-                if self.remote.handle_hovered_file(pos) {
-                    merge_wait(&mut wait, self.main_host.request_frame().wait);
-                }
-                if let Some(wait) = wait {
-                    apply_control_flow(event_loop, wait);
-                }
-                return;
-            }
-            WindowEvent::HoveredFileCancelled => {
-                if self.remote.handle_hovered_file_cancelled() {
-                    merge_wait(&mut wait, self.main_host.request_frame().wait);
-                }
-                if let Some(wait) = wait {
-                    apply_control_flow(event_loop, wait);
-                }
-                return;
-            }
-            WindowEvent::DroppedFile(path) => {
-                let pos = crate::window_helpers::cursor_logical_position(self.main_host.window());
-                if self.remote.handle_dropped_file(pos, path.clone()) {
+            WindowEvent::HoveredFile(_)
+            | WindowEvent::HoveredFileCancelled
+            | WindowEvent::DroppedFile(_) => {
+                let needs_frame = match &event {
+                    WindowEvent::HoveredFile(_) => {
+                        let pos =
+                            crate::window_helpers::cursor_logical_position(self.main_host.window());
+                        self.remote.handle_hovered_file(pos)
+                    }
+                    WindowEvent::HoveredFileCancelled => {
+                        self.remote.handle_hovered_file_cancelled()
+                    }
+                    WindowEvent::DroppedFile(path) => {
+                        let pos =
+                            crate::window_helpers::cursor_logical_position(self.main_host.window());
+                        self.remote.handle_dropped_file(pos, path.clone())
+                    }
+                    _ => unreachable!(),
+                };
+                if needs_frame {
                     merge_wait(&mut wait, self.main_host.request_frame().wait);
                 }
                 if let Some(wait) = wait {
@@ -571,20 +573,20 @@ impl ActiveSession {
             self.remote.set_window_focused(focused);
             self.sync_appearance();
             merge_wait(&mut wait, self.main_host.request_frame().wait);
+            if !focused
+                && (self.remote.workspace_ui.cancel_palette()
+                    || self.remote.cancel_quick_save_on_focus_loss())
+            {
+                merge_wait(
+                    &mut wait,
+                    self.main_host
+                        .request_focus(&self.remote.workspace_ui.terminal_focus())
+                        .wait,
+                );
+            }
         }
         if theme_changed {
             self.handle_system_appearance_change(&mut wait, false);
-        }
-        if matches!(&event, WindowEvent::Focused(false))
-            && (self.remote.workspace_ui.cancel_palette()
-                || self.remote.cancel_quick_save_on_focus_loss())
-        {
-            merge_wait(
-                &mut wait,
-                self.main_host
-                    .request_focus(&self.remote.workspace_ui.terminal_focus())
-                    .wait,
-            );
         }
         if scale_changed && self.remote.sync_scale_factor(&self.main_host) {
             merge_wait(
@@ -820,13 +822,12 @@ impl Shell {
                 let effective_backdrop =
                     context.backdrop_available() && !resolved.opaque_surfaces();
                 let effective_fallback = backdrop_style_for_appearance(resolved).fallback;
+                remote
+                    .workspace_ui
+                    .set_backdrop(effective_backdrop, effective_fallback);
 
-                let root_inputs = MainWindowRootInputs::new(
-                    remote.workspace_ui.clone(),
-                    effective_backdrop,
-                    effective_fallback,
-                    keybindings,
-                );
+                let root_inputs =
+                    MainWindowRootInputs::new(remote.workspace_ui.clone(), keybindings);
                 #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
                 {
                     *bootstrap_hmr_inputs.borrow_mut() = Some(root_inputs.clone());
@@ -857,8 +858,6 @@ impl Shell {
             last_reconciled_ui_fonts: Some(harbor_config::UiFontSettings::default()),
             #[cfg(windows)]
             taskbar: crate::taskbar::TaskbarProgress::new(),
-            #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
-            hmr_root_inputs,
             main_host,
         };
         session.sync_appearance();

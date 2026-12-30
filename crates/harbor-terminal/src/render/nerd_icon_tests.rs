@@ -12,7 +12,7 @@ const FAMILY: &str = "FiraMono Nerd Font";
 const ICON: char = '\u{e5ff}'; // nf-custom-folder, Nerd Fonts v3.4.0 glyphnames.json
 
 fn fonts(size: f32) -> FontBook {
-    let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
+    let fonts = crate::render::load_system_fonts(&harbor_config::FontSettings {
         family: Some(FAMILY.into()),
         size,
         ..harbor_config::FontSettings::default()

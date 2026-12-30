@@ -7,7 +7,6 @@
 use std::rc::Rc;
 
 use anyhow::{Context as _, Result};
-use harbor_config::{FontSettings, UiFontSettings};
 
 use crate::atlas::GlyphBitmapBounds;
 use crate::backend::dwrite::DwriteState;
@@ -16,18 +15,50 @@ use crate::lifecycle::{
     FontLifecycleEvent, FontLifecycleSink, FontSource, TracingFontLifecycleSink,
 };
 use crate::metrics::FontMetrics;
+
+pub const DEFAULT_FONT_SIZE: f32 = 16.0;
+pub const DEFAULT_UI_FONT_SIZE: f32 = 14.0;
+
+/// Backend-neutral font selection policy (primary family, size in px/dp, fallback chain).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FontSpec {
+    pub family: Option<String>,
+    pub size: f32,
+    pub fallback: Vec<String>,
+}
+
+impl Default for FontSpec {
+    fn default() -> Self {
+        Self {
+            family: None,
+            size: DEFAULT_FONT_SIZE,
+            fallback: Vec::new(),
+        }
+    }
+}
+
+impl FontSpec {
+    pub fn default_ui() -> Self {
+        Self {
+            family: None,
+            size: DEFAULT_UI_FONT_SIZE,
+            fallback: Vec::new(),
+        }
+    }
+}
+
 /// System terminal font set with a DirectWrite primary face and glyph fallbacks.
 pub struct FontBook {
     native: Box<DwriteState>,
-    settings: FontSettings,
+    spec: FontSpec,
 }
 
 impl FontBook {
     /// Wrap a DirectWrite primary-face session.
-    pub(crate) fn from_native(state: DwriteState, settings: FontSettings) -> Self {
+    pub(crate) fn from_native(state: DwriteState, spec: FontSpec) -> Self {
         Self {
             native: Box::new(state),
-            settings,
+            spec,
         }
     }
 
@@ -115,26 +146,26 @@ impl FontBook {
     }
 
     /// Original startup family/size policy, for atomic host resource replacement.
-    pub fn settings(&self) -> &FontSettings {
-        &self.settings
+    pub fn spec(&self) -> &FontSpec {
+        &self.spec
     }
 
     pub const fn size(&self) -> f32 {
-        self.settings.size
+        self.spec.size
     }
 }
 
-/// Loads terminal fonts for Harbor startup using validated settings.
-pub fn load_system_fonts(settings: &FontSettings) -> Result<FontBook> {
-    load_system_fonts_with_sink(settings, Rc::new(TracingFontLifecycleSink))
+/// Loads terminal fonts for Harbor startup using a backend-neutral [`FontSpec`].
+pub fn load_system_fonts(spec: &FontSpec) -> Result<FontBook> {
+    load_system_fonts_with_sink(spec, Rc::new(TracingFontLifecycleSink))
 }
 
-/// Loads configured UI / chrome fonts using validated `[font.ui]` settings.
+/// Loads configured UI / chrome fonts using a backend-neutral [`FontSpec`].
 ///
-/// When `settings.family` is `None`, delegates primary selection to the OS
+/// When `spec.family` is `None`, delegates primary selection to the OS
 /// default UI font family (e.g. Segoe UI on Windows).
-pub fn load_ui_fonts(settings: &UiFontSettings) -> Result<FontBook> {
-    load_ui_fonts_with_sink(settings, Rc::new(TracingFontLifecycleSink))
+pub fn load_ui_fonts(spec: &FontSpec) -> Result<FontBook> {
+    load_ui_fonts_with_sink(spec, Rc::new(TracingFontLifecycleSink))
 }
 
 /// Loads the system default UI fonts for widget and chrome rendering.
@@ -142,57 +173,49 @@ pub fn load_ui_fonts(settings: &UiFontSettings) -> Result<FontBook> {
 /// Uses the operating system's default UI font family (e.g. Segoe UI on Windows)
 /// and default UI font size, completely independent of terminal font settings.
 pub fn load_system_ui_fonts() -> Result<FontBook> {
-    load_ui_fonts(&UiFontSettings::default())
+    load_ui_fonts(&FontSpec::default_ui())
 }
 
 fn load_ui_fonts_with_sink(
-    settings: &UiFontSettings,
+    spec: &FontSpec,
     lifecycle: Rc<dyn FontLifecycleSink>,
 ) -> Result<FontBook> {
     let started = std::time::Instant::now();
     let state = DwriteState::open_ui_primary_with_sink(
-        settings.family.as_deref(),
-        &settings.fallback,
-        settings.size,
+        spec.family.as_deref(),
+        &spec.fallback,
+        spec.size,
         Rc::clone(&lifecycle),
     )
     .context("load DirectWrite UI primary face")?;
-    let source = if settings.family.is_some() {
+    let source = if spec.family.is_some() {
         FontSource::Configured
     } else {
         FontSource::System
     };
-    let fonts = FontBook::from_native(
-        state,
-        FontSettings {
-            family: settings.family.clone(),
-            size: settings.size,
-            fallback: settings.fallback.clone(),
-            ui: settings.clone(),
-        },
-    );
+    let fonts = FontBook::from_native(state, spec.clone());
     emit_font_init(lifecycle.as_ref(), source, started);
     Ok(fonts)
 }
 
 fn load_system_fonts_with_sink(
-    settings: &FontSettings,
+    spec: &FontSpec,
     lifecycle: Rc<dyn FontLifecycleSink>,
 ) -> Result<FontBook> {
     let started = std::time::Instant::now();
     let state = DwriteState::open_primary_with_sink(
-        settings.family.as_deref(),
-        &settings.fallback,
-        settings.size,
+        spec.family.as_deref(),
+        &spec.fallback,
+        spec.size,
         Rc::clone(&lifecycle),
     )
     .context("load DirectWrite primary face")?;
-    let source = if settings.family.is_some() {
+    let source = if spec.family.is_some() {
         FontSource::Configured
     } else {
         FontSource::System
     };
-    let fonts = FontBook::from_native(state, settings.clone());
+    let fonts = FontBook::from_native(state, spec.clone());
     emit_font_init(lifecycle.as_ref(), source, started);
     Ok(fonts)
 }
@@ -226,7 +249,7 @@ mod tests {
 
     fn load_test_fonts() -> Result<FontBook> {
         let sink: Rc<dyn FontLifecycleSink> = Rc::new(RecordingFontLifecycleSink::default());
-        load_system_fonts_with_sink(&FontSettings::default(), sink)
+        load_system_fonts_with_sink(&FontSpec::default(), sink)
     }
 
     fn test_font_book() -> FontBook {
@@ -237,7 +260,7 @@ mod tests {
     fn should_emit_font_init_system_for_default_settings() {
         let sink = Rc::new(RecordingFontLifecycleSink::default());
         let lifecycle: Rc<dyn FontLifecycleSink> = sink.clone();
-        let fonts = load_system_fonts_with_sink(&FontSettings::default(), lifecycle)
+        let fonts = load_system_fonts_with_sink(&FontSpec::default(), lifecycle)
             .expect("default load path");
 
         assert!(matches!(
@@ -253,9 +276,9 @@ mod tests {
     #[test]
     fn should_load_system_ui_fonts_with_standard_size() {
         let fonts = load_system_ui_fonts().expect("load system ui font");
-        assert_eq!(fonts.size(), harbor_config::DEFAULT_UI_FONT_SIZE);
-        assert_eq!(fonts.settings().family, None);
-        assert_eq!(fonts.settings().size, fonts.size());
+        assert_eq!(fonts.size(), DEFAULT_UI_FONT_SIZE);
+        assert_eq!(fonts.spec().family, None);
+        assert_eq!(fonts.spec().size, fonts.size());
         let metrics = fonts.font_metrics();
         assert!(metrics.cell_width > 0.0);
         assert!(metrics.line_height > 0.0);
@@ -264,16 +287,16 @@ mod tests {
 
     #[test]
     fn system_ui_fonts_are_isolated_from_terminal_font_settings() {
-        let terminal_settings = FontSettings {
+        let terminal_settings = FontSpec {
             family: Some("Consolas".to_string()),
             size: 32.0,
-            ..FontSettings::default()
+            ..FontSpec::default()
         };
         let terminal_fonts = load_system_fonts(&terminal_settings).expect("terminal font");
         let ui_fonts = load_system_ui_fonts().expect("ui font");
 
         assert_eq!(terminal_fonts.size(), 32.0);
-        assert_eq!(ui_fonts.size(), harbor_config::DEFAULT_UI_FONT_SIZE);
+        assert_eq!(ui_fonts.size(), DEFAULT_UI_FONT_SIZE);
         assert_ne!(
             terminal_fonts.font_metrics().line_height,
             ui_fonts.font_metrics().line_height
@@ -282,16 +305,16 @@ mod tests {
 
     #[test]
     fn should_apply_configured_size_to_metrics_and_glyph_keys() {
-        let small = load_system_fonts(&FontSettings {
+        let small = load_system_fonts(&FontSpec {
             family: None,
             size: 12.0,
-            ..FontSettings::default()
+            ..FontSpec::default()
         })
         .expect("small font");
-        let large = load_system_fonts(&FontSettings {
+        let large = load_system_fonts(&FontSpec {
             family: None,
             size: 24.0,
-            ..FontSettings::default()
+            ..FontSpec::default()
         })
         .expect("large font");
 
@@ -302,19 +325,19 @@ mod tests {
 
     #[test]
     fn unknown_configured_family_falls_back_to_usable_system_primary() {
-        let fonts = load_system_fonts(&FontSettings {
+        let fonts = load_system_fonts(&FontSpec {
             family: Some("Harbor Definitely Missing Font".to_owned()),
             size: 18.0,
-            ..FontSettings::default()
+            ..FontSpec::default()
         })
         .expect("family fallback");
         assert!(fonts.font_metrics().cell_width > 0.0);
         assert_eq!(fonts.size(), 18.0);
         assert_eq!(
-            fonts.settings().family.as_deref(),
+            fonts.spec().family.as_deref(),
             Some("Harbor Definitely Missing Font")
         );
-        assert_eq!(fonts.settings().size, fonts.size());
+        assert_eq!(fonts.spec().size, fonts.size());
         assert!(!fonts.selection_warnings().is_empty());
     }
 
@@ -323,7 +346,7 @@ mod tests {
         // Consolas lacks CJK glyphs ('中'); Microsoft YaHei provides them.
         // Putting an invalid family first verifies warning + fallthrough.
         // Repeating Microsoft YaHei and Consolas verifies no duplicate faces.
-        let settings = FontSettings {
+        let settings = FontSpec {
             family: Some("Consolas".to_owned()),
             size: 18.0,
             fallback: vec![
@@ -332,7 +355,6 @@ mod tests {
                 "Microsoft YaHei".to_owned(),
                 "Microsoft YaHei".to_owned(),
             ],
-            ..FontSettings::default()
         };
         let fonts = load_system_fonts(&settings).expect("load with fallback chain");
         assert_eq!(fonts.selection_warnings().len(), 1);
@@ -351,7 +373,7 @@ mod tests {
 
     #[test]
     fn ui_font_book_keeps_system_primary_with_fallback_and_stays_isolated() {
-        let ui_settings = UiFontSettings {
+        let ui_settings = FontSpec {
             family: None,
             size: 16.0,
             fallback: vec![
@@ -361,7 +383,7 @@ mod tests {
         };
         let ui_fonts = load_ui_fonts(&ui_settings).expect("load ui fonts");
         assert_eq!(ui_fonts.size(), 16.0);
-        assert_eq!(ui_fonts.settings().family, None);
+        assert_eq!(ui_fonts.spec().family, None);
         assert_eq!(ui_fonts.selection_warnings().len(), 1);
         assert!(ui_fonts.selection_warnings()[0].contains("__HarborMissingUiFallback__"));
         let ascii = expect_key(ui_fonts.resolve('A', 16.0, 0));
@@ -370,10 +392,10 @@ mod tests {
         assert_ne!(cjk.face_id, crate::FaceId::PRIMARY);
         assert_eq!(ui_fonts.native.map_call_count(), 0);
 
-        let term_fonts = load_system_fonts(&FontSettings {
+        let term_fonts = load_system_fonts(&FontSpec {
             family: Some("Consolas".to_owned()),
             size: 24.0,
-            ..FontSettings::default()
+            ..FontSpec::default()
         })
         .expect("load terminal fonts");
         assert!(term_fonts.selection_warnings().is_empty());
@@ -388,7 +410,7 @@ mod tests {
         let fonts = test_font_book();
 
         // Act
-        let (bounds, bitmap) = fonts.rasterize(' ', harbor_config::FONT_SIZE);
+        let (bounds, bitmap) = fonts.rasterize(' ', DEFAULT_FONT_SIZE);
 
         // Assert
         assert_eq!(bounds.width, 0);
@@ -404,7 +426,7 @@ mod tests {
     #[test]
     fn should_return_bitmap_when_rasterizing_latin() {
         let fonts = test_font_book();
-        let (bounds, bitmap) = fonts.rasterize('A', harbor_config::FONT_SIZE);
+        let (bounds, bitmap) = fonts.rasterize('A', DEFAULT_FONT_SIZE);
         assert!(bounds.width > 0, "glyph width should be > 0");
         assert!(bounds.height > 0, "glyph height should be > 0");
         assert!(!bitmap.is_empty(), "bitmap should not be empty");
@@ -413,7 +435,7 @@ mod tests {
     #[test]
     fn should_return_zero_dimensions_when_rasterizing_space() {
         let fonts = test_font_book();
-        let (bounds, _bitmap) = fonts.rasterize(' ', harbor_config::FONT_SIZE);
+        let (bounds, _bitmap) = fonts.rasterize(' ', DEFAULT_FONT_SIZE);
         assert_eq!(bounds.width, 0);
         assert_eq!(bounds.height, 0);
     }
@@ -430,8 +452,8 @@ mod tests {
     #[test]
     fn should_return_stable_key_when_resolving_same_char() {
         let fonts = test_font_book();
-        let k1 = expect_key(fonts.resolve('A', harbor_config::FONT_SIZE, 0));
-        let k2 = expect_key(fonts.resolve('A', harbor_config::FONT_SIZE, 0));
+        let k1 = expect_key(fonts.resolve('A', DEFAULT_FONT_SIZE, 0));
+        let k2 = expect_key(fonts.resolve('A', DEFAULT_FONT_SIZE, 0));
         assert_eq!(
             k1, k2,
             "resolve should return the same key for the same char"
@@ -442,7 +464,7 @@ mod tests {
     fn should_pass_size_and_style_through_resolve() {
         // Arrange
         let fonts = test_font_book();
-        let size = harbor_config::FONT_SIZE + 2.0;
+        let size = DEFAULT_FONT_SIZE + 2.0;
         let style = 1u8;
 
         // Act
@@ -460,8 +482,8 @@ mod tests {
         let ch = '\u{E000}';
 
         // Act
-        let resolution = fonts.resolve(ch, harbor_config::FONT_SIZE, 0);
-        let (bounds, bitmap) = fonts.rasterize(ch, harbor_config::FONT_SIZE);
+        let resolution = fonts.resolve(ch, DEFAULT_FONT_SIZE, 0);
+        let (bounds, bitmap) = fonts.rasterize(ch, DEFAULT_FONT_SIZE);
 
         // Assert
         if matches!(resolution, GlyphResolution::Unavailable) {
@@ -475,8 +497,8 @@ mod tests {
     #[test]
     fn should_rasterize_cjk_via_fallback_or_primary() {
         let fonts = test_font_book();
-        let resolution = fonts.resolve('中', harbor_config::FONT_SIZE, 0);
-        let (_bounds, _bitmap) = fonts.rasterize('中', harbor_config::FONT_SIZE);
+        let resolution = fonts.resolve('中', DEFAULT_FONT_SIZE, 0);
+        let (_bounds, _bitmap) = fonts.rasterize('中', DEFAULT_FONT_SIZE);
         if let GlyphResolution::Available(key) = resolution {
             let (_bounds2, _bitmap2) = fonts.rasterize_from_key(key);
         }
@@ -489,8 +511,8 @@ mod tests {
         let ch = '\u{E000}';
 
         // Act
-        let resolution = fonts.resolve(ch, harbor_config::FONT_SIZE, 0);
-        let (_bounds, _bitmap) = fonts.rasterize(ch, harbor_config::FONT_SIZE);
+        let resolution = fonts.resolve(ch, DEFAULT_FONT_SIZE, 0);
+        let (_bounds, _bitmap) = fonts.rasterize(ch, DEFAULT_FONT_SIZE);
         if let GlyphResolution::Available(key) = resolution {
             let (_bounds2, _bitmap2) = fonts.rasterize_from_key(key);
             let _ = key.face_id;
@@ -502,8 +524,8 @@ mod tests {
     #[test]
     fn should_return_different_keys_for_different_chars() {
         let fonts = test_font_book();
-        let key_a = expect_key(fonts.resolve('A', harbor_config::FONT_SIZE, 0));
-        let key_b = expect_key(fonts.resolve('B', harbor_config::FONT_SIZE, 0));
+        let key_a = expect_key(fonts.resolve('A', DEFAULT_FONT_SIZE, 0));
+        let key_b = expect_key(fonts.resolve('B', DEFAULT_FONT_SIZE, 0));
         assert_ne!(
             key_a, key_b,
             "different chars should produce different keys"
@@ -513,7 +535,7 @@ mod tests {
     #[test]
     fn should_return_key_with_valid_glyph_index() {
         let fonts = test_font_book();
-        let key = expect_key(fonts.resolve('A', harbor_config::FONT_SIZE, 0));
+        let key = expect_key(fonts.resolve('A', DEFAULT_FONT_SIZE, 0));
         let _ = key.glyph_id.get();
         let _ = key.face_id;
     }
@@ -521,7 +543,7 @@ mod tests {
     #[test]
     fn should_resolve_cjk_char() {
         let fonts = test_font_book();
-        match fonts.resolve('中', harbor_config::FONT_SIZE, 0) {
+        match fonts.resolve('中', DEFAULT_FONT_SIZE, 0) {
             GlyphResolution::Available(key) => assert_eq!(key.style.get(), 0),
             GlyphResolution::Unavailable => {}
         }
@@ -532,7 +554,7 @@ mod tests {
     #[test]
     fn should_rasterize_from_key_producing_valid_bitmap() {
         let fonts = test_font_book();
-        let key = expect_key(fonts.resolve('A', harbor_config::FONT_SIZE, 0));
+        let key = expect_key(fonts.resolve('A', DEFAULT_FONT_SIZE, 0));
         let (bounds, bitmap) = fonts.rasterize_from_key(key);
         assert!(bounds.width > 0, "rasterize_from_key width should be > 0");
         assert!(bounds.height > 0, "rasterize_from_key height should be > 0");
@@ -542,9 +564,9 @@ mod tests {
     #[test]
     fn should_rasterize_from_key_match_rasterize_directly() {
         let fonts = test_font_book();
-        let key = expect_key(fonts.resolve('A', harbor_config::FONT_SIZE, 0));
+        let key = expect_key(fonts.resolve('A', DEFAULT_FONT_SIZE, 0));
         let (bounds_key, bitmap_key) = fonts.rasterize_from_key(key);
-        let (bounds_direct, bitmap_direct) = fonts.rasterize('A', harbor_config::FONT_SIZE);
+        let (bounds_direct, bitmap_direct) = fonts.rasterize('A', DEFAULT_FONT_SIZE);
         assert_eq!(
             bounds_key.width, bounds_direct.width,
             "width from key and direct should match"
@@ -571,7 +593,7 @@ mod tests {
     #[test]
     fn should_rasterize_from_key_with_cjk_char_without_panic() {
         let fonts = test_font_book();
-        if let GlyphResolution::Available(key) = fonts.resolve('中', harbor_config::FONT_SIZE, 0) {
+        if let GlyphResolution::Available(key) = fonts.resolve('中', DEFAULT_FONT_SIZE, 0) {
             let (_bounds, _bitmap) = fonts.rasterize_from_key(key);
         }
     }

@@ -128,6 +128,15 @@ impl Parser {
         self.c1_enabled = enabled;
     }
 
+    /// Resets transient parser state back to `Ground` while preserving `c1_enabled`.
+    pub fn reset(&mut self) {
+        self.state = State::Ground;
+        self.csi.reset();
+        self.utf8.reset();
+        self.clear_osc();
+        self.clear_string();
+    }
+
     fn handle_c1<H: VtHandler>(&mut self, handler: &mut H, byte: u8) {
         match byte {
             0x9b => {
@@ -199,6 +208,9 @@ impl Parser {
 
     fn clear_osc(&mut self) {
         self.osc.clear();
+        if self.osc.capacity() > MAX_OSC_BYTES {
+            self.osc.shrink_to(MAX_OSC_BYTES);
+        }
         self.osc_overflow = false;
     }
 
@@ -822,5 +834,76 @@ impl Parser {
     fn write_replacement<H: VtHandler>(&mut self, handler: &mut H) {
         self.utf8.reset();
         handler.print('\u{fffd}');
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NullHandler;
+    impl VtHandler for NullHandler {
+        fn print(&mut self, _ch: char) {}
+        fn execute(&mut self, _byte: u8) {}
+        fn csi_dispatch(
+            &mut self,
+            _params: &crate::params::Params,
+            _intermediates: &[u8],
+            _action: u8,
+            _private_marker: Option<u8>,
+        ) {
+        }
+        fn esc_dispatch(&mut self, _intermediates: &[u8], _byte: u8) {}
+        fn osc_dispatch(&mut self, _command: &[u8], _payload: &[u8], _bell_terminated: bool) {}
+        fn dcs_hook(
+            &mut self,
+            _params: &crate::params::Params,
+            _intermediates: &[u8],
+            _action: u8,
+        ) {
+        }
+        fn dcs_put(&mut self, _byte: u8) {}
+        fn dcs_unhook(&mut self, _terminated: bool) {}
+        fn start_string(&mut self, _kind: u8) {}
+    }
+
+    #[test]
+    fn clear_osc_shrinks_oversized_capacity_and_reset_preserves_c1() {
+        let mut parser = Parser::default();
+        let mut handler = NullHandler;
+        parser.set_c1_enabled(true);
+
+        // Feed a 4 MiB+ OSC payload so Vec grows past MAX_OSC_BYTES.
+        for &b in b"\x1b]52;c;" {
+            parser.advance(&mut handler, b);
+        }
+        for _ in 0..(4 * 1024 * 1024) {
+            parser.advance(&mut handler, b'A');
+        }
+        let peak_cap = parser.osc.capacity();
+        assert!(peak_cap > MAX_OSC_BYTES);
+
+        // Terminate OSC (ST) -> enter Ground, then start a new OSC which clears and shrinks.
+        parser.advance(&mut handler, 0x1b);
+        parser.advance(&mut handler, b'\\');
+        parser.advance(&mut handler, 0x1b);
+        parser.advance(&mut handler, b']');
+        assert!(parser.osc.is_empty());
+        assert!(
+            parser.osc.capacity() < peak_cap,
+            "expected OSC buffer capacity ({}) to shrink below peak ({peak_cap})",
+            parser.osc.capacity()
+        );
+
+        // Enter an incomplete CSI sequence, reset, and verify Ground + C1 preserved.
+        parser.advance(&mut handler, b'[');
+        assert!(!parser.is_ground_ascii_ready());
+        parser.reset();
+        assert!(parser.is_ground_ascii_ready());
+        assert!(parser.c1_enabled);
+
+        // C1 CSI (0x9B) still transitions out of Ground when c1_enabled is preserved.
+        parser.advance(&mut handler, 0x9b);
+        assert!(!parser.is_ground_ascii_ready());
     }
 }

@@ -165,7 +165,7 @@ fn workspace_allocates_fixed_rail_and_finite_terminal_geometry() {
             .into_iter()
             .find_map(|id| {
                 let fiber = runtime.arena().get(id).unwrap();
-                (fiber.widget_type() == TypeId::of::<harbor_widget::SizedBox>())
+                (fiber.widget_type() == TypeId::of::<SizedBox>())
                     .then(|| fiber.layout_rect().unwrap())
             })
             .expect("bounded rail");
@@ -269,7 +269,7 @@ fn compact_rail_has_no_close_control_or_close_focus_stop() {
         assert_eq!(children.len(), 1, "compact row contains only its icon slot");
         assert_eq!(
             runtime.arena().get(children[0]).unwrap().widget_type(),
-            TypeId::of::<harbor_widget::SizedBox>()
+            TypeId::of::<SizedBox>()
         );
         assert!(!close_is_visible(&runtime, *row));
     }
@@ -531,7 +531,7 @@ fn bottom_actions_stay_fixed_outside_the_scrolling_tab_list() {
         }
         assert!((before.last().unwrap().max.y - 310.0).abs() < 0.01);
         for rect in before {
-            assert_eq!(rect.size(), harbor_widget::layout::Size::new(32.0, 32.0));
+            assert_eq!(rect.size(), Size::new(32.0, 32.0));
         }
     }
 }
@@ -783,7 +783,6 @@ fn signal_switch_replaces_the_only_mounted_terminal_bridge() {
 
 #[test]
 fn rail_icon_artwork_replaces_glyphs_in_expanded_and_compact_modes() {
-    use harbor_widget::LucideIcon;
     for width in [899, 1000] {
         let controller = controller(
             f64::from(width),
@@ -847,7 +846,7 @@ fn compact_tab_icons_are_centered_without_numbers_even_when_unread() {
             .iter()
             .find_map(|item| match item.primitive {
                 Primitive::Icon {
-                    icon: harbor_widget::LucideIcon::Terminal,
+                    icon: LucideIcon::Terminal,
                     rect,
                     ..
                 } => Some(rect),
@@ -861,7 +860,7 @@ fn compact_tab_icons_are_centered_without_numbers_even_when_unread() {
                 .filter(|item| matches!(
                     item.primitive,
                     Primitive::Icon {
-                        icon: harbor_widget::LucideIcon::Dot,
+                        icon: LucideIcon::Dot,
                         ..
                     }
                 ))
@@ -879,7 +878,10 @@ fn compact_tab_icons_are_centered_without_numbers_even_when_unread() {
 #[test]
 #[allow(clippy::arc_with_non_send_sync)]
 fn stable_external_surface_rebuild_preserves_input_ime_and_unmount_cleans_up() {
-    use harbor_widget::{ExternalSurface, ImeEffect, SizedBox, input::event::ImePreedit};
+    use harbor_widget::{
+        effects::ImeEffect,
+        ext::{ExternalSurface, ImePreedit},
+    };
 
     let bytes = Arc::new(Mutex::new(Vec::new()));
     let terminal = Arc::new(Mutex::new(Terminal::new_headless_with_io(
@@ -914,7 +916,7 @@ fn stable_external_surface_rebuild_preserves_input_ime_and_unmount_cleans_up() {
     assert_eq!(focused.ime, Some(ImeEffect::set_allowed(true)));
     assert!(matches!(
         focused.control_flow,
-        Some(harbor_widget::ControlFlowEffect::WaitUntil(_))
+        Some(harbor_widget::effects::ControlFlowEffect::WaitUntil(_))
     ));
     runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
         Key::Tab,
@@ -947,7 +949,7 @@ fn stable_external_surface_rebuild_preserves_input_ime_and_unmount_cleans_up() {
     );
     runtime.dispatch(UiEvent::ImePreedit(ImePreedit::new("next", None)));
 
-    runtime.set_root(SizedBox::new(harbor_widget::layout::Size::ZERO).unwrap());
+    runtime.set_root(SizedBox::new(Size::ZERO).unwrap());
     let effects = runtime.update(Instant::now());
     assert!(terminal.lock().unwrap().preedit().is_none());
     assert!(!runtime.has_external_draws());
@@ -968,8 +970,6 @@ fn stable_external_surface_rebuild_preserves_input_ime_and_unmount_cleans_up() {
 
 #[test]
 fn clearing_workspace_releases_the_last_terminal_bridge() {
-    use harbor_widget::widgets::sized_box::SizedBox;
-
     #[allow(clippy::arc_with_non_send_sync)]
     let terminal = Arc::new(Mutex::new(Terminal::new_headless(4, 20)));
     let weak = Arc::downgrade(&terminal);
@@ -980,7 +980,7 @@ fn clearing_workspace_releases_the_last_terminal_bridge() {
     drop(terminal);
 
     controller.tabs().sync(Vec::new(), None, 1000.0);
-    runtime.set_root(SizedBox::new(harbor_widget::layout::Size::ZERO).unwrap());
+    runtime.set_root(SizedBox::new(Size::ZERO).unwrap());
     runtime.update(Instant::now());
 
     assert!(weak.upgrade().is_none());
@@ -1266,7 +1266,7 @@ fn shell_workflow_shortcuts_gate_on_alt_screen_and_confirmation_overlay() {
 
     // Confirmation Input Gate must block shell workflow shortcuts while open.
     let (_gen, confirm_focus) = ui.open_confirmation(
-        harbor_app::confirmation::ConfirmationRequest::paste(2, "line1\nline2".into()),
+        harbor_app::overlay::confirmation::ConfirmationRequest::paste(2, "line1\nline2".into()),
     );
     rt.update(Instant::now());
     rt.request_focus(&confirm_focus);
@@ -1299,7 +1299,7 @@ fn shell_workflow_shortcuts_gate_on_alt_screen_and_confirmation_overlay() {
 
 #[test]
 fn tab_rail_exit_status_badge_is_hidden_without_osc133_and_shows_running_zero_and_nonzero() {
-    use harbor_app::tab_manager::CommandStatus;
+    use harbor_app::tab_model::CommandStatus;
 
     let mut none_snap = snapshot(1, true, false);
     none_snap.title = "T1".into();
@@ -1613,7 +1613,7 @@ fn compact_hover_expand_flyout_respects_dwell_zero_reflow_and_dismissal() {
     assert!(find_keyed_fiber(&runtime, "compact-rail-flyout").is_some());
 
     // Open group context menu holds flyout open even after pointer leaves.
-    controller.open_group_context_menu(harbor_app::tab_manager::TabGroupId(99), (40.0, 40.0));
+    controller.open_group_context_menu(harbor_app::tab_model::TabGroupId(99), (40.0, 40.0));
     let t3 = t2 + Duration::from_millis(300);
     controller.tabs().hover().set_overlay_hovered(
         false,
@@ -2142,7 +2142,7 @@ fn hidden_rail_floating_button_attention_badge_popover_and_restore() {
         (true, None)
     );
     let (t1_settled, _) = settle_rail_motion(&mut rt, t1 + Duration::from_millis(150));
-    ctrl.open_group_context_menu(harbor_app::tab_manager::TabGroupId(7), (40.0, 40.0));
+    ctrl.open_group_context_menu(harbor_app::tab_model::TabGroupId(7), (40.0, 40.0));
     ctrl.tabs()
         .hover()
         .set_trigger_hovered(false, t1_settled + Duration::from_millis(10), true);
@@ -2363,7 +2363,8 @@ fn rail_overlays_retarget_mid_flight_exit_cleanly_and_snap_under_reduced_motion(
         (
             true,
             Some(
-                h1 + Duration::from_millis(150) + harbor_app::rail_hover::HIDDEN_BUTTON_IDLE_DELAY
+                h1 + Duration::from_millis(150)
+                    + harbor_app::tab_rail::hover::HIDDEN_BUTTON_IDLE_DELAY
             )
         )
     );
@@ -2419,7 +2420,8 @@ fn rail_overlays_retarget_mid_flight_exit_cleanly_and_snap_under_reduced_motion(
         let rt1 = rt0 + Duration::from_millis(200);
         rm.tabs().hover().set_trigger_hovered(false, rt1, false);
         let expected_deadline = hide.then_some(
-            rt1 + Duration::from_millis(150) + harbor_app::rail_hover::HIDDEN_BUTTON_IDLE_DELAY,
+            rt1 + Duration::from_millis(150)
+                + harbor_app::tab_rail::hover::HIDDEN_BUTTON_IDLE_DELAY,
         );
         assert_eq!(
             rm.advance_rail_hover(rt1 + Duration::from_millis(150)),
@@ -2436,7 +2438,7 @@ fn rail_overlays_retarget_mid_flight_exit_cleanly_and_snap_under_reduced_motion(
 
 #[test]
 fn hidden_rail_button_fades_to_ghost_when_idle_and_stays_visible_with_attention() {
-    use harbor_app::rail_hover::HIDDEN_BUTTON_IDLE_DELAY;
+    use harbor_app::tab_rail::hover::HIDDEN_BUTTON_IDLE_DELAY;
     use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
     use std::time::Duration;
 
@@ -2627,7 +2629,7 @@ fn hidden_rail_button_icon_is_centered_in_button_rect() {
 
 #[test]
 fn compact_flyout_has_top_padding_before_first_tab() {
-    use harbor_app::rail_hover::RAIL_HOVER_DWELL;
+    use harbor_app::tab_rail::hover::RAIL_HOVER_DWELL;
     let ctrl = controller(1000.0, vec![snapshot(1, true, false)], 1);
     assert!(ctrl.tabs().toggle_compact());
     let mut rt = mount(ctrl.clone(), 1000, 480);
@@ -2648,7 +2650,7 @@ fn compact_flyout_has_top_padding_before_first_tab() {
 
 #[test]
 fn ctrl_shift_backslash_as_shifted_pipe_toggles_compact_rail_when_terminal_focused() {
-    use harbor_widget::input::event::KeyMetadata;
+    use harbor_widget::ext::KeyMetadata;
 
     let ctrl = controller(1000.0, vec![snapshot(1, true, false)], 1);
     let mut rt = mount(ctrl.clone(), 1000, 480);
@@ -2708,7 +2710,7 @@ fn ctrl_shift_backslash_as_shifted_pipe_toggles_compact_rail_when_terminal_focus
 
 #[test]
 fn compact_flyout_animation_isolates_docked_rail_and_keeps_flyout_rows_at_expanded_width() {
-    use harbor_app::rail_hover::RAIL_HOVER_DWELL;
+    use harbor_app::tab_rail::hover::RAIL_HOVER_DWELL;
 
     let mut snap = snapshot(1, true, false);
     snap.title = "Very Long Terminal Session Alpha One".to_owned();
@@ -2851,7 +2853,7 @@ fn expanded_docked_rail_selection_capsule_slides_smoothly_and_settles_to_wait() 
 
 #[test]
 fn collapsing_group_with_active_tab_slides_selection_capsule_to_group_header() {
-    use harbor_app::tab_manager::{RailItem, TabGroupId, TabGroupSnapshot};
+    use harbor_app::tab_model::{RailItem, TabGroupId, TabGroupSnapshot};
     use std::time::Duration;
 
     let mut t1 = snapshot(1, true, false);
@@ -2986,7 +2988,7 @@ fn expanded_rail_selection_snaps_with_zero_poll_frames_under_reduced_motion() {
 
 #[test]
 fn compact_flyout_and_hidden_popover_use_non_glass_sliding_selection_without_nested_glass() {
-    use harbor_app::rail_hover::RAIL_HOVER_DWELL;
+    use harbor_app::tab_rail::hover::RAIL_HOVER_DWELL;
     use std::time::Duration;
 
     // 1. CompactFlyout: outer 12dp Regular panel glass only, 0 nested Clear glass pills.
@@ -3093,7 +3095,7 @@ fn compact_flyout_and_hidden_popover_use_non_glass_sliding_selection_without_nes
 #[test]
 fn compact_docked_rail_selection_capsule_slides_smoothly_collapses_and_snaps_under_reduced_motion()
 {
-    use harbor_app::tab_manager::{RailItem, TabGroupId, TabGroupSnapshot};
+    use harbor_app::tab_model::{RailItem, TabGroupId, TabGroupSnapshot};
     use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
     use std::time::Duration;
 
@@ -3244,7 +3246,7 @@ fn compact_docked_rail_selection_capsule_slides_smoothly_collapses_and_snaps_und
 #[test]
 fn floating_tab_rail_overlays_adapt_tone_to_terminal_background_while_docked_rail_keeps_app_preset()
 {
-    use harbor_app::rail_hover::RAIL_HOVER_DWELL;
+    use harbor_app::tab_rail::hover::RAIL_HOVER_DWELL;
     use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings, Palette, Rgba};
     use std::time::Duration;
 
@@ -3544,7 +3546,7 @@ fn floating_tab_rail_overlays_adapt_tone_to_terminal_background_while_docked_rai
 
 #[test]
 fn floating_tab_rail_opaque_and_high_contrast_modes_never_invert_or_emit_glass() {
-    use harbor_app::rail_hover::RAIL_HOVER_DWELL;
+    use harbor_app::tab_rail::hover::RAIL_HOVER_DWELL;
     use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings, Palette, Rgba};
     use std::time::Duration;
 

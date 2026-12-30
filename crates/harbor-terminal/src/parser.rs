@@ -114,9 +114,7 @@ impl TerminalParser {
     /// Resets the streaming parser, DCS collector, Kitty graphics decoder, and pending events
     /// back to ground state while preserving delivery and C1 configuration.
     pub(crate) fn reset(&mut self) {
-        let mut inner = Parser::default();
-        inner.set_c1_enabled(self.c1_enabled);
-        self.inner = inner;
+        self.inner.reset();
         self.dcs.cancel();
         self.graphics_decoder.reset();
         self.output_events.clear();

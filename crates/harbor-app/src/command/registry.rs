@@ -2,17 +2,15 @@
 
 use std::sync::OnceLock;
 
-use harbor_widget::{
-    KeyChord,
-    input::event::{Key, Modifiers},
-};
+use harbor_widget::ext::{Key, Modifiers};
+use harbor_widget::prelude::KeyChord;
 
 use super::{
     AppCommand, AppearanceCommand, CommandDescriptor, PaneCommand, PaneLayoutPreset,
     TabGroupCommand, UpdateCommand, chord,
 };
-use crate::tab_manager::{TabId, TabIndex};
-use crate::tab_view::TabCommand;
+use crate::tab_model::{TabId, TabIndex};
+use crate::tab_rail::view::TabCommand;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum AvailabilityPolicy {
@@ -150,6 +148,20 @@ fn build_registry_entries() -> Vec<RegistryEntry> {
     let shell_alt = AvailabilityPolicy::PrimaryScreen(
         "Shell integration workflows are unavailable in the alternate screen",
     );
+    let layout_preset_spec = |id, label, preset: PaneLayoutPreset| {
+        let (min, max) = preset.pane_count_range();
+        spec(
+            id,
+            label,
+            AppCommand::Pane(PaneCommand::ApplyLayoutPreset {
+                preset,
+                anchor: None,
+            }),
+            None,
+            true,
+            AvailabilityPolicy::PaneCountRange { min, max },
+        )
+    };
 
     vec![
         spec(
@@ -360,60 +372,30 @@ fn build_registry_entries() -> Vec<RegistryEntry> {
             true,
             AvailabilityPolicy::MultiPaneUnmaximized,
         ),
-        spec(
+        layout_preset_spec(
             "app.equalize-panes",
             "Equalize pane splits",
-            AppCommand::Pane(PaneCommand::ApplyLayoutPreset {
-                preset: PaneLayoutPreset::Equalize,
-                anchor: None,
-            }),
-            None,
-            true,
-            AvailabilityPolicy::PaneCountRange { min: 2, max: 6 },
+            PaneLayoutPreset::Equalize,
         ),
-        spec(
+        layout_preset_spec(
             "app.layout-panes-columns",
             "Layout panes: Columns",
-            AppCommand::Pane(PaneCommand::ApplyLayoutPreset {
-                preset: PaneLayoutPreset::Columns,
-                anchor: None,
-            }),
-            None,
-            true,
-            AvailabilityPolicy::PaneCountRange { min: 2, max: 6 },
+            PaneLayoutPreset::Columns,
         ),
-        spec(
+        layout_preset_spec(
             "app.layout-panes-rows",
             "Layout panes: Rows",
-            AppCommand::Pane(PaneCommand::ApplyLayoutPreset {
-                preset: PaneLayoutPreset::Rows,
-                anchor: None,
-            }),
-            None,
-            true,
-            AvailabilityPolicy::PaneCountRange { min: 2, max: 6 },
+            PaneLayoutPreset::Rows,
         ),
-        spec(
+        layout_preset_spec(
             "app.layout-panes-grid",
             "Layout panes: Grid",
-            AppCommand::Pane(PaneCommand::ApplyLayoutPreset {
-                preset: PaneLayoutPreset::Grid,
-                anchor: None,
-            }),
-            None,
-            true,
-            AvailabilityPolicy::PaneCountRange { min: 4, max: 6 },
+            PaneLayoutPreset::Grid,
         ),
-        spec(
+        layout_preset_spec(
             "app.layout-panes-main-stack",
             "Layout panes: Main and stack",
-            AppCommand::Pane(PaneCommand::ApplyLayoutPreset {
-                preset: PaneLayoutPreset::MainStack,
-                anchor: None,
-            }),
-            None,
-            true,
-            AvailabilityPolicy::PaneCountRange { min: 3, max: 6 },
+            PaneLayoutPreset::MainStack,
         ),
         spec(
             "app.select-tab-1",
