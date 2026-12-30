@@ -370,3 +370,84 @@ fn programmatic_terminal_focus_forwards_tab_and_shift_tab_to_pty() {
     assert_eq!(runtime.input().focused(), Some(focused));
     assert_eq!(bytes.lock().unwrap().as_slice(), b"\t\x1b[Z");
 }
+
+#[test]
+#[allow(clippy::arc_with_non_send_sync)]
+fn injected_vk_packet_and_unidentified_key_without_wm_char_reach_terminal_pty() {
+    use harbor_widget::winit::{NativeKeyboardMetadata, WinitAdapter};
+    use winit::{
+        event::{ElementState, WindowEvent},
+        keyboard::{
+            Key as NativeKey, KeyCode, KeyLocation, ModifiersState, NativeKey as WinitNativeKey,
+            NativeKeyCode, PhysicalKey,
+        },
+    };
+
+    let bytes = Arc::new(Mutex::new(Vec::new()));
+    let engine = Arc::new(Mutex::new(Terminal::new_headless_with_io(
+        4,
+        20,
+        std::io::empty(),
+        Writer(Arc::clone(&bytes)),
+        || true,
+    )));
+    let (test_bridge, _handle) = remote_bridge_with_terminal(1, engine);
+    let controller = controller(1000.0, vec![snapshot(1, true, false)], 1);
+    let mut runtime = mount(controller.clone(), 1000, 320);
+    controller
+        .tabs()
+        .sync(vec![snapshot(1, true, false)], Some(test_bridge), 1000.0);
+    runtime.update(Instant::now());
+    runtime.request_focus(&controller.terminal_focus());
+
+    let mut adapter = WinitAdapter::new();
+    adapter.handle_event(&mut runtime, &WindowEvent::Focused(true));
+
+    // 1. VK_PACKET Unicode injections (ASCII + CJK + Enter).
+    let vk_packet = NativeKey::Unidentified(WinitNativeKey::Windows(0xE7));
+    let zero_physical = Some(PhysicalKey::Unidentified(NativeKeyCode::Windows(0)));
+    for text in ["a", "中", "\r"] {
+        adapter.handle_keyboard_input_with_metadata(
+            &mut runtime,
+            &vk_packet,
+            ElementState::Pressed,
+            KeyLocation::Standard,
+            NativeKeyboardMetadata {
+                physical_key: zero_physical,
+                key_without_modifiers: Some(vk_packet.clone()),
+                text: Some(text.into()),
+                ..NativeKeyboardMetadata::default()
+            },
+        );
+    }
+
+    // 2. WM_KEYDOWN without WM_CHAR ('a', then Ctrl+C).
+    adapter.handle_keyboard_input_with_metadata(
+        &mut runtime,
+        &NativeKey::Unidentified(WinitNativeKey::Windows(0x41)),
+        ElementState::Pressed,
+        KeyLocation::Standard,
+        NativeKeyboardMetadata {
+            key_without_modifiers: Some(NativeKey::Character("a".into())),
+            physical_key: Some(PhysicalKey::Code(KeyCode::KeyA)),
+            ..NativeKeyboardMetadata::default()
+        },
+    );
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::ModifiersChanged(ModifiersState::CONTROL.into()),
+    );
+    adapter.handle_keyboard_input_with_metadata(
+        &mut runtime,
+        &NativeKey::Unidentified(WinitNativeKey::Windows(0x43)),
+        ElementState::Pressed,
+        KeyLocation::Standard,
+        NativeKeyboardMetadata {
+            key_without_modifiers: Some(NativeKey::Character("c".into())),
+            physical_key: Some(PhysicalKey::Code(KeyCode::KeyC)),
+            ..NativeKeyboardMetadata::default()
+        },
+    );
+
+    assert_eq!(bytes.lock().unwrap().as_slice(), b"a\xE4\xB8\xAD\ra\x03");
+}

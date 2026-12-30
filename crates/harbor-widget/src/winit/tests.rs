@@ -2169,3 +2169,386 @@ fn about_to_wait_skips_redundant_runtime_update_when_drawable_redraw_is_already_
     assert_eq!(builds.get(), 1);
     assert!(idle_wait.request_redraw);
 }
+
+#[test]
+fn injected_vk_packet_unicode_events_map_to_keyboard_and_ime_events() {
+    use winit::keyboard::{NativeKey, NativeKeyCode, PhysicalKey};
+
+    let (mut runtime, recorded) = {
+        let mut runtime = Runtime::new();
+        let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded_sink = Arc::clone(&recorded);
+        runtime.set_root(ExternalSurface::new(89).on_input(Arc::new(move |event, _| {
+            recorded_sink.lock().unwrap().push(event.clone());
+            crate::input::event_ctx::EventHandled::Handled
+        })));
+        runtime.update(Instant::now());
+        assert!(runtime.focus_first_focusable());
+        runtime.update(Instant::now());
+        recorded.lock().unwrap().clear();
+        (runtime, recorded)
+    };
+    let mut adapter = WinitAdapter::new();
+    adapter.handle_event(&mut runtime, &WindowEvent::Focused(true));
+    recorded.lock().unwrap().clear();
+
+    let vk_packet = Key::Unidentified(NativeKey::Windows(0xE7));
+    let zero_physical = Some(PhysicalKey::Unidentified(NativeKeyCode::Windows(0)));
+
+    // Single ASCII character, CJK character, space, and multi-char Unicode packet.
+    for text in ["a", "中", " ", "你好"] {
+        let outcome = adapter.handle_keyboard_input_with_metadata(
+            &mut runtime,
+            &vk_packet,
+            ElementState::Pressed,
+            KeyLocation::Standard,
+            NativeKeyboardMetadata {
+                physical_key: zero_physical,
+                key_without_modifiers: Some(vk_packet.clone()),
+                text: Some(text.into()),
+                ..NativeKeyboardMetadata::default()
+            },
+        );
+        assert!(outcome.is_handled(), "text={text:?}");
+    }
+
+    // Control character Unicode packets without chord modifiers.
+    for ctrl_text in ["\r", "\n", "\t", "\x08", "\x1b"] {
+        let outcome = adapter.handle_keyboard_input_with_metadata(
+            &mut runtime,
+            &vk_packet,
+            ElementState::Pressed,
+            KeyLocation::Standard,
+            NativeKeyboardMetadata {
+                physical_key: zero_physical,
+                key_without_modifiers: Some(vk_packet.clone()),
+                text: Some(ctrl_text.into()),
+                ..NativeKeyboardMetadata::default()
+            },
+        );
+        assert!(outcome.is_handled(), "ctrl_text={ctrl_text:?}");
+    }
+
+    // VK_PACKET release has text: None and remains unhandled when key_without_modifiers is unidentified.
+    let release = adapter.handle_keyboard_input_with_metadata(
+        &mut runtime,
+        &vk_packet,
+        ElementState::Released,
+        KeyLocation::Standard,
+        NativeKeyboardMetadata {
+            physical_key: zero_physical,
+            key_without_modifiers: Some(vk_packet.clone()),
+            text: None,
+            ..NativeKeyboardMetadata::default()
+        },
+    );
+    assert!(!release.is_handled());
+
+    let events = std::mem::take(&mut *recorded.lock().unwrap());
+    assert_eq!(
+        events,
+        vec![
+            UiEvent::Keyboard(KeyboardEvent::KeyDown {
+                key: WidgetKey::Character('a'),
+                modifiers: Modifiers::default(),
+                metadata: KeyMetadata {
+                    text: Some("a".into()),
+                    ..KeyMetadata::default()
+                },
+            }),
+            UiEvent::Keyboard(KeyboardEvent::KeyDown {
+                key: WidgetKey::Character('中'),
+                modifiers: Modifiers::default(),
+                metadata: KeyMetadata {
+                    text: Some("中".into()),
+                    ..KeyMetadata::default()
+                },
+            }),
+            UiEvent::Keyboard(KeyboardEvent::KeyDown {
+                key: WidgetKey::Space,
+                modifiers: Modifiers::default(),
+                metadata: KeyMetadata {
+                    text: Some(" ".into()),
+                    ..KeyMetadata::default()
+                },
+            }),
+            UiEvent::Keyboard(KeyboardEvent::Ime("你好".into())),
+            UiEvent::Keyboard(KeyboardEvent::KeyDown {
+                key: WidgetKey::Enter,
+                modifiers: Modifiers::default(),
+                metadata: KeyMetadata::default(),
+            }),
+            UiEvent::Keyboard(KeyboardEvent::KeyDown {
+                key: WidgetKey::Enter,
+                modifiers: Modifiers::default(),
+                metadata: KeyMetadata::default(),
+            }),
+            UiEvent::Keyboard(KeyboardEvent::KeyDown {
+                key: WidgetKey::Tab,
+                modifiers: Modifiers::default(),
+                metadata: KeyMetadata::default(),
+            }),
+            UiEvent::Keyboard(KeyboardEvent::KeyDown {
+                key: WidgetKey::Backspace,
+                modifiers: Modifiers::default(),
+                metadata: KeyMetadata::default(),
+            }),
+            UiEvent::Keyboard(KeyboardEvent::KeyDown {
+                key: WidgetKey::Escape,
+                modifiers: Modifiers::default(),
+                metadata: KeyMetadata::default(),
+            }),
+        ]
+    );
+}
+
+#[test]
+fn unidentified_key_without_wm_char_recovers_from_key_without_modifiers_and_ignores_dead_unknown() {
+    use winit::keyboard::{KeyCode, NativeKey, PhysicalKey};
+
+    let (mut runtime, recorded) = {
+        let mut runtime = Runtime::new();
+        let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded_sink = Arc::clone(&recorded);
+        runtime.set_root(ExternalSurface::new(90).on_input(Arc::new(move |event, _| {
+            recorded_sink.lock().unwrap().push(event.clone());
+            crate::input::event_ctx::EventHandled::Handled
+        })));
+        runtime.update(Instant::now());
+        assert!(runtime.focus_first_focusable());
+        runtime.update(Instant::now());
+        recorded.lock().unwrap().clear();
+        (runtime, recorded)
+    };
+    let mut adapter = WinitAdapter::new();
+    adapter.handle_event(&mut runtime, &WindowEvent::Focused(true));
+    recorded.lock().unwrap().clear();
+
+    let unid_a = Key::Unidentified(NativeKey::Windows(0x41));
+    let phys_a = Some(PhysicalKey::Code(KeyCode::KeyA));
+    let base_a = Some(Key::Character("a".into()));
+
+    // Plain press without WM_CHAR.
+    assert!(
+        adapter
+            .handle_keyboard_input_with_metadata(
+                &mut runtime,
+                &unid_a,
+                ElementState::Pressed,
+                KeyLocation::Standard,
+                NativeKeyboardMetadata {
+                    key_without_modifiers: base_a.clone(),
+                    physical_key: phys_a,
+                    ..NativeKeyboardMetadata::default()
+                },
+            )
+            .is_handled()
+    );
+
+    // Shift+a without WM_CHAR -> 'A' with unshifted/shifted metadata.
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::ModifiersChanged(ModifiersState::SHIFT.into()),
+    );
+    assert!(
+        adapter
+            .handle_keyboard_input_with_metadata(
+                &mut runtime,
+                &unid_a,
+                ElementState::Pressed,
+                KeyLocation::Standard,
+                NativeKeyboardMetadata {
+                    key_without_modifiers: base_a.clone(),
+                    physical_key: phys_a,
+                    ..NativeKeyboardMetadata::default()
+                },
+            )
+            .is_handled()
+    );
+
+    // CapsLock without Shift -> 'A' with caps_lock=true and unshifted_key='a'.
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::ModifiersChanged(ModifiersState::empty().into()),
+    );
+    assert!(
+        adapter
+            .handle_keyboard_input_with_metadata(
+                &mut runtime,
+                &unid_a,
+                ElementState::Pressed,
+                KeyLocation::Standard,
+                NativeKeyboardMetadata {
+                    key_without_modifiers: base_a.clone(),
+                    physical_key: phys_a,
+                    caps_lock: true,
+                    ..NativeKeyboardMetadata::default()
+                },
+            )
+            .is_handled()
+    );
+
+    // Ctrl+A without WM_CHAR -> lowercase 'a' with ctrl=true and no printable text.
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::ModifiersChanged(ModifiersState::CONTROL.into()),
+    );
+    assert!(
+        adapter
+            .handle_keyboard_input_with_metadata(
+                &mut runtime,
+                &unid_a,
+                ElementState::Pressed,
+                KeyLocation::Standard,
+                NativeKeyboardMetadata {
+                    key_without_modifiers: base_a.clone(),
+                    physical_key: phys_a,
+                    ..NativeKeyboardMetadata::default()
+                },
+            )
+            .is_handled()
+    );
+
+    // KeyUp without WM_CHAR.
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::ModifiersChanged(ModifiersState::empty().into()),
+    );
+    assert!(
+        adapter
+            .handle_keyboard_input_with_metadata(
+                &mut runtime,
+                &unid_a,
+                ElementState::Released,
+                KeyLocation::Standard,
+                NativeKeyboardMetadata {
+                    key_without_modifiers: base_a.clone(),
+                    physical_key: phys_a,
+                    ..NativeKeyboardMetadata::default()
+                },
+            )
+            .is_handled()
+    );
+
+    // IME composing suppresses fallback Key::Character just like normal Key::Character.
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::Ime(winit::event::Ime::Preedit("ni".into(), Some((0, 2)))),
+    );
+    let suppressed = adapter.handle_keyboard_input_with_metadata(
+        &mut runtime,
+        &unid_a,
+        ElementState::Pressed,
+        KeyLocation::Standard,
+        NativeKeyboardMetadata {
+            key_without_modifiers: base_a.clone(),
+            physical_key: phys_a,
+            ..NativeKeyboardMetadata::default()
+        },
+    );
+    assert!(suppressed.is_handled());
+
+    // Dead, Process, and truly unknown Unidentified events remain unhandled / not dispatched.
+    assert!(
+        !adapter
+            .handle_keyboard_input_with_metadata(
+                &mut runtime,
+                &Key::Dead(Some('^')),
+                ElementState::Pressed,
+                KeyLocation::Standard,
+                NativeKeyboardMetadata {
+                    key_without_modifiers: base_a,
+                    physical_key: phys_a,
+                    ..NativeKeyboardMetadata::default()
+                },
+            )
+            .is_handled()
+    );
+    assert!(
+        !adapter
+            .handle_keyboard_input_with_metadata(
+                &mut runtime,
+                &Key::Named(NamedKey::Process),
+                ElementState::Pressed,
+                KeyLocation::Standard,
+                NativeKeyboardMetadata::default(),
+            )
+            .is_handled()
+    );
+    assert!(
+        !adapter
+            .handle_keyboard_input_with_metadata(
+                &mut runtime,
+                &Key::Unidentified(NativeKey::Windows(0xFF)),
+                ElementState::Pressed,
+                KeyLocation::Standard,
+                NativeKeyboardMetadata {
+                    key_without_modifiers: Some(Key::Unidentified(NativeKey::Windows(0xFF))),
+                    ..NativeKeyboardMetadata::default()
+                },
+            )
+            .is_handled()
+    );
+
+    let events = std::mem::take(&mut *recorded.lock().unwrap());
+    assert_eq!(
+        events,
+        vec![
+            UiEvent::Keyboard(KeyboardEvent::KeyDown {
+                key: WidgetKey::Character('a'),
+                modifiers: Modifiers::default(),
+                metadata: KeyMetadata {
+                    base_layout_key: Some('a'),
+                    text: Some("a".into()),
+                    ..KeyMetadata::default()
+                },
+            }),
+            UiEvent::Keyboard(KeyboardEvent::KeyDown {
+                key: WidgetKey::Character('A'),
+                modifiers: Modifiers {
+                    shift: true,
+                    ..Modifiers::default()
+                },
+                metadata: KeyMetadata {
+                    unshifted_key: Some('a'),
+                    shifted_key: Some('A'),
+                    base_layout_key: Some('a'),
+                    text: Some("A".into()),
+                    ..KeyMetadata::default()
+                },
+            }),
+            UiEvent::Keyboard(KeyboardEvent::KeyDown {
+                key: WidgetKey::Character('A'),
+                modifiers: Modifiers::default(),
+                metadata: KeyMetadata {
+                    unshifted_key: Some('a'),
+                    base_layout_key: Some('a'),
+                    text: Some("A".into()),
+                    caps_lock: true,
+                    ..KeyMetadata::default()
+                },
+            }),
+            UiEvent::Keyboard(KeyboardEvent::KeyDown {
+                key: WidgetKey::Character('a'),
+                modifiers: Modifiers {
+                    ctrl: true,
+                    ..Modifiers::default()
+                },
+                metadata: KeyMetadata {
+                    base_layout_key: Some('a'),
+                    text: None,
+                    ..KeyMetadata::default()
+                },
+            }),
+            UiEvent::Keyboard(KeyboardEvent::KeyUp {
+                key: WidgetKey::Character('a'),
+                modifiers: Modifiers::default(),
+                metadata: KeyMetadata {
+                    base_layout_key: Some('a'),
+                    ..KeyMetadata::default()
+                },
+            }),
+            UiEvent::ImePreedit(crate::input::event::ImePreedit::new("ni", Some((0, 2)))),
+        ]
+    );
+}
