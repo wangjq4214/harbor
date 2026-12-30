@@ -7,13 +7,12 @@ use harbor_terminal::input::{
     Preedit, TerminalKey, TerminalKeyboardEvent, TerminalModifiers, TerminalPointerButton,
     TerminalPointerEvent, TerminalPointerPhase,
 };
-use harbor_widget::input::event::{
-    Key, Key as WidgetKey, KeyboardEvent, Modifiers, PointerButton, PointerEvent, PointerPhase,
-    UiEvent,
+use harbor_widget::ext::{
+    EventCtx, EventHandled, ExternalDrawContext, FocusEvent, ImePreedit, Key, Key as WidgetKey,
+    KeyLocation, KeyMetadata, KeyboardEvent, Modifiers, PointerButton, PointerEvent, PointerPhase,
+    UiEvent, Viewport,
 };
-use harbor_widget::layout::{Point, Rect, Size};
-use harbor_widget::renderer::Viewport;
-use harbor_widget::scene::primitive::ExternalDrawContext;
+use harbor_widget::prelude::{CursorShape, Point, Rect, Size};
 use std::cell::Cell;
 use std::sync::atomic::AtomicBool;
 
@@ -395,9 +394,7 @@ fn should_map_ime_and_focus_and_wheel() {
         )))
     );
     assert_eq!(
-        terminal_event_from_ui_event(UiEvent::ImePreedit(
-            harbor_widget::input::event::ImePreedit::new("ni", Some((2, 2))),
-        )),
+        terminal_event_from_ui_event(UiEvent::ImePreedit(ImePreedit::new("ni", Some((2, 2))),)),
         Some(TerminalEvent::Preedit(Preedit::new("ni", Some((2, 2)))))
     );
     assert_eq!(
@@ -540,11 +537,8 @@ fn remote_bridge_consumes_projections_and_forwards_events_without_local_pty() {
         Key::Character('k'),
         Modifiers::default(),
     ));
-    let mut ctx = harbor_widget::input::event_ctx::EventCtx::new();
-    assert_eq!(
-        (bridge.on_input)(&key, &mut ctx),
-        harbor_widget::input::event_ctx::EventHandled::Handled
-    );
+    let mut ctx = EventCtx::new();
+    assert_eq!((bridge.on_input)(&key, &mut ctx), EventHandled::Handled);
     let events = forwarded.lock().unwrap();
     assert_eq!(
         events.as_slice(),
@@ -558,7 +552,6 @@ fn remote_bridge_consumes_projections_and_forwards_events_without_local_pty() {
 #[test]
 fn remote_bridge_blinks_cursor_locally_when_focused_and_stops_when_unfocused() {
     use harbor_config::BLINK_INTERVAL_MS;
-    use harbor_widget::input::event::FocusEvent;
     use std::time::Duration;
 
     let mut source_term = Terminal::new_headless(4, 12);
@@ -584,10 +577,10 @@ fn remote_bridge_blinks_cursor_locally_when_focused_and_stops_when_unfocused() {
     assert!(handle.blink_visible_at(t0 + Duration::from_millis(BLINK_INTERVAL_MS)));
 
     // Focus gained starts a local blink cycle and requests an immediate redraw.
-    let mut ctx = harbor_widget::input::event_ctx::EventCtx::new();
+    let mut ctx = EventCtx::new();
     assert_eq!(
         (bridge.on_input)(&UiEvent::Focus(FocusEvent::Gained), &mut ctx),
-        harbor_widget::input::event_ctx::EventHandled::Handled
+        EventHandled::Handled
     );
     let after_focus = std::time::Instant::now();
     let focused = (bridge.schedule)(42.into(), after_focus);
@@ -627,7 +620,7 @@ fn remote_bridge_blinks_cursor_locally_when_focused_and_stops_when_unfocused() {
             )),
             &mut ctx,
         ),
-        harbor_widget::input::event_ctx::EventHandled::Handled
+        EventHandled::Handled
     );
     let after_key = std::time::Instant::now();
     assert!(handle.blink_visible_at(after_key));
@@ -636,7 +629,7 @@ fn remote_bridge_blinks_cursor_locally_when_focused_and_stops_when_unfocused() {
     // Focus lost cancels the blink deadline and returns to steady visible.
     assert_eq!(
         (bridge.on_input)(&UiEvent::Focus(FocusEvent::Lost), &mut ctx),
-        harbor_widget::input::event_ctx::EventHandled::Handled
+        EventHandled::Handled
     );
     let after_blur = std::time::Instant::now();
     let blurred = (bridge.schedule)(42.into(), after_blur);
@@ -647,8 +640,6 @@ fn remote_bridge_blinks_cursor_locally_when_focused_and_stops_when_unfocused() {
 
 #[test]
 fn remote_bridge_omits_blink_deadline_when_cursor_is_steady_or_hidden() {
-    use harbor_widget::input::event::FocusEvent;
-
     let mut steady_term = Terminal::new_headless(4, 12);
     steady_term.put_bytes(b"\x1b[2 q");
     let now = std::time::Instant::now();
@@ -664,7 +655,7 @@ fn remote_bridge_omits_blink_deadline_when_cursor_is_steady_or_hidden() {
     );
     handle.apply_projection(1, steady_update.projection().clone(), true);
     handle.mark_presented_for_test(1, now);
-    let mut ctx = harbor_widget::input::event_ctx::EventCtx::new();
+    let mut ctx = EventCtx::new();
     let _ = (bridge.on_input)(&UiEvent::Focus(FocusEvent::Gained), &mut ctx);
     let focused_demand = (bridge.schedule)(43.into(), now);
     assert!(focused_demand.redraw_now);
@@ -686,7 +677,6 @@ fn remote_bridge_omits_blink_deadline_when_cursor_is_steady_or_hidden() {
 #[test]
 fn should_bridge_rich_keyboard_metadata_and_standalone_modifiers_to_terminal() {
     use harbor_terminal::input::{TerminalKeyLocation, TerminalKeyMetadata};
-    use harbor_widget::input::event::{KeyLocation, KeyMetadata};
 
     let down = UiEvent::Keyboard(KeyboardEvent::KeyDown {
         key: WidgetKey::Character('!'),
@@ -754,7 +744,7 @@ fn should_bridge_rich_keyboard_metadata_and_standalone_modifiers_to_terminal() {
 
 #[test]
 fn should_give_app_shortcuts_precedence_and_isolate_modal_gate_under_kitty_mode() {
-    use harbor_widget::{
+    use harbor_widget::prelude::{
         ActionHandler, ActionOutcome, Button, FocusHandle, FocusScope, KeyChord, Portal,
         ShortcutMap, Stack, view,
     };
@@ -1014,11 +1004,11 @@ fn evaluate_hover_suppresses_links_under_sticky_prompt_header() {
     // Without sticky header, row 0 OSC 8 and row 1 Ctrl+hover implicit URL activate.
     assert_eq!(
         evaluate_hover(&snap, 0, viewport, 1.0, row0_pos, false).0,
-        Some(harbor_widget::effects::CursorShape::Pointer)
+        Some(CursorShape::Pointer)
     );
     assert_eq!(
         evaluate_hover(&snap, 0, viewport, 1.0, row1_pos, true).0,
-        Some(harbor_widget::effects::CursorShape::Pointer)
+        Some(CursorShape::Pointer)
     );
 
     // With 2 sticky header rows, covered rows 0 and 1 are suppressed; row 2 remains active.
@@ -1056,7 +1046,7 @@ fn remote_bridge_filters_idle_hover_and_dedups_same_cell_pointer_moves() {
     let viewport = RenderViewport::with_surface(10.0, 20.0, (400, 120), (400, 120));
     handle.apply_projection(1, update.projection().clone(), true);
     handle.state.lock().unwrap().last_viewport = Some((viewport, 1.0));
-    let mut ctx = harbor_widget::input::event_ctx::EventCtx::new();
+    let mut ctx = EventCtx::new();
 
     let cell_0_0_a = Point::new(viewport.padding + 1.0, viewport.padding + 1.0);
     let cell_0_0_b = Point::new(viewport.padding + 8.0, viewport.padding + 12.0);
@@ -1323,7 +1313,7 @@ fn remote_bridge_exempts_scrollbar_thumb_drag_from_same_cell_dedup() {
     ));
     handle.apply_projection(1, proj, true);
     handle.state.lock().unwrap().last_viewport = Some((viewport, 1.0));
-    let mut ctx = harbor_widget::input::event_ctx::EventCtx::new();
+    let mut ctx = EventCtx::new();
 
     let thumb_mid_a = Point::new(thumb_x, thumb_y_bottom);
     let thumb_mid_b = Point::new(thumb_x, thumb_y_bottom - 2.0);

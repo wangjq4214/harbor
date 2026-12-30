@@ -7,19 +7,14 @@ use crate::appearance::{
 };
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandContext, ResolvedKeybindings},
-    tab_manager::TabSnapshot,
+    tab_model::TabSnapshot,
     workspace::{
         PaletteEditorLifetime, PaletteEntry, PaletteLevel, PaletteState, ResolvedAppearance,
         WorkspaceUiController, palette_availability,
     },
 };
-use harbor_widget::{
-    Border, BorderRadius, BoxDecoration, BuildCx, Color, Column, Component, ComponentExt as _,
-    ConstrainedBox, ControlColors, ControlStyle, CrossAxisAlignment, DecoratedBox, Expanded,
-    IconButton, InteractiveRegion, LucideIcon, ModalOverlay, Padding, Rect, Row, ScrollView,
-    ShortcutBadge, Size, TextField, TextLabel, View,
-    ext::{BoxConstraints, Primitive, PrimitiveLeaf, TextMetrics},
-};
+use harbor_widget::ext::{BoxConstraints, Primitive, PrimitiveLeaf, TextMetrics};
+use harbor_widget::prelude::*;
 
 // A zero-width sizing leaf keeps all rows equal without adding fake text lines.
 struct PaletteRowHeight {
@@ -49,14 +44,14 @@ struct PaletteCtx<'a> {
     palette: &'a PaletteState,
     snapshots: &'a [TabSnapshot],
     context: Option<CommandContext>,
-    shortcut_map: &'a std::collections::HashMap<AppCommand, Vec<harbor_widget::KeyChord>>,
+    shortcut_map: &'a std::collections::HashMap<AppCommand, Vec<KeyChord>>,
     shortcut_rows: usize,
     profiles_revision: u64,
     tokens: &'a ProductTokens,
     adapted_to_backdrop: bool,
 }
 
-fn transparent_row_style(theme: &harbor_widget::Theme, foreground: Color) -> ControlStyle {
+fn transparent_row_style(theme: &Theme, foreground: Color) -> ControlStyle {
     let mut style = theme.button.clone();
     let transparent = ControlColors {
         background: Color::TRANSPARENT,
@@ -78,11 +73,7 @@ fn transparent_row_style(theme: &harbor_widget::Theme, foreground: Color) -> Con
     style
 }
 
-fn shortcut_badges(
-    chords: &[harbor_widget::KeyChord],
-    foreground: Color,
-    tokens: &ProductTokens,
-) -> View {
+fn shortcut_badges(chords: &[KeyChord], foreground: Color, tokens: &ProductTokens) -> View {
     let keycap = BoxDecoration::new()
         .try_color(tokens.keycap_fill)
         .unwrap()
@@ -164,7 +155,7 @@ pub(crate) fn render_with_appearance(
     let (entries, profiles_revision, snapshots, context) =
         controller.palette_view_snapshot(palette);
     let foreground = tokens.foreground;
-    let mut shortcut_map: std::collections::HashMap<AppCommand, Vec<harbor_widget::KeyChord>> =
+    let mut shortcut_map: std::collections::HashMap<AppCommand, Vec<KeyChord>> =
         std::collections::HashMap::new();
     for (chord, command) in bindings.bindings() {
         shortcut_map.entry(command).or_default().push(chord);
@@ -193,7 +184,7 @@ pub(crate) fn render_with_appearance(
     let scroll = palette.scroll.clone();
     harbor_widget::view! {
         ModalOverlay::new()
-            .alignment(harbor_widget::Alignment2D::TOP_CENTER)
+            .alignment(Alignment2D::TOP_CENTER)
             .dismiss_on_escape(false)
             .on_dismiss(move || {
                 dismiss.dispatch(AppCommandRequest::popup(
@@ -203,7 +194,7 @@ pub(crate) fn render_with_appearance(
             })
             .max_width(620.0)
             .keyed("command-palette")
-            => harbor_widget::SizedBox::width(620.0)
+            => SizedBox::width(620.0)
             => appearance.glass_panel().padding_all(8.0)
             => ConstrainedBox::new().max_height_with(move |metrics| {
                 let editor = metrics.line_height + 12.0;
@@ -247,7 +238,7 @@ pub(crate) fn render_with_appearance(
                         // Keep ScrollView's geometry and scrolling behavior unchanged.
                         => Padding::trbl(0.0, 14.0, 0.0, 0.0)
                         // Uniform rows let committed content geometry determine the exact row height.
-                        => harbor_widget::LayoutObserver::new(move |rect| {
+                        => LayoutObserver::new(move |rect| {
                             row_height.set(
                                 (rect.size().height + 4.0) / entries_count as f32 - 4.0,
                             );

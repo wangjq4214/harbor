@@ -7,16 +7,14 @@ use super::*;
 #[allow(clippy::arc_with_non_send_sync)]
 fn startup_terminal_focus_routes_the_first_key_without_a_native_focus_event() {
     use harbor_app::{
-        tab_manager::{PaneBinding, PaneId, ProgressState, SessionId, TabId, TabSnapshot},
+        tab_model::{PaneBinding, PaneId, ProgressState, SessionId, TabId, TabSnapshot},
         terminal_view::TerminalWidgetBridge,
         workspace::WorkspaceUiController,
     };
     use harbor_terminal::input::{TerminalEvent, TerminalKey, TerminalKeyboardEvent};
     use harbor_widget::{
-        input::event::{Key, KeyboardEvent, UiEvent},
-        renderer::Viewport,
+        ext::{ExternalDrawId, Key, KeyboardEvent, UiEvent, Viewport},
         runtime::Runtime,
-        scene::primitive::ExternalDrawId,
     };
     use std::sync::{Arc, Mutex, atomic::AtomicBool};
 

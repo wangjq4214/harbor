@@ -15,17 +15,12 @@ use harbor_app::{
         ScratchpadController, ScratchpadRect, ScratchpadResizeEdge, ScratchpadSearchState,
         ScratchpadVisibility,
     },
-    tab_view::TabFocusPolicy,
+    tab_rail::view::TabFocusPolicy,
     terminal_view::terminal_widget,
     workspace::{ResolvedAppearance, ResolvedAppearancePreset, WorkspaceUiController},
 };
-use harbor_widget::{
-    Align, Alignment2D, Border, BorderRadius, BoxDecoration, BuildCx, ClipBehavior, Color, Column,
-    Component, ComponentExt as _, CrossAxisAlignment, CursorShape, DecoratedBox, DragRecognizer,
-    EventHandled, Expanded, FlexOptions, Icon, IconButton, Insets, InteractiveRegion, LucideIcon,
-    ModalBarrier, MouseRegion, Padding, Point, PointerListener, Portal, Row, Separator, Signal,
-    Size, SizedBox, Stack, TextLabel, Tooltip, View, ext::PointerPhase,
-};
+use harbor_widget::ext::PointerPhase;
+use harbor_widget::prelude::*;
 
 const PILL_WIDTH_DP: f32 = 32.0;
 const PILL_BADGE_WIDTH_DP: f32 = 44.0;
@@ -66,7 +61,7 @@ impl Component for ScratchpadPortalView {
     }
 }
 
-fn consume_bubble_clicks(key: &'static str, child: impl harbor_widget::IntoChildView) -> View {
+fn consume_bubble_clicks(key: &'static str, child: impl IntoChildView) -> View {
     harbor_widget::view! {
         PointerListener::new()
             .on_pointer(|pointer, ctx, _| {

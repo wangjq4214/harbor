@@ -4,13 +4,8 @@ use design_system::ProductTokens;
 use harbor_app::workspace::{ResolvedAppearance, ResolvedAppearancePreset};
 use std::time::Duration;
 
-use harbor_widget::{
-    BackdropFilter, Border, BorderRadius, BoxDecoration, BoxShadow, BuildCx,
-    ChildConstructionError, Children, ClipBehavior, Color, Component, ComponentExt as _,
-    ControlBackdrop, ControlStyle, Curve, DecoratedBox, GlassStyle, GradientStop, Insets,
-    InteractionState, LinearGradient, ModalOverlay, Padding, Paint, Point, SingleChild,
-    TooltipStyle, TransitionSpec, View, WithChildren,
-};
+use harbor_widget::construction::{ChildConstructionError, Children, SingleChild};
+use harbor_widget::prelude::*;
 
 /// Shared idle-ghost fade transition for collapsed corner pills (hidden rail, scratchpad).
 pub(crate) const GHOST_TRANSITION: TransitionSpec =
@@ -597,7 +592,8 @@ impl TerminalDecorationPreset {
 mod tests {
     use super::*;
     use harbor_widget::{
-        ConstrainedBox, renderer::Viewport, runtime::Runtime, scene::primitive::Primitive,
+        ext::{Primitive, Viewport},
+        runtime::Runtime,
     };
     use std::time::Instant;
 
@@ -932,7 +928,6 @@ mod tests {
 
     #[test]
     fn search_icon_button_style_uses_adapted_appearance_foreground_over_light_theme() {
-        use harbor_widget::{Theme, ThemeProvider};
         use std::cell::RefCell;
         use std::rc::Rc;
 

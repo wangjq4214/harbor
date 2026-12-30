@@ -2,17 +2,12 @@
 
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource, PaneCommand, PaneLayoutPreset},
-    pane_drag::{PANE_DRAG_THRESHOLD_DP, PaneDockSide, PaneDropTarget},
-    tab_manager::{PaneBinding, PaneId},
-    tab_view::TabFocusPolicy,
+    pane::drag::{PANE_DRAG_THRESHOLD_DP, PaneDockSide, PaneDropTarget},
+    tab_model::{PaneBinding, PaneId},
+    tab_rail::view::TabFocusPolicy,
     workspace::{ResolvedAppearance, ResolvedAppearancePreset, WorkspaceUiController},
 };
-use harbor_widget::{
-    Align, Alignment2D, Border, BorderRadius, BoxDecoration, BuildCx, ClipBehavior, Color,
-    Component, ComponentExt as _, CrossAxisAlignment, CursorShape, DecoratedBox, DragRecognizer,
-    Expanded, FlexOptions, Icon, IconButton, Insets, LucideIcon, MouseRegion, Padding, Portal, Row,
-    Separator, Signal, Size, SizedBox, SpringSpec, TextLabel, Tooltip, TransitionSpec, View,
-};
+use harbor_widget::prelude::*;
 
 use super::{shortcut_tooltip, viewport_layout_observer};
 use crate::appearance::{

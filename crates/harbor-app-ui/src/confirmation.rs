@@ -5,20 +5,12 @@ use crate::appearance::{
     design_system::{self as design, ControlRole, ProductTokens, TextRole},
 };
 use harbor_app::command::{AppCommand, AppCommandRequest};
-use harbor_app::confirmation::ConfirmationOverlayState;
+use harbor_app::overlay::confirmation::ConfirmationOverlayState;
 use harbor_app::workspace::{ResolvedAppearance, WorkspaceUiController};
-use harbor_widget::{
-    ActionHandler, ActionOutcome, BuildCx, Button, ClipBehavior, Column, ComponentExt as _,
-    CrossAxisAlignment, DecoratedBox, Expanded, Flexible, Icon, IntoChildView as _, KeyChord,
-    LineNumberedTextView, LucideIcon, MainAxisAlignment, Modifiers, Padding, Row, ScrollView,
-    Separator, ShortcutMap, View, ext::Key,
-};
+use harbor_widget::ext::Key;
 #[cfg(test)]
-use harbor_widget::{
-    input::event::UiEvent,
-    layout::{Rect, Size},
-    scene::primitive::Primitive,
-};
+use harbor_widget::ext::{Primitive, UiEvent};
+use harbor_widget::prelude::*;
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -233,16 +225,16 @@ enum OverlayShortcut {
 mod tests {
     use super::*;
     use crate::workspace::tab_workspace;
-    use harbor_app::confirmation::ConfirmationRequest;
-    use harbor_app::tab_manager::{PaneBinding, PaneId, SessionId, TabId, TabSnapshot};
+    use harbor_app::overlay::confirmation::ConfirmationRequest;
+    use harbor_app::tab_model::{PaneBinding, PaneId, SessionId, TabId, TabSnapshot};
     use harbor_app::terminal_view::TerminalWidgetBridge;
     use harbor_widget::{
+        ext::{
+            ExternalDrawId, Key, KeyboardEvent, Modifiers, PointerButton, PointerEvent,
+            PointerPhase, Viewport,
+        },
         fiber::FiberId,
-        input::event::{Key, KeyboardEvent, Modifiers, PointerButton, PointerEvent, PointerPhase},
-        layout::Point,
-        renderer::Viewport,
         runtime::Runtime,
-        scene::primitive::ExternalDrawId,
     };
     use std::sync::atomic::AtomicBool;
     use std::time::Instant;
@@ -263,7 +255,7 @@ mod tests {
             working_directory: None,
             shell_integration: None,
             command_status: None,
-            progress: harbor_app::tab_manager::ProgressState::Hidden,
+            progress: harbor_app::tab_model::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
             active: true,

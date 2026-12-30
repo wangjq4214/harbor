@@ -11,7 +11,7 @@ fn palette_row_height_is_uniform_across_navigation_and_filtered_result_counts() 
         for multiple_bindings in [false, true] {
             let (_tabs, controller, mut runtime, bytes) = fixture();
             runtime.set_viewport(Viewport::new(width, height, scale));
-            runtime.set_text_metrics(harbor_widget::text::TextMetrics {
+            runtime.set_text_metrics(harbor_widget::ext::TextMetrics {
                 line_height,
                 ..*runtime.text_metrics()
             });
@@ -93,9 +93,7 @@ fn palette_rows_reserve_a_gutter_with_right_aligned_keycaps_and_translucent_sele
         let panel = items
             .iter()
             .find_map(|item| match item.primitive {
-                Primitive::Glass { rect, spec, .. }
-                    if spec.variant() == harbor_widget::GlassVariant::Regular =>
-                {
+                Primitive::Glass { rect, spec, .. } if spec.variant() == GlassVariant::Regular => {
                     Some(rect)
                 }
                 _ => None,
@@ -106,7 +104,7 @@ fn palette_rows_reserve_a_gutter_with_right_aligned_keycaps_and_translucent_sele
             .find_map(|item| match item.primitive {
                 Primitive::Quad {
                     rect,
-                    paint: harbor_widget::Paint::Solid(color),
+                    paint: Paint::Solid(color),
                     corner_radii,
                 } if corner_radii == [12.0; 4] && color.a > 0.0 => {
                     assert!(color.a <= 0.15, "selection must reveal the glass below it");
@@ -222,7 +220,7 @@ fn palette_uses_shared_local_blur_with_a_distinct_inset_editor() {
                     spec,
                     corner_radii,
                     ..
-                } if spec.variant() == harbor_widget::GlassVariant::Regular => {
+                } if spec.variant() == GlassVariant::Regular => {
                     assert_eq!(corner_radii, [12.0; 4]);
                     assert_eq!(Some(spec.style()), palette.glass_style);
                     Some(rect)
@@ -235,14 +233,14 @@ fn palette_uses_shared_local_blur_with_a_distinct_inset_editor() {
             620.0_f32.min(width as f32 / scale - 24.0)
         );
         assert!(!items.iter().any(|item| matches!(item.primitive,
-            Primitive::Quad { rect, paint: harbor_widget::Paint::Solid(color), .. }
+            Primitive::Quad { rect, paint: Paint::Solid(color), .. }
                 if rect == panel && color.a > 0.0)));
         let editor = items
             .iter()
             .find_map(|item| match item.primitive {
                 Primitive::Quad {
                     rect,
-                    paint: harbor_widget::Paint::Solid(color),
+                    paint: Paint::Solid(color),
                     corner_radii,
                 } if corner_radii == [7.0; 4] && color == palette.input_fill => Some(rect),
                 _ => None,
@@ -254,7 +252,7 @@ fn palette_uses_shared_local_blur_with_a_distinct_inset_editor() {
         assert!(editor.max.x <= panel.max.x - 8.0);
         assert!(editor.size().width > 0.0);
         assert!(items.iter().any(|item| matches!(item.primitive,
-            Primitive::Border { rect, paint: harbor_widget::Paint::Solid(color), width: 1.0, corner_radii }
+            Primitive::Border { rect, paint: Paint::Solid(color), width: 1.0, corner_radii }
                 if rect == editor && color == palette.input_border.unwrap().color()
                     && corner_radii == [7.0; 4])));
         assert!(painted(&runtime).contains("Type a command label or ID"));

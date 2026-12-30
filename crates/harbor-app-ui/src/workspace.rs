@@ -16,18 +16,14 @@ use harbor_app::{
         AppCommand, AppCommandRequest, CommandSource, PaneCommand, ResolvedKeybindings,
         command_shortcut_outcome,
     },
-    pane_layout::PaneLayout,
-    popups::{ActivePopupRef, PopupSlot},
-    tab_view::TabFocusPolicy,
+    overlay::popups::{ActivePopupRef, PopupSlot},
+    pane::layout::PaneLayout,
+    tab_rail::view::TabFocusPolicy,
     terminal_view::{TerminalWidgetBridge, terminal_widget, terminal_widget_with_focus},
     workspace::{MainWindowRootInputs, ResolvedAppearance, WorkspaceUiController},
 };
-use harbor_widget::{
-    ActionHandler, ActionOutcome, Align, Alignment2D, Border, BuildCx, ClipBehavior, Color,
-    Component, ComponentExt as _, CrossAxisAlignment, DecoratedBox, Expanded, FocusScope, Icon,
-    IconButton, Insets, KeyChord, LayoutObserver, LucideIcon, Modifiers, Padding, Row, ShortcutMap,
-    Signal, Size, SplitPane, Stack, TextLabel, ThemeProvider, Tooltip, View, ext::Key,
-};
+use harbor_widget::ext::Key;
+use harbor_widget::prelude::*;
 
 mod pane_overlays;
 #[cfg(test)]
@@ -407,7 +403,7 @@ fn workspace_status_pill(
                 .glass_panel()
                 .padding(Insets::trbl(3.0, 6.0, 3.0, 12.0))
                 .keyed(spec.panel_key)
-            => Row::with_options(harbor_widget::FlexOptions {
+            => Row::with_options(FlexOptions {
                 gap: 8.0,
                 cross_axis_alignment: CrossAxisAlignment::Center,
                 ..Default::default()
@@ -523,7 +519,7 @@ fn terminal_panel(
     let maximize_shortcut = bindings.format_first_shortcut(AppCommand::Pane(PaneCommand::Maximize));
     let show_pane_pill = active_pane_count > 1 && !active_maximized;
     harbor_widget::view! {
-        Expanded::new() => harbor_widget::Column::new() => {
+        Expanded::new() => Column::new() => {
             Expanded::new().keyed("terminal-surface") => Stack::new() => {
                 if let Some(layout) = layout {
                     build_pane_layout(
@@ -543,7 +539,7 @@ fn terminal_panel(
                         => terminal_widget(active_bridge)
                             .focus_handle(controller.workspace_terminal_focus());
                 } else {
-                    harbor_widget::SizedBox::new(harbor_widget::layout::Size::ZERO);
+                    SizedBox::new(Size::ZERO);
                 }
                 if active_maximized {
                     maximized_status_pill(

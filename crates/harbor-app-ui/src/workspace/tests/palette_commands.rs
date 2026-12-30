@@ -52,7 +52,7 @@ fn palette_disabled_titles_and_shortcuts_are_muted_without_reason_text() {
         controller.publish_keybindings(validate_keybindings(&raw).unwrap());
         open(&controller, &mut runtime);
         replace(&mut runtime, "app.next-tab");
-        let theme = harbor_widget::Theme::default().button;
+        let theme = Theme::default().button;
         assert_ne!(theme.disabled.foreground, theme.normal.foreground);
         let (_, row) = palette_geometry(&runtime);
         let text = row_text(&runtime, row, theme.disabled.foreground);
@@ -364,7 +364,7 @@ fn palette_enforces_pane_navigation_resize_and_broadcast_preconditions_and_overr
     // Override `app.toggle-broadcast-input` and verify default `Unbound` vs custom shortcut.
     open(&controller, &mut runtime);
     replace(&mut runtime, "app.toggle-broadcast-input");
-    let theme = harbor_widget::Theme::default().button;
+    let theme = Theme::default().button;
     let (_, row) = palette_geometry(&runtime);
     assert_eq!(
         row_text(&runtime, row, theme.disabled.foreground),
@@ -474,7 +474,7 @@ fn palette_fuzzy_query_ranks_matches_and_paints_accent_text_and_quad_highlights(
         .filter(|item| match item.primitive {
             Primitive::Quad {
                 rect,
-                paint: harbor_widget::Paint::Solid(color),
+                paint: Paint::Solid(color),
                 corner_radii,
             } => {
                 rect.min.y >= row.min.y
@@ -513,7 +513,7 @@ fn palette_fuzzy_query_ranks_matches_and_paints_accent_text_and_quad_highlights(
 #[test]
 fn palette_disabled_and_high_contrast_rows_use_expected_highlight_colors() {
     let (_tabs, controller, mut runtime, _) = fixture();
-    let disabled_fg = harbor_widget::Theme::default().button.disabled.foreground;
+    let disabled_fg = Theme::default().button.disabled.foreground;
 
     // Dark disabled row keeps muted highlight foreground and subtle quad without reason text.
     let dark_tokens =
@@ -537,7 +537,7 @@ fn palette_disabled_and_high_contrast_rows_use_expected_highlight_colors() {
         .filter(|item| match item.primitive {
             Primitive::Quad {
                 rect,
-                paint: harbor_widget::Paint::Solid(color),
+                paint: Paint::Solid(color),
                 corner_radii,
             } => {
                 rect.min.y >= row.min.y
@@ -570,7 +570,7 @@ fn palette_disabled_and_high_contrast_rows_use_expected_highlight_colors() {
             Primitive::Quad {
                 rect,
                 corner_radii,
-                paint: harbor_widget::Paint::Solid(color),
+                paint: Paint::Solid(color),
             } if corner_radii == [12.0; 4]
                 && panel.contains(rect.min)
                 && rect.size().width < 620.0
@@ -603,7 +603,7 @@ fn palette_disabled_and_high_contrast_rows_use_expected_highlight_colors() {
         .filter(|item| match item.primitive {
             Primitive::Quad {
                 rect,
-                paint: harbor_widget::Paint::Solid(color),
+                paint: Paint::Solid(color),
                 corner_radii,
             } => {
                 rect.min.y >= hc_row.min.y

@@ -4,7 +4,7 @@
 extern crate harbor_dev_dylib;
 
 use harbor_app::workspace::MainWindowRootInputs;
-use harbor_widget::view::Component;
+use harbor_widget::prelude::Component;
 use harbor_widget::winit::{WidgetHmrConfig, WidgetHmrWork};
 
 #[hot_lib_reloader::hot_module(
@@ -13,7 +13,7 @@ use harbor_widget::winit::{WidgetHmrConfig, WidgetHmrWork};
 )]
 mod hot_ui {
     use harbor_app::workspace::MainWindowRootInputs;
-    use harbor_widget::view::Component;
+    use harbor_widget::prelude::Component;
 
     hot_functions_from_file!("crates/harbor-app-ui/src/lib.rs");
 
@@ -45,18 +45,16 @@ mod tests {
 
     use harbor_app::{
         command::AppCommand,
-        tab_manager::{PaneBinding, PaneId, ProgressState, SessionId, TabId, TabSnapshot},
-        tab_view::TabCommand,
+        tab_model::{PaneBinding, PaneId, ProgressState, SessionId, TabId, TabSnapshot},
+        tab_rail::view::TabCommand,
         terminal_view::TerminalWidgetBridge,
         workspace::{MainWindowRootInputs, WorkspaceUiController},
     };
     use harbor_widget::{
         effects::ExternalInvalidation,
-        input::event::{Key, KeyboardEvent, Modifiers, UiEvent},
-        renderer::Viewport,
+        ext::{ExternalDrawId, Key, KeyboardEvent, Modifiers, UiEvent, Viewport},
+        prelude::{BuildCx, Component, View},
         runtime::Runtime,
-        scene::primitive::ExternalDrawId,
-        view::{BuildCx, Component, View},
     };
 
     use super::build_root;

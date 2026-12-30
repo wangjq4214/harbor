@@ -4,20 +4,14 @@ use super::{RailCtx, RailSurface};
 use crate::appearance::{GlassAppearance, design_system::ProductTokens};
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource, TabGroupCommand},
-    tab_drag::TabDropTarget,
-    tab_manager::{
+    tab_model::{
         CommandStatus, ProgramStatusKind, ProgressState, TabGroupId, TabGroupSnapshot, TabSnapshot,
     },
-    tab_view::{RailPresentation, TabCommand, TabFocusPolicy},
+    tab_rail::drag::TabDropTarget,
+    tab_rail::view::{RailPresentation, TabCommand, TabFocusPolicy},
     workspace::ResolvedAppearancePreset,
 };
-use harbor_widget::{
-    Align, Alignment2D, Badge, BoxDecoration, BuildCx, ClipBehavior, Color, Column, Component,
-    ComponentExt as _, ConstrainedBox, ControlStyle, CrossAxisAlignment, DecoratedBox, Disclosure,
-    Dispatcher, Expanded, FlexOptions, Icon, IconButton, Insets, InteractionState,
-    InteractiveRegion, LayoutObserver, LucideIcon, Padding, Row, Size, SizedBox, Stack, TextLabel,
-    Tooltip, View,
-};
+use harbor_widget::prelude::*;
 
 struct GroupRollup {
     any_unread: bool,
@@ -66,7 +60,8 @@ pub(super) fn tab_row(
     let is_merge_target = drag_visual
         .is_some_and(|v| v.target == TabDropTarget::MergeWithTab { target_tab: id })
         || rctx.pane_drag_visual.is_some_and(|v| {
-            v.target == Some(harbor_app::pane_drag::PaneDropTarget::MergeIntoTab { target_tab: id })
+            v.target
+                == Some(harbor_app::pane::drag::PaneDropTarget::MergeIntoTab { target_tab: id })
         });
     let is_dragged = drag_visual.is_some_and(|v| v.dragged_tab == id);
     let mut style = super::rail_style(cx, compact, tokens);
@@ -182,8 +177,8 @@ pub(super) fn tab_row(
                     }
                     if progress != ProgressState::Hidden {
                         Align::new(Alignment2D::new(
-                            harbor_widget::PositionAlignment::Start,
-                            harbor_widget::PositionAlignment::End,
+                            PositionAlignment::Start,
+                            PositionAlignment::End,
                         ))
                         .keyed(format!("{key_prefix}tab-progress-{id}"))
                             => progress_bar(progress, &tokens_copy);
@@ -304,7 +299,7 @@ fn group_header_row(
     }) || rctx.pane_drag_visual.is_some_and(|v| {
         matches!(
             v.target,
-            Some(harbor_app::pane_drag::PaneDropTarget::DetachToNewTab {
+            Some(harbor_app::pane::drag::PaneDropTarget::DetachToNewTab {
                 group_id: Some(group_id),
                 index: None,
             }) if group_id == gid
@@ -551,7 +546,7 @@ pub(super) fn rail_action(
 
 fn close_tab_button(
     cx: &mut BuildCx,
-    id: harbor_app::tab_manager::TabId,
+    id: harbor_app::tab_model::TabId,
     row_state: InteractionState,
     dispatcher: Dispatcher<AppCommandRequest>,
     tokens: &ProductTokens,

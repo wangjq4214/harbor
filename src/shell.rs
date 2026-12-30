@@ -28,7 +28,7 @@ use harbor_app::workspace::{MainWindowRootInputs, ResolvedAppearance};
 use harbor_app_ui::workspace::main_window_root;
 use harbor_ipc::endpoint::PipeEndpoint;
 use harbor_widget::effects::ControlFlowEffect;
-use harbor_widget::view::{BuildCx, Component, View};
+use harbor_widget::prelude::{BuildCx, Component, View};
 use harbor_widget::winit::{
     HostFrameOutcome, HostInitContext, HostStartupError, WinitWindowHost, WinitWindowHostBuilder,
 };
@@ -295,7 +295,7 @@ impl ActiveSession {
                 self.last_reconciled_ui_fonts = Some(next);
                 if notify && !warnings.is_empty() {
                     self.remote.workspace_ui.publish_configuration_notice(
-                        harbor_app::notifications::ConfigurationNoticeSource::Resource,
+                        harbor_app::overlay::notifications::ConfigurationNoticeSource::Resource,
                         Some(warnings.join("; ")),
                     );
                 }
@@ -306,7 +306,7 @@ impl ActiveSession {
                 self.last_reconciled_ui_fonts = Some(next);
                 if notify {
                     self.remote.workspace_ui.publish_configuration_notice(
-                        harbor_app::notifications::ConfigurationNoticeSource::Resource,
+                        harbor_app::overlay::notifications::ConfigurationNoticeSource::Resource,
                         Some(format!("failed to load UI fonts: {error}")),
                     );
                 }
@@ -354,7 +354,7 @@ impl ActiveSession {
                     Err(error) => format!("Export diagnostics failed: {error}"),
                 };
                 self.remote.workspace_ui.publish_configuration_notice(
-                    harbor_app::notifications::ConfigurationNoticeSource::Command,
+                    harbor_app::overlay::notifications::ConfigurationNoticeSource::Command,
                     Some(message),
                 );
                 merge_wait(&mut wait, self.main_host.request_frame().wait);

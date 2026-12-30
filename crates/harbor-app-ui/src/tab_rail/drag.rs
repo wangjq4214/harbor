@@ -4,11 +4,12 @@ use std::time::Instant;
 
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource},
-    pane_drag::PaneDragController,
-    tab_drag::TAB_DRAG_THRESHOLD_DP,
-    tab_view::{RailPresentation, TabFocusPolicy, TabUiController},
+    pane::drag::PaneDragController,
+    tab_rail::drag::TAB_DRAG_THRESHOLD_DP,
+    tab_rail::view::{RailPresentation, TabFocusPolicy, TabUiController},
 };
-use harbor_widget::{Color, Dispatcher, DragRecognizer, Point, Rect, ext::Primitive};
+use harbor_widget::ext::Primitive;
+use harbor_widget::prelude::*;
 
 pub(super) fn rail_drag_listener(
     controller: TabUiController,

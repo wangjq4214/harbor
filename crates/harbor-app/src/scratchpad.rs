@@ -4,13 +4,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use harbor_widget::{
-    FocusHandle, LayoutObserver, TextEditingController, layout::Rect,
-    scene::primitive::ExternalDrawId, signal::Signal,
-};
+use harbor_widget::ext::ExternalDrawId;
+use harbor_widget::prelude::{FocusHandle, LayoutObserver, Rect};
+use harbor_widget::state::{Signal, TextEditingController};
 
-use crate::rail_hover::HIDDEN_BUTTON_IDLE_DELAY;
-use crate::tab_manager::SessionId;
+use crate::tab_model::SessionId;
+use crate::tab_rail::hover::HIDDEN_BUTTON_IDLE_DELAY;
 use crate::terminal_view::TerminalWidgetBridge;
 
 const SCRATCHPAD_EDGE_MARGIN: f32 = 8.0;

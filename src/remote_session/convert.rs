@@ -1,11 +1,13 @@
 //! Pure conversions between `harbor-app` / `harbor-widget` types and `harbor-ipc` DTOs.
 
 use harbor_app::command::{PaneCommand, PaneLayoutPreset};
-use harbor_app::confirmation::{UpdateChannelKind, UpdateConfirmationDetails, UpdatePackageKind};
-use harbor_app::pane_drag::PaneDockSide;
-use harbor_app::resume_overlay::ResumeRecordView;
-use harbor_app::tab_manager::{RailItem, TabGroupId, TabGroupSnapshot, TabId};
-use harbor_app::tab_view::TabCommand;
+use harbor_app::overlay::confirmation::{
+    UpdateChannelKind, UpdateConfirmationDetails, UpdatePackageKind,
+};
+use harbor_app::overlay::resume::ResumeRecordView;
+use harbor_app::pane::drag::PaneDockSide;
+use harbor_app::tab_model::{RailItem, TabGroupId, TabGroupSnapshot, TabId};
+use harbor_app::tab_rail::view::TabCommand;
 use harbor_app::workspace::{GroupEditorSubmission, SearchScope};
 use harbor_ipc::protocol::{
     GroupActionDto, GroupIdDto, LogicalSizeDto, PaneActionDto, PaneDirectionDto, PaneIdDto,
@@ -13,7 +15,7 @@ use harbor_ipc::protocol::{
     SplitBranchDto, TabActionDto, TabGroupDto, TabIdDto, UpdateChannelDto, UpdateConfirmationDto,
     UpdatePackageKindDto,
 };
-use harbor_widget::SplitAxis;
+use harbor_widget::prelude::SplitAxis;
 
 pub(super) fn tab_command_to_dto(cmd: TabCommand) -> TabActionDto {
     match cmd {

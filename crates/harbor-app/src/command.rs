@@ -9,14 +9,12 @@ pub use keybindings::{
 pub(crate) use registry::command_registry_slice;
 pub use registry::{command_registry, palette_command_supported};
 
-use harbor_widget::{
-    KeyChord,
-    input::event::{Key, Modifiers},
-};
+use harbor_widget::ext::{Key, Modifiers};
+use harbor_widget::prelude::{ActionOutcome, KeyChord};
 
 use crate::{
-    tab_manager::{SessionId, TabGroupId, TabId},
-    tab_view::{TabCommand, TabFocusPolicy},
+    tab_model::{SessionId, TabGroupId, TabId},
+    tab_rail::view::{TabCommand, TabFocusPolicy},
 };
 use registry::{AvailabilityPolicy, availability_policy};
 
@@ -159,10 +157,10 @@ pub enum PaneCommand {
     Next,
     Previous,
     Maximize,
-    MaximizePane(crate::tab_manager::PaneBinding),
+    MaximizePane(crate::tab_model::PaneBinding),
     Close,
-    ClosePane(crate::tab_manager::PaneBinding),
-    Focus(crate::tab_manager::PaneBinding),
+    ClosePane(crate::tab_model::PaneBinding),
+    Focus(crate::tab_model::PaneBinding),
     FocusLeft,
     FocusRight,
     FocusUp,
@@ -173,26 +171,26 @@ pub enum PaneCommand {
     ResizeDown,
     ToggleBroadcastInput,
     SwapPanes {
-        source: crate::tab_manager::PaneId,
-        target: crate::tab_manager::PaneId,
+        source: crate::tab_model::PaneId,
+        target: crate::tab_model::PaneId,
     },
     DockPane {
-        source: crate::tab_manager::PaneId,
-        target: crate::tab_manager::PaneId,
-        side: crate::pane_drag::PaneDockSide,
+        source: crate::tab_model::PaneId,
+        target: crate::tab_model::PaneId,
+        side: crate::pane::drag::PaneDockSide,
     },
     DetachToNewTab {
-        pane: crate::tab_manager::PaneId,
-        group_id: Option<crate::tab_manager::TabGroupId>,
+        pane: crate::tab_model::PaneId,
+        group_id: Option<crate::tab_model::TabGroupId>,
         index: Option<usize>,
     },
     MergeIntoTab {
-        pane: crate::tab_manager::PaneId,
-        target_tab: crate::tab_manager::TabId,
+        pane: crate::tab_model::PaneId,
+        target_tab: crate::tab_model::TabId,
     },
     ApplyLayoutPreset {
         preset: PaneLayoutPreset,
-        anchor: Option<crate::tab_manager::PaneId>,
+        anchor: Option<crate::tab_model::PaneId>,
     },
 }
 
@@ -315,7 +313,7 @@ pub struct CommandContext {
 /// Shortcut routing remains source-specific (including terminal pass-through).
 pub fn command_availability(
     command: AppCommand,
-    snapshots: &[crate::tab_manager::TabSnapshot],
+    snapshots: &[crate::tab_model::TabSnapshot],
     context: CommandContext,
 ) -> Result<(), &'static str> {
     let active = snapshots.iter().find(|tab| tab.active);
@@ -407,18 +405,12 @@ pub fn command_shortcut_outcome(
     has_non_empty_selection: bool,
     is_alt_screen: bool,
     search_open: bool,
-) -> harbor_widget::ActionOutcome {
+) -> ActionOutcome {
     match command {
-        AppCommand::CopyOrInterrupt if !has_non_empty_selection => {
-            harbor_widget::ActionOutcome::PassThrough
-        }
-        cmd if cmd.requires_search_open() && !search_open => {
-            harbor_widget::ActionOutcome::PassThrough
-        }
-        cmd if cmd.requires_primary_screen() && is_alt_screen => {
-            harbor_widget::ActionOutcome::PassThrough
-        }
-        _ => harbor_widget::ActionOutcome::Consumed,
+        AppCommand::CopyOrInterrupt if !has_non_empty_selection => ActionOutcome::PassThrough,
+        cmd if cmd.requires_search_open() && !search_open => ActionOutcome::PassThrough,
+        cmd if cmd.requires_primary_screen() && is_alt_screen => ActionOutcome::PassThrough,
+        _ => ActionOutcome::Consumed,
     }
 }
 
@@ -855,19 +847,19 @@ mod tests {
                 AppCommand::OpenOutputInEditor
             )));
 
-        let tabs = [crate::tab_manager::TabSnapshot {
+        let tabs = [crate::tab_model::TabSnapshot {
             id: TabId(1),
             group_id: None,
-            binding: crate::tab_manager::PaneBinding {
+            binding: crate::tab_model::PaneBinding {
                 workspace: TabId(1),
-                pane: crate::tab_manager::PaneId(1),
+                pane: crate::tab_model::PaneId(1),
                 session: SessionId(1),
             },
             title: "pwsh".to_owned(),
             working_directory: None,
             shell_integration: None,
             command_status: None,
-            progress: crate::tab_manager::ProgressState::Hidden,
+            progress: crate::tab_model::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
             unread: false,
@@ -902,19 +894,19 @@ mod tests {
 
     #[test]
     fn failed_command_navigation_commands_are_palette_visible_unbound_and_primary_only() {
-        let tabs = [crate::tab_manager::TabSnapshot {
+        let tabs = [crate::tab_model::TabSnapshot {
             id: TabId(1),
             group_id: None,
-            binding: crate::tab_manager::PaneBinding {
+            binding: crate::tab_model::PaneBinding {
                 workspace: TabId(1),
-                pane: crate::tab_manager::PaneId(1),
+                pane: crate::tab_model::PaneId(1),
                 session: SessionId(1),
             },
             title: "pwsh".to_owned(),
             working_directory: None,
             shell_integration: None,
             command_status: None,
-            progress: crate::tab_manager::ProgressState::Hidden,
+            progress: crate::tab_model::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
             unread: false,
@@ -1272,19 +1264,19 @@ mod tests {
             }));
         }
 
-        let make_snap = |pane_count, maximized| crate::tab_manager::TabSnapshot {
-            id: crate::tab_manager::TabId(1),
+        let make_snap = |pane_count, maximized| crate::tab_model::TabSnapshot {
+            id: crate::tab_model::TabId(1),
             group_id: None,
-            binding: crate::tab_manager::PaneBinding {
-                workspace: crate::tab_manager::TabId(1),
-                pane: crate::tab_manager::PaneId(1),
-                session: crate::tab_manager::SessionId(1),
+            binding: crate::tab_model::PaneBinding {
+                workspace: crate::tab_model::TabId(1),
+                pane: crate::tab_model::PaneId(1),
+                session: crate::tab_model::SessionId(1),
             },
             title: "pwsh".to_owned(),
             working_directory: None,
             shell_integration: None,
             command_status: None,
-            progress: crate::tab_manager::ProgressState::Hidden,
+            progress: crate::tab_model::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
             unread: false,
@@ -1327,19 +1319,19 @@ mod tests {
     #[test]
     fn quick_layout_preset_commands_are_registered_unbound_and_pane_count_scoped() {
         let defaults = validate_keybindings(&RawKeybindings::default()).unwrap();
-        let make_snap = |pane_count, maximized| crate::tab_manager::TabSnapshot {
-            id: crate::tab_manager::TabId(1),
+        let make_snap = |pane_count, maximized| crate::tab_model::TabSnapshot {
+            id: crate::tab_model::TabId(1),
             group_id: None,
-            binding: crate::tab_manager::PaneBinding {
-                workspace: crate::tab_manager::TabId(1),
-                pane: crate::tab_manager::PaneId(1),
-                session: crate::tab_manager::SessionId(1),
+            binding: crate::tab_model::PaneBinding {
+                workspace: crate::tab_model::TabId(1),
+                pane: crate::tab_model::PaneId(1),
+                session: crate::tab_model::SessionId(1),
             },
             title: "pwsh".to_owned(),
             working_directory: None,
             shell_integration: None,
             command_status: None,
-            progress: crate::tab_manager::ProgressState::Hidden,
+            progress: crate::tab_model::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
             unread: false,

@@ -5,18 +5,12 @@
 mod test_gpu;
 
 pub mod command;
-pub mod confirmation;
-pub mod notifications;
-pub mod popups;
-pub mod resume_overlay;
-pub use workspace::ProfileLaunchIntent;
-pub use workspace::quick_save::{QuickSaveDraft, QuickSaveSubmission};
-pub mod pane_drag;
-pub mod pane_layout;
-pub mod rail_hover;
+pub mod overlay;
+pub mod pane;
 pub mod scratchpad;
-pub mod tab_drag;
-pub mod tab_manager;
-pub mod tab_view;
+pub mod tab_model;
+pub mod tab_rail;
 pub mod terminal_view;
 pub mod workspace;
+pub use workspace::ProfileLaunchIntent;
+pub use workspace::quick_save::{QuickSaveDraft, QuickSaveSubmission};

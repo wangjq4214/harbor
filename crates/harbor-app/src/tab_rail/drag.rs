@@ -4,15 +4,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use harbor_widget::{
-    layout::{Point, Rect},
-    signal::Signal,
-};
+use harbor_widget::prelude::{Point, Rect};
+use harbor_widget::state::Signal;
 
 use crate::{
     command::TabGroupCommand,
-    tab_manager::{RailItem, TabGroupId, TabGroupSnapshot, TabId, TabSnapshot},
-    tab_view::TabUiState,
+    tab_model::{RailItem, TabGroupId, TabGroupSnapshot, TabId, TabSnapshot},
+    tab_rail::view::TabUiState,
 };
 
 /// Minimum pointer travel before a tab press becomes an active drag gesture.
@@ -597,8 +595,8 @@ fn evaluate_drop_target(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tab_manager::{PaneBinding, PaneId, SessionId};
-    use crate::tab_view::RailPresentation;
+    use crate::tab_model::{PaneBinding, PaneId, SessionId};
+    use crate::tab_rail::view::RailPresentation;
     use harbor_widget::ext::ExternalDrawId;
 
     fn snap(id: u64, group: Option<u64>) -> TabSnapshot {
@@ -614,7 +612,7 @@ mod tests {
             working_directory: None,
             shell_integration: None,
             command_status: None,
-            progress: crate::tab_manager::ProgressState::Hidden,
+            progress: crate::tab_model::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
             unread: false,

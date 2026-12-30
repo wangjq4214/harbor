@@ -5,9 +5,9 @@ use crate::command::{
     CommandCompletion, CommandContext, CommandDescriptor, CommandSource, command_availability,
     command_registry_slice, palette_command_supported,
 };
-use crate::tab_manager::{SessionId, TabSnapshot};
+use crate::tab_model::{SessionId, TabSnapshot};
 use harbor_config::{ProfileId, SessionProfile};
-use harbor_widget::ScrollController;
+use harbor_widget::prelude::{ScrollController, VerticalDirection};
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -530,7 +530,7 @@ impl WorkspaceUiController {
         });
     }
 
-    pub fn palette_navigate(&self, generation: u64, direction: harbor_widget::VerticalDirection) {
+    pub fn palette_navigate(&self, generation: u64, direction: VerticalDirection) {
         self.update_state(|state| {
             if !state.popups.get::<PaletteState>().is_some_and(|palette| {
                 palette.generation == generation && palette.invocation.is_none()
@@ -545,12 +545,12 @@ impl WorkspaceUiController {
                 palette.selected = if count == 0 {
                     0
                 } else if palette.selected == usize::MAX {
-                    if direction == harbor_widget::VerticalDirection::Down {
+                    if direction == VerticalDirection::Down {
                         0
                     } else {
                         count - 1
                     }
-                } else if direction == harbor_widget::VerticalDirection::Down {
+                } else if direction == VerticalDirection::Down {
                     (palette.selected.min(count - 1) + 1) % count
                 } else {
                     (palette.selected.min(count - 1) + count - 1) % count
@@ -661,9 +661,9 @@ impl WorkspaceUiController {
     }
 }
 
-impl crate::popups::Popup for PaletteState {
-    fn as_active_ref(&self) -> Option<crate::popups::ActivePopupRef<'_>> {
-        Some(crate::popups::ActivePopupRef::Palette(self))
+impl crate::overlay::popups::Popup for PaletteState {
+    fn as_active_ref(&self) -> Option<crate::overlay::popups::ActivePopupRef<'_>> {
+        Some(crate::overlay::popups::ActivePopupRef::Palette(self))
     }
     fn focus(&self) -> FocusHandle {
         self.focus

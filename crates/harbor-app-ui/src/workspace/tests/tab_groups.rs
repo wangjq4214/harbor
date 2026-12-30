@@ -1,6 +1,6 @@
 use super::*;
 use harbor_app::command::{CommandSource, TabGroupCommand, command_availability};
-use harbor_app::tab_manager::{RailItem, TabGroupId, TabGroupSnapshot};
+use harbor_app::tab_model::{RailItem, TabGroupId, TabGroupSnapshot};
 
 fn grouped_snapshot(id: u64, group: Option<u64>, active: bool, unread: bool) -> TabSnapshot {
     let mut s = snapshot(id, active, unread);
@@ -603,8 +603,8 @@ fn tab_drag_dwell_switches_between_reorder_and_hover_to_group() {
     assert!(
         matches!(
             *ui.tabs().drag().visual().read(),
-            Some(harbor_app::tab_drag::TabDragVisual {
-                target: harbor_app::tab_drag::TabDropTarget::UngroupedInsert { .. },
+            Some(harbor_app::tab_rail::drag::TabDragVisual {
+                target: harbor_app::tab_rail::drag::TabDropTarget::UngroupedInsert { .. },
                 ..
             })
         ),
@@ -627,14 +627,14 @@ fn tab_drag_dwell_switches_between_reorder_and_hover_to_group() {
     drag_move(&mut rt, rect_point(tab2_rect, 0.35, 0.55));
     let (changed, next_deadline) = ui.advance_tab_drag(
         Instant::now()
-            + harbor_app::tab_drag::HOVER_MERGE_DWELL
+            + harbor_app::tab_rail::drag::HOVER_MERGE_DWELL
             + std::time::Duration::from_millis(25),
     );
     assert!(changed);
     assert!(next_deadline.is_none());
     assert_eq!(
         ui.tabs().drag().visual().read().map(|v| v.target),
-        Some(harbor_app::tab_drag::TabDropTarget::MergeWithTab {
+        Some(harbor_app::tab_rail::drag::TabDropTarget::MergeWithTab {
             target_tab: TabId(2),
         })
     );
@@ -776,10 +776,7 @@ fn context_menu_clamps_near_bottom_right_edge_and_supports_keyboard_navigation()
 mod gpu {
     use super::*;
     use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
-    use harbor_widget::{
-        renderer::{FrameTarget, Viewport},
-        scene::primitive::ExternalDrawGpu,
-    };
+    use harbor_widget::ext::{ExternalDrawGpu, FrameTarget, Viewport};
 
     fn render_workspace(
         device: &wgpu::Device,
@@ -959,7 +956,7 @@ mod gpu {
             drag_move(&mut rt, rect_point(tab2_rect, 0.35, 0.55));
             let (changed, _) = ui.advance_tab_drag(
                 Instant::now()
-                    + harbor_app::tab_drag::HOVER_MERGE_DWELL
+                    + harbor_app::tab_rail::drag::HOVER_MERGE_DWELL
                     + std::time::Duration::from_millis(25),
             );
             assert!(changed);
@@ -999,7 +996,7 @@ mod gpu {
 
 #[test]
 fn tab_rail_osc7501_precedence_osc133_fallback_progress_and_non_focus_stealing_notice() {
-    use harbor_app::tab_manager::{CommandStatus, ProgramStatusKind, ProgressState};
+    use harbor_app::tab_model::{CommandStatus, ProgramStatusKind, ProgressState};
 
     let mut t1 = grouped_snapshot(1, Some(1), true, false);
     t1.command_status = Some(CommandStatus::Finished(Some(0)));

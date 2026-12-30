@@ -482,9 +482,7 @@ fn palette_outside_click_dismisses_and_preserves_profile_escape_navigation() {
         .iter()
         .chain(&delta.modified)
         .find_map(|item| match item.primitive {
-            Primitive::Glass { rect, spec, .. }
-                if spec.variant() == harbor_widget::GlassVariant::Regular =>
-            {
+            Primitive::Glass { rect, spec, .. } if spec.variant() == GlassVariant::Regular => {
                 Some(rect)
             }
             _ => None,

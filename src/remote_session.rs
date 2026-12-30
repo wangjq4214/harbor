@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
 use harbor_app::command::resolve_keybindings;
-use harbor_app::tab_manager::{PaneId, SessionId};
+use harbor_app::tab_model::{PaneId, SessionId};
 use harbor_app::workspace::WorkspaceUiController;
 use harbor_config::UiFontSettings;
 use harbor_ipc::endpoint::PipeEndpoint;
@@ -25,7 +25,7 @@ use harbor_ipc::protocol::{
 
 const SEARCH_BUSY_DELAY: Duration = Duration::from_millis(200);
 use harbor_widget::effects::ControlFlowEffect;
-use harbor_widget::layout::Point;
+use harbor_widget::prelude::{FocusHandle, Point};
 use harbor_widget::winit::{SharedGpu, WinitWindowHost};
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 
@@ -54,13 +54,13 @@ impl FileDropState {
         &self,
         blocked: bool,
         target: Option<PaneId>,
-        pane_drag: &harbor_app::pane_drag::PaneDragController,
+        pane_drag: &harbor_app::pane::drag::PaneDragController,
     ) -> bool {
         let next = if blocked { None } else { target };
         pane_drag.set_file_drop_pane(next)
     }
 
-    fn cancel(&mut self, pane_drag: &harbor_app::pane_drag::PaneDragController) -> bool {
+    fn cancel(&mut self, pane_drag: &harbor_app::pane::drag::PaneDragController) -> bool {
         self.pending = None;
         pane_drag.set_file_drop_pane(None)
     }
@@ -70,7 +70,7 @@ impl FileDropState {
         blocked: bool,
         target: Option<PaneId>,
         path: PathBuf,
-        pane_drag: &harbor_app::pane_drag::PaneDragController,
+        pane_drag: &harbor_app::pane::drag::PaneDragController,
     ) -> bool {
         let highlight_changed = pane_drag.set_file_drop_pane(None);
         if blocked {
@@ -259,7 +259,7 @@ impl RemoteSearchState {
 /// Declarative host side effects returned by IPC message and command handlers.
 #[derive(Default)]
 pub(super) struct HostEffects {
-    focus: Option<harbor_widget::FocusHandle>,
+    focus: Option<FocusHandle>,
     invalidate_external: bool,
     notify_external_surface: bool,
     request_frame: bool,
@@ -267,7 +267,7 @@ pub(super) struct HostEffects {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum HostEffectStep {
-    RequestFocus(harbor_widget::FocusHandle),
+    RequestFocus(FocusHandle),
     InvalidateExternal,
     NotifyExternalSurface,
     RequestFrame,
@@ -296,7 +296,7 @@ impl HostEffects {
         }
     }
 
-    fn focus_and_frame(focus: harbor_widget::FocusHandle) -> Self {
+    fn focus_and_frame(focus: FocusHandle) -> Self {
         Self {
             focus: Some(focus),
             request_frame: true,
@@ -580,7 +580,7 @@ impl RemoteSessionCoordinator {
                 .collect::<Vec<_>>()
                 .join("; ");
             self.workspace_ui.publish_configuration_notice(
-                harbor_app::notifications::ConfigurationNoticeSource::Reload,
+                harbor_app::overlay::notifications::ConfigurationNoticeSource::Reload,
                 Some(text),
             );
         }
@@ -924,7 +924,7 @@ impl RemoteSessionCoordinator {
                     message,
                 } => {
                     self.workspace_ui.publish_configuration_notice(
-                        harbor_app::notifications::ConfigurationNoticeSource::Operation,
+                        harbor_app::overlay::notifications::ConfigurationNoticeSource::Operation,
                         Some(message),
                     );
                     effects = HostEffects::frame();
@@ -934,7 +934,7 @@ impl RemoteSessionCoordinator {
                     message,
                 } => {
                     self.workspace_ui.publish_configuration_notice(
-                        harbor_app::notifications::ConfigurationNoticeSource::Update,
+                        harbor_app::overlay::notifications::ConfigurationNoticeSource::Update,
                         Some(message),
                     );
                     effects = HostEffects::frame();
@@ -951,7 +951,7 @@ impl RemoteSessionCoordinator {
                     ) {
                         tracing::warn!(%err, "failed to open terminal output in external editor");
                         self.workspace_ui.publish_configuration_notice(
-                            harbor_app::notifications::ConfigurationNoticeSource::Operation,
+                            harbor_app::overlay::notifications::ConfigurationNoticeSource::Operation,
                             Some(err.to_string()),
                         );
                         effects = HostEffects::frame();
@@ -1028,7 +1028,7 @@ impl RemoteSessionCoordinator {
                         let focus = self
                             .workspace_ui
                             .open_quick_save(harbor_app::QuickSaveDraft {
-                                source: harbor_app::tab_manager::SessionId(draft.session_id.0),
+                                source: harbor_app::tab_model::SessionId(draft.session_id.0),
                                 launch: draft.launch,
                                 project: draft.project,
                             });
@@ -1037,7 +1037,7 @@ impl RemoteSessionCoordinator {
                 }
                 Err(err) => {
                     self.workspace_ui.publish_configuration_notice(
-                        harbor_app::notifications::ConfigurationNoticeSource::QuickSave,
+                        harbor_app::overlay::notifications::ConfigurationNoticeSource::QuickSave,
                         Some(err),
                     );
                     effects = HostEffects::frame();
@@ -1077,7 +1077,9 @@ impl RemoteSessionCoordinator {
             ServerMessage::UpdateConfirmationRequested(dto) => {
                 let details = convert::update_confirmation_details(&dto);
                 let req =
-                    harbor_app::confirmation::ConfirmationRequest::from_update_details(&details);
+                    harbor_app::overlay::confirmation::ConfirmationRequest::from_update_details(
+                        &details,
+                    );
                 let (ui_gen, focus) = self.workspace_ui.open_confirmation(req);
                 self.pending_update_confirmation = Some((ui_gen, dto.generation));
                 effects = HostEffects::focus_and_frame(focus);
@@ -1169,7 +1171,7 @@ mod tests {
 
     #[test]
     fn file_drop_state_coalesces_batches_gates_modals_and_clears_highlights() {
-        let drag = harbor_app::pane_drag::PaneDragController::new();
+        let drag = harbor_app::pane::drag::PaneDragController::new();
         let mut state = FileDropState::default();
 
         // 1. Hover sets highlight when unblocked, clears when blocked or outside panes.
@@ -1250,7 +1252,7 @@ mod tests {
 
     #[test]
     fn host_effects_apply_in_order_requests_focus_before_invalidate_external() {
-        let focus = harbor_widget::FocusHandle::new();
+        let focus = FocusHandle::new();
         let mut steps = Vec::new();
         let effects = HostEffects {
             focus: Some(focus),

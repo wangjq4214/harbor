@@ -1,9 +1,9 @@
 #[path = "../../../tests/support/gpu.rs"]
 mod test_gpu;
 
-use harbor_app::pane_layout::*;
+use harbor_app::pane::layout::*;
 use harbor_app::{
-    tab_manager::{PaneBinding, PaneId, ProgressState, RailItem, SessionId, TabId, TabSnapshot},
+    tab_model::{PaneBinding, PaneId, ProgressState, RailItem, SessionId, TabId, TabSnapshot},
     terminal_view::{RemoteTerminalHandle, TerminalWidgetBridge},
     workspace::WorkspaceUiController,
 };
@@ -302,7 +302,7 @@ fn hidden_rail_allows_horizontal_and_vertical_split_divider_drag() {
     f.rt.update(Instant::now());
     assert_eq!(
         f.ui.tabs().state().read().presentation,
-        harbor_app::tab_view::RailPresentation::Hidden
+        harbor_app::tab_rail::view::RailPresentation::Hidden
     );
 
     // Drag the horizontal outer divider.

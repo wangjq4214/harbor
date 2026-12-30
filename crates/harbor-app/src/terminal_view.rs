@@ -16,14 +16,14 @@ use harbor_terminal::render::{
 };
 use harbor_terminal::snapshot::DirtyRange;
 use harbor_terminal::{TerminalSize, TerminalSnapshot};
-use harbor_widget::effects::{CursorShape, ImeEffect};
+use harbor_widget::effects::ImeEffect;
 use harbor_widget::ext::{
     EventCtx, EventHandled, ExternalCursorFn, ExternalDamageFn, ExternalDrawContext,
     ExternalDrawFn, ExternalDrawId, ExternalImeFn, ExternalInputFn, ExternalScheduleDemand,
     ExternalScheduleFn, ExternalSurface, ExternalUnmountFn, FocusEvent, Key, KeyboardEvent,
     PointerBoundaryKind, PointerPhase, ScissorRect, UiEvent, Viewport,
 };
-use harbor_widget::layout::{Point, Rect, Size};
+use harbor_widget::prelude::{CursorShape, Point, Rect, Size};
 
 mod draw;
 mod input_map;

@@ -7,10 +7,7 @@ use crate::appearance::{
 };
 use harbor_app::workspace::{ProjectReview, WorkspaceUiController};
 use harbor_config::ProjectEnvironment;
-use harbor_widget::{
-    BuildCx, Button, Checkbox, Column, ComponentExt as _, CrossAxisAlignment, DecoratedBox,
-    Expanded, Padding, Row, SegmentedControl, TextField, View,
-};
+use harbor_widget::prelude::*;
 
 fn correction_fields(
     project: &ProjectReview,

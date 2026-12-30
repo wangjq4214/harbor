@@ -2,7 +2,7 @@
 //! Covers chrome, overlays, and dialogs. These are not widget defaults or terminal theme colors.
 use harbor_app::workspace::{ResolvedAppearance, ResolvedAppearancePreset};
 use harbor_widget::{
-    BuildCx, TextLabel,
+    prelude::{BuildCx, TextLabel},
     style::{Border, BorderRadius, BoxDecoration, Color, ControlColors, ControlStyle, Theme},
     theme::SplitDividerStyle,
 };

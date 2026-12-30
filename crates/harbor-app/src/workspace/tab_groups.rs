@@ -1,8 +1,8 @@
 //! Application-owned vertical tab group context menu and create/edit overlay states.
 
 use super::*;
-use crate::popups::{ActivePopupRef, Popup};
-use crate::tab_manager::{TabGroupId, TabGroupSnapshot};
+use crate::overlay::popups::{ActivePopupRef, Popup};
+use crate::tab_model::{TabGroupId, TabGroupSnapshot};
 
 /// In-window context menu opened by right-clicking a vertical tab group header.
 #[derive(Clone)]

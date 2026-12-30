@@ -6,8 +6,8 @@ use harbor_app::ProfileLaunchIntent;
 use harbor_app::command::{
     AppCommand, AppCommandRequest, CommandCompletion, CommandSource, PaneCommand, TabGroupCommand,
 };
-use harbor_app::tab_manager::SessionId;
-use harbor_app::tab_view::TabCommand;
+use harbor_app::tab_model::SessionId;
+use harbor_app::tab_rail::view::TabCommand;
 use harbor_ipc::protocol::{
     ClientMessage, GroupActionDto, GroupIdDto, LogicalSizeDto, ScratchpadActionDto,
     ScrollActionDto, SearchOptionsDto, SearchScopeDto, SearchStepDto, SessionActionDto,
@@ -648,7 +648,7 @@ impl RemoteSessionCoordinator {
                     CommandEffect::default()
                 } else {
                     self.workspace_ui.publish_configuration_notice(
-                        harbor_app::notifications::ConfigurationNoticeSource::QuickSave,
+                        harbor_app::overlay::notifications::ConfigurationNoticeSource::QuickSave,
                         Some("No current session".into()),
                     );
                     CommandEffect::frame()
@@ -854,10 +854,10 @@ impl RemoteSessionCoordinator {
 
     fn dispatch_target_group_action(
         &mut self,
-        gid: Option<harbor_app::tab_manager::TabGroupId>,
+        gid: Option<harbor_app::tab_model::TabGroupId>,
         request: AppCommandRequest,
         from_palette: bool,
-        build_action: impl FnOnce(&Self, harbor_app::tab_manager::TabGroupId) -> Option<GroupActionDto>,
+        build_action: impl FnOnce(&Self, harbor_app::tab_model::TabGroupId) -> Option<GroupActionDto>,
     ) -> CommandEffect {
         if let CommandSource::Popup { generation } = request.source {
             self.workspace_ui.close_group_popup(generation);
@@ -1032,7 +1032,7 @@ impl RemoteSessionCoordinator {
                         .map(harbor_terminal::ext::safe_preview_line)
                         .collect();
                     let preview = preview_lines.join("\n");
-                    let req = harbor_app::confirmation::ConfirmationRequest::paste(
+                    let req = harbor_app::overlay::confirmation::ConfirmationRequest::paste(
                         raw_text.lines().count(),
                         preview,
                     );
@@ -1075,7 +1075,7 @@ impl RemoteSessionCoordinator {
             }
             ClipboardImagePasteOutcome::Notice(message) => {
                 self.workspace_ui.publish_configuration_notice(
-                    harbor_app::notifications::ConfigurationNoticeSource::Operation,
+                    harbor_app::overlay::notifications::ConfigurationNoticeSource::Operation,
                     Some(message),
                 );
                 self.complete_palette(command, from_palette, CommandCompletion::Unchanged);

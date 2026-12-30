@@ -32,7 +32,7 @@ pub(crate) fn logical_window_width(window: &Window) -> f64 {
 }
 
 /// Returns the current OS pointer position in window-client logical dp coordinates.
-pub(crate) fn cursor_logical_position(window: &Window) -> Option<harbor_widget::layout::Point> {
+pub(crate) fn cursor_logical_position(window: &Window) -> Option<harbor_widget::prelude::Point> {
     #[cfg(target_os = "windows")]
     {
         use windows::Win32::Foundation::{HWND, POINT};
@@ -52,7 +52,7 @@ pub(crate) fn cursor_logical_position(window: &Window) -> Option<harbor_widget::
         if !scale.is_finite() || scale <= 0.0 {
             return None;
         }
-        Some(harbor_widget::layout::Point {
+        Some(harbor_widget::prelude::Point {
             x: (pt.x as f64 / scale) as f32,
             y: (pt.y as f64 / scale) as f32,
         })

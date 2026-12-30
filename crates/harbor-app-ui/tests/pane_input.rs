@@ -1,8 +1,8 @@
 //! Mounted production workspace routing; not native desktop/IME acceptance.
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, PaneCommand},
-    pane_layout::PaneLayout,
-    tab_manager::{PaneBinding, PaneId, ProgressState, RailItem, SessionId, TabId, TabSnapshot},
+    pane::layout::PaneLayout,
+    tab_model::{PaneBinding, PaneId, ProgressState, RailItem, SessionId, TabId, TabSnapshot},
     terminal_view::{RemoteTerminalHandle, TerminalWidgetBridge},
     workspace::WorkspaceUiController,
 };
@@ -94,7 +94,7 @@ impl Fixture {
     #[allow(clippy::arc_with_non_send_sync)]
     fn new(scale: f32) -> Self {
         let gate = Arc::new(AtomicBool::new(false));
-        let allocs_slot: Arc<Mutex<Option<harbor_app::pane_layout::PaneAllocations>>> =
+        let allocs_slot: Arc<Mutex<Option<harbor_app::pane::layout::PaneAllocations>>> =
             Arc::new(Mutex::new(None));
         let mut bytes = Vec::new();
         let mut readers = Vec::new();
@@ -489,7 +489,7 @@ fn mixed_panes_focus_markers_commands_overrides_and_consumption() {
         assert_eq!(
             f.ui.drain_actions(),
             [AppCommandRequest::shortcut(AppCommand::Tab(
-                harbor_app::tab_view::TabCommand::CloseActive
+                harbor_app::tab_rail::view::TabCommand::CloseActive
             ))]
         );
         assert!(f.bytes.iter().all(|bytes| bytes.lock().unwrap().is_empty()));
@@ -614,7 +614,7 @@ fn pane_close_survivor_and_whole_tab_final_window_semantics() {
     let requests = f.ui.drain_actions();
     assert_eq!(
         requests[0].command,
-        AppCommand::Tab(harbor_app::tab_view::TabCommand::CloseActive)
+        AppCommand::Tab(harbor_app::tab_rail::view::TabCommand::CloseActive)
     );
     assert!(f.bytes.iter().all(|b| b.lock().unwrap().is_empty()));
     assert_eq!(f.readers.len(), 3);

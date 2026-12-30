@@ -5,7 +5,7 @@ use harbor_terminal::input::{
     TerminalKeyMetadata, TerminalKeyboardEvent, TerminalModifiers, TerminalPointerButton,
     TerminalPointerEvent, TerminalPointerPhase,
 };
-use harbor_widget::input::event::{
+use harbor_widget::ext::{
     FocusEvent, Key, KeyLocation, KeyMetadata, KeyboardEvent, Modifiers, PointerButton,
     PointerPhase, UiEvent,
 };

@@ -115,11 +115,7 @@ fn alternate_scroll_is_disabled_rechecked_at_submit_and_drain_then_shortcuts_pas
     ] {
         replace(&mut runtime, id);
         let (_, row) = palette_geometry(&runtime);
-        let text = row_text(
-            &runtime,
-            row,
-            harbor_widget::Theme::default().button.disabled.foreground,
-        );
+        let text = row_text(&runtime, row, Theme::default().button.disabled.foreground);
         assert!(text.iter().all(|text| !text.contains("alternate screen")));
         tap(&mut runtime, Key::Enter);
         assert!(controller.drain_actions().is_empty());
@@ -191,11 +187,7 @@ fn palette_replaces_search_clears_results_and_honors_fresh_search_destination() 
     ] {
         replace(&mut runtime, id);
         let (_, row) = palette_geometry(&runtime);
-        let text = row_text(
-            &runtime,
-            row,
-            harbor_widget::Theme::default().button.disabled.foreground,
-        );
+        let text = row_text(&runtime, row, Theme::default().button.disabled.foreground);
         assert!(text.iter().all(|text| !text.contains("Search is closed")));
         tap(&mut runtime, Key::Enter);
         assert!(controller.drain_actions().is_empty());
@@ -237,11 +229,7 @@ fn palette_closed_search_and_changed_search_context_reject_without_leaking() {
     ] {
         replace(&mut runtime, id);
         let (_, row) = palette_geometry(&runtime);
-        let text = row_text(
-            &runtime,
-            row,
-            harbor_widget::Theme::default().button.disabled.foreground,
-        );
+        let text = row_text(&runtime, row, Theme::default().button.disabled.foreground);
         assert!(text.iter().all(|text| !text.contains("Search is closed")));
         tap(&mut runtime, Key::Enter);
         assert!(controller.drain_actions().is_empty());

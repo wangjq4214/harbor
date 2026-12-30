@@ -3,15 +3,13 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use harbor_widget::{
-    layout::{Point, Rect},
-    signal::Signal,
-};
+use harbor_widget::prelude::{Point, Rect};
+use harbor_widget::state::Signal;
 
 use crate::{
     command::PaneCommand,
-    tab_manager::{PaneId, RailItem, TabGroupId, TabId},
-    tab_view::TabUiState,
+    tab_model::{PaneId, RailItem, TabGroupId, TabId},
+    tab_rail::view::TabUiState,
 };
 
 /// Minimum pointer travel before a pane indicator-bar press starts dragging.
@@ -578,7 +576,7 @@ fn evaluate_rail_drop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tab_manager::{PaneBinding, SessionId, TabGroupSnapshot, TabSnapshot};
+    use crate::tab_model::{PaneBinding, SessionId, TabGroupSnapshot, TabSnapshot};
     use harbor_widget::ext::ExternalDrawId;
 
     fn snap(id: u64, group: Option<u64>) -> TabSnapshot {
@@ -594,7 +592,7 @@ mod tests {
             working_directory: None,
             shell_integration: None,
             command_status: None,
-            progress: crate::tab_manager::ProgressState::Hidden,
+            progress: crate::tab_model::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
             unread: false,
@@ -623,7 +621,7 @@ mod tests {
             ],
             active_bridge: None,
             layout: None,
-            presentation: crate::tab_view::RailPresentation::Expanded,
+            presentation: crate::tab_rail::view::RailPresentation::Expanded,
         }
     }
 

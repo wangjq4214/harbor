@@ -1,12 +1,13 @@
 //! Product-owned tab snapshots, responsive presentation and interaction handles.
 
 use crate::{
-    rail_hover::RailHoverController,
-    tab_drag::TabDragController,
-    tab_manager::{RailItem, TabGroupId, TabGroupSnapshot, TabId, TabIndex, TabSnapshot},
+    tab_model::{RailItem, TabGroupId, TabGroupSnapshot, TabId, TabIndex, TabSnapshot},
+    tab_rail::drag::TabDragController,
+    tab_rail::hover::RailHoverController,
     terminal_view::TerminalWidgetBridge,
 };
-use harbor_widget::{FocusHandle, ScrollController, signal::Signal};
+use harbor_widget::prelude::{FocusHandle, ScrollController};
+use harbor_widget::state::Signal;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -128,7 +129,7 @@ pub struct TabUiState {
     pub groups: Vec<TabGroupSnapshot>,
     pub rail_order: Vec<RailItem>,
     pub active_bridge: Option<TerminalWidgetBridge>,
-    pub layout: Option<crate::pane_layout::PaneLayout>,
+    pub layout: Option<crate::pane::layout::PaneLayout>,
     pub presentation: RailPresentation,
 }
 
@@ -189,7 +190,7 @@ impl TabUiController {
         &self,
         snapshots: Vec<TabSnapshot>,
         active_bridge: Option<TerminalWidgetBridge>,
-        layout: Option<crate::pane_layout::PaneLayout>,
+        layout: Option<crate::pane::layout::PaneLayout>,
         logical_width: f64,
     ) {
         let rail_order = snapshots.iter().map(|s| RailItem::Tab(s.id)).collect();
@@ -209,7 +210,7 @@ impl TabUiController {
         groups: Vec<TabGroupSnapshot>,
         rail_order: Vec<RailItem>,
         active_bridge: Option<TerminalWidgetBridge>,
-        layout: Option<crate::pane_layout::PaneLayout>,
+        layout: Option<crate::pane::layout::PaneLayout>,
         logical_width: f64,
     ) {
         if let Ok(mut handles) = self.tab_focus.lock() {

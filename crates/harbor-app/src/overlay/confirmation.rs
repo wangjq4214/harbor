@@ -1,7 +1,7 @@
 //! Application confirmation request and overlay state for paste and clipboard-write gates.
 
 use harbor_terminal::ext::safe_preview_line;
-use harbor_widget::{FocusHandle, ScrollController};
+use harbor_widget::prelude::{FocusHandle, ScrollController};
 use std::sync::Arc;
 
 /// Release channel presented in update confirmation overlays.
@@ -240,9 +240,9 @@ impl ConfirmationOverlayState {
     }
 }
 
-impl crate::popups::Popup for ConfirmationOverlayState {
-    fn as_active_ref(&self) -> Option<crate::popups::ActivePopupRef<'_>> {
-        Some(crate::popups::ActivePopupRef::Confirmation(self))
+impl crate::overlay::popups::Popup for ConfirmationOverlayState {
+    fn as_active_ref(&self) -> Option<crate::overlay::popups::ActivePopupRef<'_>> {
+        Some(crate::overlay::popups::ActivePopupRef::Confirmation(self))
     }
 
     fn focus(&self) -> FocusHandle {

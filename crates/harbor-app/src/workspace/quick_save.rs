@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 /// Stable Host-captured source. ShellSettings deliberately redacts environment Debug output.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct QuickSaveDraft {
-    pub source: crate::tab_manager::SessionId,
+    pub source: crate::tab_model::SessionId,
     pub launch: ShellSettings,
     pub project: Option<harbor_config::ProjectRecipe>,
 }
@@ -38,7 +38,7 @@ pub struct QuickSaveState {
     pub acknowledged: bool,
     pub issued: bool,
     pub error: Option<String>,
-    pub review_scroll: harbor_widget::ScrollController,
+    pub review_scroll: harbor_widget::prelude::ScrollController,
     pub focus: FocusHandle,
 }
 // A queued approval belongs to the mounted review, not merely retained Store data.
@@ -93,7 +93,7 @@ impl WorkspaceUiController {
                 acknowledged: false,
                 issued: false,
                 error: None,
-                review_scroll: harbor_widget::ScrollController::new(),
+                review_scroll: harbor_widget::prelude::ScrollController::new(),
                 focus: FocusHandle::new(),
             }));
             true
@@ -296,9 +296,9 @@ impl WorkspaceUiController {
     }
 }
 
-impl crate::popups::Popup for QuickSaveState {
-    fn as_active_ref(&self) -> Option<crate::popups::ActivePopupRef<'_>> {
-        Some(crate::popups::ActivePopupRef::QuickSave(self))
+impl crate::overlay::popups::Popup for QuickSaveState {
+    fn as_active_ref(&self) -> Option<crate::overlay::popups::ActivePopupRef<'_>> {
+        Some(crate::overlay::popups::ActivePopupRef::QuickSave(self))
     }
     fn focus(&self) -> FocusHandle {
         self.focus

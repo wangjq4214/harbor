@@ -3,17 +3,13 @@
 use crate::appearance::{GlassAppearance, design_system::ProductTokens, search_icon_button_style};
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource},
-    tab_view::TabFocusPolicy,
+    tab_rail::view::TabFocusPolicy,
     workspace::{
         ResolvedAppearance, SEARCH_PANEL_HEIGHT, SEARCH_PANEL_INSET, SearchScope, SearchUiState,
         WorkspaceUiController,
     },
 };
-use harbor_widget::{
-    Align, Alignment2D, Border, BoxDecoration, BuildCx, ComponentExt as _, CrossAxisAlignment,
-    DecoratedBox, Expanded, FlexOptions, FocusHandle, IconButton, Insets, LucideIcon, Portal, Row,
-    Size, SizedBox, TextEditingController, TextField, TextLabel, Tooltip, View,
-};
+use harbor_widget::prelude::*;
 
 #[derive(Clone, Copy)]
 pub(crate) enum SearchBarDispatch {

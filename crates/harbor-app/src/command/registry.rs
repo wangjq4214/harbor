@@ -2,17 +2,15 @@
 
 use std::sync::OnceLock;
 
-use harbor_widget::{
-    KeyChord,
-    input::event::{Key, Modifiers},
-};
+use harbor_widget::ext::{Key, Modifiers};
+use harbor_widget::prelude::KeyChord;
 
 use super::{
     AppCommand, AppearanceCommand, CommandDescriptor, PaneCommand, PaneLayoutPreset,
     TabGroupCommand, UpdateCommand, chord,
 };
-use crate::tab_manager::{TabId, TabIndex};
-use crate::tab_view::TabCommand;
+use crate::tab_model::{TabId, TabIndex};
+use crate::tab_rail::view::TabCommand;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum AvailabilityPolicy {

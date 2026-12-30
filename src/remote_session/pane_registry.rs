@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use harbor_app::pane_layout::PaneLayout;
-use harbor_app::tab_manager::{PaneBinding, PaneId, SessionId, TabGroupId, TabId, TabSnapshot};
+use harbor_app::pane::layout::PaneLayout;
+use harbor_app::tab_model::{PaneBinding, PaneId, SessionId, TabGroupId, TabId, TabSnapshot};
 use harbor_app::terminal_view::{
     RemoteTerminalHandle, TerminalWidgetBridge, terminal_target_and_size,
 };
@@ -24,8 +24,8 @@ use harbor_terminal::render::{
     load_system_fonts,
 };
 use harbor_terminal::{Terminal, TerminalProjection, TerminalSize};
-use harbor_widget::SplitController;
-use harbor_widget::scene::primitive::ExternalDrawId;
+use harbor_widget::ext::ExternalDrawId;
+use harbor_widget::prelude::{Point, Rect, Size, SplitController};
 use harbor_widget::winit::{SharedGpu, WinitWindowHost};
 
 use super::convert;
@@ -91,7 +91,7 @@ pub(super) struct RemotePaneEntry {
     last_sent_size: Option<TerminalSize>,
     last_sent_at: Option<Instant>,
     pending_resize: Option<(TerminalSize, Instant)>,
-    last_sent_geom: Option<(f32, (u32, u32), harbor_widget::layout::Rect)>,
+    last_sent_geom: Option<(f32, (u32, u32), Rect)>,
 }
 
 fn plan_pane_resize(
@@ -1247,10 +1247,7 @@ mod tests {
 
     #[test]
     fn pane_target_and_size_stay_consistent_across_dpi_scales() {
-        let logical_rect = harbor_widget::layout::Rect::from_min_size(
-            harbor_widget::layout::Point::new(0.0, 0.0),
-            harbor_widget::layout::Size::new(800.0, 600.0),
-        );
+        let logical_rect = Rect::from_min_size(Point::new(0.0, 0.0), Size::new(800.0, 600.0));
         let base_metrics = TextMetrics {
             cell_width: 10.0,
             line_height: 20.0,
