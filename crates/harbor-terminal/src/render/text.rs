@@ -1933,7 +1933,7 @@ mod tests {
 
     #[test]
     fn combining_overlay_emits_mark_and_display_only_cue_quads() {
-        let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
+        let fonts = crate::render::load_system_fonts(&harbor_config::FontSettings {
             family: None,
             size: 16.0,
             ..harbor_config::FontSettings::default()

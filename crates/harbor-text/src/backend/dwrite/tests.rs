@@ -87,7 +87,7 @@ fn should_reject_unknown_face_before_out_of_range_glyph_when_rasterizing() {
     let key = GlyphKey {
         face_id: FaceId::new(u64::MAX),
         glyph_id: GlyphId::new(u32::MAX),
-        size: FontSize::from_bits(harbor_config::FONT_SIZE.to_bits()),
+        size: FontSize::from_bits(crate::DEFAULT_FONT_SIZE.to_bits()),
         style: FontStyle::new(0),
     };
     let error = state.rasterizer.rasterize_inner(key, false).unwrap_err();
@@ -170,11 +170,11 @@ fn should_open_configured_primary_from_system_font_path() {
     };
 
     let state = DwriteState::open_configured_primary(&path).expect("configured font opens");
-    let metrics = state.font_metrics(harbor_config::FONT_SIZE);
+    let metrics = state.font_metrics(crate::DEFAULT_FONT_SIZE);
     assert!(metrics.cell_width > 0.0);
     assert!(metrics.line_height > 0.0);
 
-    let key = expect_available(state.resolve('A', harbor_config::FONT_SIZE, 0));
+    let key = expect_available(state.resolve('A', crate::DEFAULT_FONT_SIZE, 0));
     let (bounds, bitmap) = state.rasterize(key);
     assert!(bounds.width > 0);
     assert!(bounds.height > 0);
@@ -188,10 +188,10 @@ fn should_open_first_face_of_available_collection() {
     };
 
     let state = DwriteState::open_configured_primary(&path).expect("configured collection opens");
-    let metrics = state.font_metrics(harbor_config::FONT_SIZE);
+    let metrics = state.font_metrics(crate::DEFAULT_FONT_SIZE);
     assert!(metrics.cell_width > 0.0);
     assert!(metrics.line_height > 0.0);
-    let _ = state.resolve('A', harbor_config::FONT_SIZE, 0);
+    let _ = state.resolve('A', crate::DEFAULT_FONT_SIZE, 0);
 }
 
 #[test]
@@ -255,7 +255,7 @@ fn should_open_system_primary_without_configured_family() {
 #[test]
 fn should_return_positive_metrics_when_system_primary_opens() {
     let state = open_primary();
-    let metrics = state.font_metrics(harbor_config::FONT_SIZE);
+    let metrics = state.font_metrics(crate::DEFAULT_FONT_SIZE);
     assert!(metrics.cell_width > 0.0);
     assert!(metrics.line_height > 0.0);
     assert!(metrics.ascent > 0.0);
@@ -296,8 +296,8 @@ fn should_round_cell_width_without_inflating_spacing_or_changing_vertical_metric
 #[test]
 fn should_return_stable_metrics_when_queried_repeatedly() {
     let state = open_primary();
-    let first = state.font_metrics(harbor_config::FONT_SIZE);
-    let second = state.font_metrics(harbor_config::FONT_SIZE);
+    let first = state.font_metrics(crate::DEFAULT_FONT_SIZE);
+    let second = state.font_metrics(crate::DEFAULT_FONT_SIZE);
     assert_eq!(first.cell_width, second.cell_width);
     assert_eq!(first.line_height, second.line_height);
     assert_eq!(first.ascent, second.ascent);
@@ -308,8 +308,8 @@ fn should_return_stable_metrics_when_queried_repeatedly() {
 #[test]
 fn should_return_stable_key_when_resolving_same_latin_char() {
     let state = open_primary();
-    let first = expect_available(state.resolve('A', harbor_config::FONT_SIZE, 0));
-    let second = expect_available(state.resolve('A', harbor_config::FONT_SIZE, 0));
+    let first = expect_available(state.resolve('A', crate::DEFAULT_FONT_SIZE, 0));
+    let second = expect_available(state.resolve('A', crate::DEFAULT_FONT_SIZE, 0));
     assert_eq!(first, second);
     assert_eq!(first.face_id, PRIMARY_FACE_ID);
     assert_eq!(state.map_call_count(), 0);
@@ -318,7 +318,7 @@ fn should_return_stable_key_when_resolving_same_latin_char() {
 #[test]
 fn should_return_non_empty_bitmap_when_rasterizing_latin() {
     let state = open_primary();
-    let key = expect_available(state.resolve('A', harbor_config::FONT_SIZE, 0));
+    let key = expect_available(state.resolve('A', crate::DEFAULT_FONT_SIZE, 0));
     let (bounds, bitmap) = state.rasterize(key);
     assert!(bounds.width > 0);
     assert!(bounds.height > 0);
@@ -328,7 +328,7 @@ fn should_return_non_empty_bitmap_when_rasterizing_latin() {
 #[test]
 fn should_return_partial_coverage_when_rasterizing_latin() {
     let state = open_primary();
-    let key = expect_available(state.resolve('A', harbor_config::FONT_SIZE, 0));
+    let key = expect_available(state.resolve('A', crate::DEFAULT_FONT_SIZE, 0));
     let (_, bitmap) = state.rasterize(key);
     let min = bitmap.iter().copied().min();
     let max = bitmap.iter().copied().max();
@@ -346,7 +346,7 @@ fn should_return_partial_coverage_when_rasterizing_latin() {
 #[test]
 fn should_return_zero_ink_with_positive_advance_when_rasterizing_space() {
     let state = open_primary();
-    let key = expect_available(state.resolve(' ', harbor_config::FONT_SIZE, 0));
+    let key = expect_available(state.resolve(' ', crate::DEFAULT_FONT_SIZE, 0));
     let (bounds, bitmap) = state.rasterize(key);
     assert_eq!(bounds.width, 0);
     assert_eq!(bounds.height, 0);
@@ -358,9 +358,9 @@ fn should_return_zero_ink_with_positive_advance_when_rasterizing_space() {
 fn should_cache_unavailable_without_repeated_map_calls() {
     let state = open_primary();
     let ch = '\u{E000}';
-    let first = state.resolve(ch, harbor_config::FONT_SIZE, 0);
+    let first = state.resolve(ch, crate::DEFAULT_FONT_SIZE, 0);
     let calls_after_first = state.map_call_count();
-    let second = state.resolve(ch, harbor_config::FONT_SIZE, 0);
+    let second = state.resolve(ch, crate::DEFAULT_FONT_SIZE, 0);
     assert_eq!(first, second);
     assert_eq!(state.map_call_count(), calls_after_first);
     if matches!(first, GlyphResolution::Unavailable) {
@@ -372,8 +372,8 @@ fn should_cache_unavailable_without_repeated_map_calls() {
 fn should_map_cjk_fallback_once_and_rasterize() {
     let state = open_primary();
     let before_faces = state.face_count();
-    let metrics_before = state.font_metrics(harbor_config::FONT_SIZE);
-    let resolution = state.resolve('中', harbor_config::FONT_SIZE, 0);
+    let metrics_before = state.font_metrics(crate::DEFAULT_FONT_SIZE);
+    let resolution = state.resolve('中', crate::DEFAULT_FONT_SIZE, 0);
     let GlyphResolution::Available(key) = resolution else {
         // Some primaries already cover CJK; still exercise resolve/cache.
         assert_eq!(state.map_call_count(), 0);
@@ -382,7 +382,7 @@ fn should_map_cjk_fallback_once_and_rasterize() {
     if key.face_id != PRIMARY_FACE_ID {
         assert_eq!(state.map_call_count(), 1);
         assert!(state.face_count() >= before_faces);
-        let again = expect_available(state.resolve('中', harbor_config::FONT_SIZE, 0));
+        let again = expect_available(state.resolve('中', crate::DEFAULT_FONT_SIZE, 0));
         assert_eq!(again, key);
         assert_eq!(state.map_call_count(), 1);
         let (bounds, bitmap) = state.rasterize(key);
@@ -390,7 +390,7 @@ fn should_map_cjk_fallback_once_and_rasterize() {
         assert!(bounds.height > 0);
         assert_eq!(bitmap.len(), bounds.width * bounds.height);
     }
-    let metrics_after = state.font_metrics(harbor_config::FONT_SIZE);
+    let metrics_after = state.font_metrics(crate::DEFAULT_FONT_SIZE);
     assert_eq!(metrics_before.cell_width, metrics_after.cell_width);
     assert_eq!(metrics_before.line_height, metrics_after.line_height);
     assert_eq!(metrics_before.ascent, metrics_after.ascent);
@@ -404,7 +404,7 @@ fn should_not_emit_first_fallback_when_resolving_latin_on_primary() {
     let state = DwriteState::open_system_primary_with_sink(lifecycle).expect("open system primary");
 
     // Act
-    let _ = expect_available(state.resolve('A', harbor_config::FONT_SIZE, 0));
+    let _ = expect_available(state.resolve('A', crate::DEFAULT_FONT_SIZE, 0));
 
     // Assert
     assert!(
@@ -421,7 +421,7 @@ fn should_emit_first_fallback_once_when_mapping_non_primary_face() {
     let state = DwriteState::open_system_primary_with_sink(lifecycle).expect("open system primary");
 
     // Act
-    let resolution = state.resolve('中', harbor_config::FONT_SIZE, 0);
+    let resolution = state.resolve('中', crate::DEFAULT_FONT_SIZE, 0);
     let GlyphResolution::Available(key) = resolution else {
         // Some primaries already cover CJK; there is no fallback event to assert.
         return;
@@ -429,7 +429,7 @@ fn should_emit_first_fallback_once_when_mapping_non_primary_face() {
     if key.face_id == PRIMARY_FACE_ID {
         return;
     }
-    let _ = expect_available(state.resolve('国', harbor_config::FONT_SIZE, 0));
+    let _ = expect_available(state.resolve('国', crate::DEFAULT_FONT_SIZE, 0));
 
     // Assert
     assert_eq!(
@@ -449,8 +449,8 @@ fn should_map_configured_primary_cjk_via_system_fallback() {
     };
     let state = DwriteState::open_configured_primary(&path).expect("configured font opens");
     assert!(!state.primary_family_name().is_empty());
-    let metrics_before = state.font_metrics(harbor_config::FONT_SIZE);
-    let resolution = state.resolve('中', harbor_config::FONT_SIZE, 0);
+    let metrics_before = state.font_metrics(crate::DEFAULT_FONT_SIZE);
+    let resolution = state.resolve('中', crate::DEFAULT_FONT_SIZE, 0);
     let GlyphResolution::Available(key) = resolution else {
         return;
     };
@@ -460,7 +460,7 @@ fn should_map_configured_primary_cjk_via_system_fallback() {
         assert!(bounds.width > 0);
         assert!(bounds.height > 0);
     }
-    let metrics_after = state.font_metrics(harbor_config::FONT_SIZE);
+    let metrics_after = state.font_metrics(crate::DEFAULT_FONT_SIZE);
     assert_eq!(metrics_before.cell_width, metrics_after.cell_width);
     assert_eq!(metrics_before.line_height, metrics_after.line_height);
 }
@@ -556,7 +556,7 @@ fn should_expose_bmp_ranges_locale_and_ltr_in_analysis_source() {
 #[test]
 fn should_return_positive_metrics_when_size_differs_from_default() {
     let state = open_primary();
-    let other_size = harbor_config::FONT_SIZE + 4.0;
+    let other_size = crate::DEFAULT_FONT_SIZE + 4.0;
     let metrics = state.font_metrics(other_size);
     assert!(metrics.cell_width > 0.0);
     assert!(metrics.line_height > 0.0);
@@ -566,7 +566,7 @@ fn should_return_positive_metrics_when_size_differs_from_default() {
 #[test]
 fn should_embed_size_and_style_in_key_when_resolving() {
     let state = open_primary();
-    let size = harbor_config::FONT_SIZE;
+    let size = crate::DEFAULT_FONT_SIZE;
     // Use a non-italic style value since `1` (`FontStyle::ITALIC`) now selects an italic face.
     let style = 2u8;
     let key = expect_available(state.resolve('A', size, style));
@@ -578,8 +578,8 @@ fn should_embed_size_and_style_in_key_when_resolving() {
 #[test]
 fn should_return_different_keys_when_resolving_different_chars() {
     let state = open_primary();
-    let key_a = expect_available(state.resolve('A', harbor_config::FONT_SIZE, 0));
-    let key_b = expect_available(state.resolve('B', harbor_config::FONT_SIZE, 0));
+    let key_a = expect_available(state.resolve('A', crate::DEFAULT_FONT_SIZE, 0));
+    let key_b = expect_available(state.resolve('B', crate::DEFAULT_FONT_SIZE, 0));
     assert_ne!(key_a, key_b);
     assert_ne!(key_a.glyph_id.get(), key_b.glyph_id.get());
 }
@@ -590,7 +590,7 @@ fn should_return_empty_bitmap_when_rasterizing_out_of_range_glyph() {
     let key = GlyphKey {
         face_id: PRIMARY_FACE_ID,
         glyph_id: GlyphId::new(u32::from(u16::MAX) + 1),
-        size: FontSize::from_bits(harbor_config::FONT_SIZE.to_bits()),
+        size: FontSize::from_bits(crate::DEFAULT_FONT_SIZE.to_bits()),
         style: FontStyle::new(0),
     };
     let (bounds, bitmap) = state.rasterize(key);
@@ -603,8 +603,8 @@ fn should_return_empty_bitmap_when_rasterizing_out_of_range_glyph() {
 #[test]
 fn should_keep_distinct_face_ids_for_equal_glyph_indices() {
     let state = open_primary();
-    let latin = expect_available(state.resolve('A', harbor_config::FONT_SIZE, 0));
-    let cjk = state.resolve('中', harbor_config::FONT_SIZE, 0);
+    let latin = expect_available(state.resolve('A', crate::DEFAULT_FONT_SIZE, 0));
+    let cjk = state.resolve('中', crate::DEFAULT_FONT_SIZE, 0);
     let GlyphResolution::Available(cjk_key) = cjk else {
         return;
     };
@@ -625,11 +625,11 @@ fn should_resolve_italic_face_lazily_and_rasterize_distinct_bitmap() {
     let initial_faces = state.face_count();
 
     let regular =
-        expect_available(state.resolve('a', harbor_config::FONT_SIZE, FontStyle::REGULAR));
+        expect_available(state.resolve('a', crate::DEFAULT_FONT_SIZE, FontStyle::REGULAR));
     assert_eq!(regular.face_id, PRIMARY_FACE_ID);
     assert_eq!(state.face_count(), initial_faces);
 
-    let italic = expect_available(state.resolve('a', harbor_config::FONT_SIZE, FontStyle::ITALIC));
+    let italic = expect_available(state.resolve('a', crate::DEFAULT_FONT_SIZE, FontStyle::ITALIC));
     assert_ne!(italic.face_id, PRIMARY_FACE_ID);
     assert_ne!(regular, italic);
 
@@ -724,15 +724,15 @@ fn terminal_cjk_caches_recommended_mode_and_italic_fallback_reuses_oblique_face(
     let state = DwriteState::open_primary_with_sink(
         Some("Consolas"),
         &[],
-        harbor_config::FONT_SIZE,
+        crate::DEFAULT_FONT_SIZE,
         Rc::new(crate::lifecycle::TracingFontLifecycleSink),
     )
     .expect("open Consolas");
 
     let first_cjk =
-        expect_available(state.resolve('中', harbor_config::FONT_SIZE, FontStyle::REGULAR));
+        expect_available(state.resolve('中', crate::DEFAULT_FONT_SIZE, FontStyle::REGULAR));
     let second_cjk =
-        expect_available(state.resolve('国', harbor_config::FONT_SIZE, FontStyle::REGULAR));
+        expect_available(state.resolve('国', crate::DEFAULT_FONT_SIZE, FontStyle::REGULAR));
     assert_eq!(first_cjk.face_id, second_cjk.face_id);
     assert!(
         state
@@ -747,10 +747,10 @@ fn terminal_cjk_caches_recommended_mode_and_italic_fallback_reuses_oblique_face(
     assert_eq!(state.rasterizer.recommended_modes.borrow().len(), 1);
 
     let italic_a =
-        expect_available(state.resolve('中', harbor_config::FONT_SIZE, FontStyle::ITALIC));
+        expect_available(state.resolve('中', crate::DEFAULT_FONT_SIZE, FontStyle::ITALIC));
     let faces_after_first_italic = state.face_count();
     let italic_b =
-        expect_available(state.resolve('国', harbor_config::FONT_SIZE, FontStyle::ITALIC));
+        expect_available(state.resolve('国', crate::DEFAULT_FONT_SIZE, FontStyle::ITALIC));
     assert_eq!(italic_a.face_id, italic_b.face_id);
     assert_eq!(state.face_count(), faces_after_first_italic);
 }

@@ -285,7 +285,12 @@ impl ActiveSession {
             return false;
         }
         let next = self.remote.ui_fonts().clone();
-        match self.main_host.reload_ui_fonts(&next) {
+        let spec = harbor_widget::text::FontSpec {
+            family: next.family.clone(),
+            size: next.size,
+            fallback: next.fallback.clone(),
+        };
+        match self.main_host.reload_ui_fonts(&spec) {
             Ok((warnings, _outcome)) => {
                 self.last_reconciled_ui_fonts = Some(next);
                 if notify && !warnings.is_empty() {

@@ -3,8 +3,9 @@
 **Status:** Active
 **Date:** 2026-11-27
 **Applies to:** `crates/harbor-diagnostics/src/lib.rs`, `src/diagnostics.rs`, `crates/harbor-server/src/diagnostics.rs`
-**Enforced by:** `src/diagnostics/tests.rs`, `crates/harbor-server/src/diagnostics/tests.rs`, `tests/diagnostics_resilience.rs`
+**Enforced by:** `crates/harbor-diagnostics/src/lib.rs`, `src/diagnostics/tests.rs`, `crates/harbor-server/src/diagnostics/tests.rs`, `tests/diagnostics_resilience.rs`
 **Revisit when:** Logging becomes unbounded, diagnostics include raw terminal/env secrets, or config.toml auto-migrates on disk.
+**Note (2026-12-30):** Binary diagnostics wrappers now share `DiagnosticsContext` and re-exported `WorkerGuard` from `harbor-diagnostics` (`crates/harbor-diagnostics/src/lib.rs`), which also hosts crate-local unit tests.
 
 ## Context
 

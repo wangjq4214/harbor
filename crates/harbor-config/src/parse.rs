@@ -226,10 +226,7 @@ pub(crate) fn parse_document_at_with_home(
 
 #[cfg(windows)]
 fn environment_names_equal(a: &str, b: &str) -> bool {
-    use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
-    let a: Vec<_> = a.encode_utf16().collect();
-    let b: Vec<_> = b.encode_utf16().collect();
-    unsafe { CompareStringOrdinal(&a, &b, true) == CSTR_EQUAL }
+    crate::eq_ignore_case_ordinal(a, b)
 }
 
 #[cfg(not(windows))]

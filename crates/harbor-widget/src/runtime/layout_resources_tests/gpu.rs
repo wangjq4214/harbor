@@ -672,7 +672,7 @@ fn reload_ui_fonts_swaps_atlas_metrics_and_invalidates_cached_runs() {
     let rev_before = rt.encoder.text_atlas.as_ref().unwrap().borrow().revision();
     assert!(rt.encoder.cached_text_run_count() > 0);
 
-    let larger_ui = harbor_text::load_ui_fonts(&harbor_text::UiFontSettings {
+    let larger_ui = harbor_text::load_ui_fonts(&harbor_text::FontSpec {
         family: None,
         size: 24.0,
         fallback: vec!["Microsoft YaHei".to_owned()],
@@ -690,7 +690,7 @@ fn reload_ui_fonts_swaps_atlas_metrics_and_invalidates_cached_runs() {
     rt.prepare_text(&queue);
     encode(&mut rt, &device, &queue, viewport.clone());
     assert!(rt.encoder.cached_text_run_count() > 0);
-    let same_size_ui = harbor_text::load_ui_fonts(&harbor_text::UiFontSettings {
+    let same_size_ui = harbor_text::load_ui_fonts(&harbor_text::FontSpec {
         family: None,
         size: 24.0,
         fallback: Vec::new(),
@@ -799,7 +799,7 @@ fn prepare_text_skips_unchanged_scenes_and_rebuilds_on_text_scale_or_atlas_chang
     // Sibling runtime reloading shared UI fonts bumps atlas revision and invalidates fast path.
     let mut child = rt.create_child_runtime(&device, wgpu::TextureFormat::Bgra8Unorm);
     let rev_before = rt.encoder.prepared_atlas_revision;
-    let fonts = harbor_text::load_ui_fonts(&harbor_text::UiFontSettings::default()).unwrap();
+    let fonts = harbor_text::load_ui_fonts(&harbor_text::FontSpec::default_ui()).unwrap();
     child.reload_ui_fonts(fonts);
     rt.prepare_text(&queue);
     assert_ne!(rt.encoder.prepared_atlas_revision, rev_before);

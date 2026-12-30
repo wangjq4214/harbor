@@ -658,24 +658,7 @@ pub struct DirtyRange {
 
 // ── TerminalSize ──────────────────────────────────────────────────────────────
 
-/// Terminal dimensions in character cells.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TerminalSize {
-    /// Number of visible terminal rows.
-    pub rows: usize,
-    /// Number of visible terminal columns.
-    pub cols: usize,
-}
-
-impl TerminalSize {
-    /// Clamps dimensions to the minimum supported terminal grid (`>= 1` row, `>= 2` cols).
-    pub const fn normalized(self) -> Self {
-        Self {
-            rows: if self.rows == 0 { 1 } else { self.rows },
-            cols: if self.cols < 2 { 2 } else { self.cols },
-        }
-    }
-}
+pub use harbor_pty::TerminalSize;
 
 // ── InputModes ────────────────────────────────────────────────────────────────
 

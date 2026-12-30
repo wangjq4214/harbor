@@ -3,8 +3,7 @@
 #[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(test)]
 use std::time::UNIX_EPOCH;
 
@@ -17,13 +16,12 @@ pub(crate) use bundle::{
 };
 #[cfg(not(test))]
 use harbor_diagnostics::DEFAULT_MAX_CRASH_FILES;
-use harbor_diagnostics::DiagnosticsProfile;
 pub(crate) use harbor_diagnostics::{CRASH_FILE_SUFFIX, format_utc_compact, format_utc_iso};
 #[cfg(test)]
 pub(crate) use harbor_diagnostics::{
     DEFAULT_MAX_CRASH_FILES, MAX_CRASH_DETAILS_BYTES, RollingFileWriter,
 };
-use tracing_appender::non_blocking::WorkerGuard;
+use harbor_diagnostics::{DiagnosticsContext, DiagnosticsProfile, WorkerGuard};
 
 pub(crate) const SUPPRESS_FATAL_DIALOG_ENV: &str = "HARBOR_SUPPRESS_FATAL_DIALOG";
 pub(crate) const LOG_FILE_NAME: &str = CLIENT_PROFILE.log_file_name;
@@ -39,8 +37,8 @@ const CLIENT_PROFILE: DiagnosticsProfile = DiagnosticsProfile {
     version: env!("CARGO_PKG_VERSION"),
 };
 
-static ACTIVE_LOG_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
-static CRASH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static CONTEXT: DiagnosticsContext = DiagnosticsContext::new(CLIENT_PROFILE);
+
 static FATAL_DIALOG_SHOWN: AtomicBool = AtomicBool::new(false);
 
 /// Resolves Harbor's log directory (`cwd` in debug builds, `~/.harbor/` in release builds).
@@ -52,7 +50,7 @@ pub(crate) fn resolve_log_dir() -> Result<PathBuf, String> {
 
 /// Returns the active log directory recorded during tracing initialization, if writable.
 pub(crate) fn active_log_dir() -> Option<PathBuf> {
-    harbor_diagnostics::active_log_dir(&ACTIVE_LOG_DIR)
+    CONTEXT.active_log_dir()
 }
 
 /// Initializes size-bounded rolling JSON logging and records the active log directory.
@@ -60,14 +58,14 @@ pub(crate) fn active_log_dir() -> Option<PathBuf> {
 /// Falls back to a no-op sink if directory creation or file opening fails so startup
 /// never panics on unwritable log paths.
 pub(crate) fn init_tracing() -> WorkerGuard {
-    harbor_diagnostics::init_tracing(&CLIENT_PROFILE, &ACTIVE_LOG_DIR)
+    CONTEXT.init_tracing()
 }
 
 #[cfg(test)]
 fn init_tracing_with_dir(
     dir_result: Result<PathBuf, String>,
 ) -> (WorkerGuard, Option<PathBuf>, Option<String>) {
-    harbor_diagnostics::init_tracing_with_dir(&CLIENT_PROFILE, dir_result)
+    CONTEXT.init_tracing_with_dir(dir_result)
 }
 
 /// Installs a process-wide panic hook that writes a redacted crash record and
@@ -113,15 +111,7 @@ pub(crate) fn persist_crash_record_in_dir(
     details: &str,
     max_files: usize,
 ) -> Option<PathBuf> {
-    harbor_diagnostics::persist_crash_record_in_dir(
-        &CLIENT_PROFILE,
-        &CRASH_SEQUENCE,
-        dir,
-        category,
-        summary,
-        details,
-        max_files,
-    )
+    CONTEXT.persist_crash_record_in_dir(dir, category, summary, details, max_files)
 }
 
 pub(crate) fn format_fatal_dialog_message(

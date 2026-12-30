@@ -734,7 +734,7 @@ fn t0002_native_changed_metrics_replacement_and_failed_preparation_are_coherent(
         assert_eq!(pipeline.text_for_test().scalar_texture(), atlas);
     }
     let changed_fonts = || {
-        harbor_text::load_system_fonts(&harbor_config::FontSettings {
+        crate::render::load_system_fonts(&harbor_config::FontSettings {
             family: Some("Consolas".into()),
             size: 23.0,
             ..harbor_config::FontSettings::default()

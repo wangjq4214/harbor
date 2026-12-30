@@ -207,13 +207,7 @@ impl ServerWorkspace {
         let mut command = command.clone();
         command.inject_osc7577_token = self.should_inject_osc7577_token(command.program.as_deref());
         command.pane_id = pane_id.map(|id| id.0);
-        let endpoints = PtyEndpoints::spawn_shell(
-            harbor_pty::TerminalSize {
-                rows: size.rows,
-                cols: size.cols,
-            },
-            &command,
-        )?;
+        let endpoints = PtyEndpoints::spawn_shell(size, &command)?;
         let shell_name = endpoints.shell_name().to_owned();
         let exit_tx = wake_tx.clone();
         endpoints.observe_exit(move || {
@@ -590,7 +584,7 @@ impl ServerWorkspace {
                     if payload.starts_with(b"harbor;") {
                         session
                             .project_recognition
-                            .apply(harbor_config::project::ProjectEvent::parse(&payload));
+                            .apply(crate::project_recognition::ProjectEvent::parse(&payload));
                     }
                 }
             }

@@ -368,7 +368,7 @@ fn gpu_box_scalar_suppression_suffix_preedit_and_font_resource_replacement() {
     use harbor_text::TextMetrics;
     let (device, queue) = test_gpu();
     let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
-    let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
+    let fonts = crate::render::load_system_fonts(&harbor_config::FontSettings {
         family: Some("Consolas".into()),
         size: 16.0,
         ..harbor_config::FontSettings::default()
@@ -443,7 +443,7 @@ fn gpu_box_scalar_suppression_suffix_preedit_and_font_resource_replacement() {
     terminal.put_str("─\u{301}╔═╗");
     let now = Instant::now();
     let update = terminal.read_update(now);
-    let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
+    let fonts = crate::render::load_system_fonts(&harbor_config::FontSettings {
         family: Some("Consolas".into()),
         size: 16.0,
         ..harbor_config::FontSettings::default()
@@ -457,7 +457,7 @@ fn gpu_box_scalar_suppression_suffix_preedit_and_font_resource_replacement() {
     assert!(terminal.acknowledge_update(&update));
     let current = terminal.read_update(now);
     assert_eq!(current.damage, crate::model::UpdateDamage::Ranges(vec![]));
-    let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
+    let fonts = crate::render::load_system_fonts(&harbor_config::FontSettings {
         family: Some("Consolas".into()),
         size: 23.0,
         ..harbor_config::FontSettings::default()

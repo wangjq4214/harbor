@@ -39,7 +39,16 @@ pub use crate::layout::{
     PreeditGlyph, PreeditLayout, PreeditSpan, RenderViewport, ime_anchor_position, layout_preedit,
 };
 pub use crate::types::RenderTarget;
-pub use harbor_text::{FontBook, TextMetrics, load_system_fonts};
+pub use harbor_text::{FontBook, FontSpec, TextMetrics};
+
+/// Loads terminal fonts using validated `harbor-config` `[font]` settings.
+pub fn load_system_fonts(settings: &harbor_config::FontSettings) -> anyhow::Result<FontBook> {
+    harbor_text::load_system_fonts(&FontSpec {
+        family: settings.family.clone(),
+        size: settings.size,
+        fallback: settings.fallback.clone(),
+    })
+}
 
 #[cfg(feature = "render-pipeline")]
 pub use gpu::{TerminalGpuAccess, alpha_mode_supports_transparency};

@@ -87,7 +87,6 @@ dhat = { workspace = true, optional = true }
 pollster = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-tracing-appender = { workspace = true }
 wgpu = { workspace = true }
 windows-core = { workspace = true }
 winit = { workspace = true }

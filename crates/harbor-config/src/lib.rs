@@ -55,6 +55,22 @@ use parse::{parse_document, parse_document_at_with_home};
 #[cfg(test)]
 use paths::{PORTABLE_CONFIG, PORTABLE_MARKER, config_path, default_launch_directory_with};
 
+/// Ordinal case-insensitive comparison shared by Windows env-key matching and resume trust rules.
+pub(crate) fn eq_ignore_case_ordinal(a: &str, b: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
+        let a: Vec<u16> = a.encode_utf16().collect();
+        let b: Vec<u16> = b.encode_utf16().collect();
+        // SAFETY: Both slices are valid UTF-16 buffers passed with exact lengths.
+        unsafe { CompareStringOrdinal(&a, &b, true) == CSTR_EQUAL }
+    }
+    #[cfg(not(windows))]
+    {
+        a.to_lowercase() == b.to_lowercase()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
     pub font: FontSettings,

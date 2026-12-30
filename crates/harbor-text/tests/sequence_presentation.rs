@@ -5,10 +5,10 @@ use harbor_text::*;
 use std::sync::Arc;
 
 fn fonts() -> FontBook {
-    load_system_fonts(&harbor_config::FontSettings {
+    load_system_fonts(&FontSpec {
         family: Some("Consolas".into()),
         size: 32.0,
-        ..harbor_config::FontSettings::default()
+        ..FontSpec::default()
     })
     .unwrap()
 }

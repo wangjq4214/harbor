@@ -11,7 +11,7 @@ fn main() -> anyhow::Result<()> {
     println!("adapter={:?}", adapter.get_info());
     let (device, queue) =
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
-    let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
+    let fonts = harbor_terminal::render::load_system_fonts(&harbor_config::FontSettings {
         family: Some("Consolas".into()),
         size: 16.0,
         ..harbor_config::FontSettings::default()

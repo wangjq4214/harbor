@@ -3,40 +3,35 @@
 #[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::sync::atomic::AtomicU64;
 
+pub use harbor_diagnostics::DEFAULT_MAX_CRASH_FILES;
 #[cfg(test)]
 pub use harbor_diagnostics::RollingFileWriter;
-pub use harbor_diagnostics::{DEFAULT_MAX_CRASH_FILES, DiagnosticsProfile};
-use tracing_appender::non_blocking::WorkerGuard;
+use harbor_diagnostics::{DiagnosticsContext, DiagnosticsProfile, WorkerGuard};
 
-const SERVER_PROFILE: DiagnosticsProfile = DiagnosticsProfile {
+static CONTEXT: DiagnosticsContext = DiagnosticsContext::new(DiagnosticsProfile {
     log_file_name: "harbor-server.log",
     crash_file_prefix: "crash-server-",
     report_header: "Harbor Server Crash Report",
     service_name: "harbor-server",
     version: env!("CARGO_PKG_VERSION"),
-};
-
-static ACTIVE_LOG_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
-static CRASH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+});
 
 /// Returns the active log directory recorded during tracing initialization, if writable.
 pub fn active_log_dir() -> Option<PathBuf> {
-    harbor_diagnostics::active_log_dir(&ACTIVE_LOG_DIR)
+    CONTEXT.active_log_dir()
 }
 
 /// Initializes size-bounded rolling JSON logging to `harbor-server.log` and records the log dir.
 pub fn init_tracing() -> WorkerGuard {
-    harbor_diagnostics::init_tracing(&SERVER_PROFILE, &ACTIVE_LOG_DIR)
+    CONTEXT.init_tracing()
 }
 
 #[cfg(test)]
 fn init_tracing_with_dir(
     dir_result: Result<PathBuf, String>,
 ) -> (WorkerGuard, Option<PathBuf>, Option<String>) {
-    harbor_diagnostics::init_tracing_with_dir(&SERVER_PROFILE, dir_result)
+    CONTEXT.init_tracing_with_dir(dir_result)
 }
 
 /// Installs a headless panic hook that persists a redacted `crash-server-*.log` record.
@@ -71,15 +66,7 @@ pub fn persist_crash_record_in_dir(
     details: &str,
     max_files: usize,
 ) -> Option<PathBuf> {
-    harbor_diagnostics::persist_crash_record_in_dir(
-        &SERVER_PROFILE,
-        &CRASH_SEQUENCE,
-        dir,
-        category,
-        summary,
-        details,
-        max_files,
-    )
+    CONTEXT.persist_crash_record_in_dir(dir, category, summary, details, max_files)
 }
 
 #[cfg(test)]

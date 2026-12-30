@@ -5,6 +5,7 @@ mod diagnostics;
 mod group_state;
 mod notification_rate_limit;
 mod profile_save;
+mod project_recognition;
 mod resume_executor;
 mod resume_state;
 mod runtime;
