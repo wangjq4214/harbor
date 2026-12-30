@@ -2,10 +2,11 @@
 
 **Status:** Active
 **Date:** 2026-12-24
-**Applies to:** `crates/harbor-terminal/src/lib.rs`, `crates/harbor-terminal/src/render.rs`, `crates/harbor-server/src/workspace/session.rs`
+**Applies to:** `crates/harbor-terminal/src/lib.rs`, `crates/harbor-terminal/src/terminal.rs`, `crates/harbor-terminal/src/terminal/`, `crates/harbor-terminal/src/render.rs`, `crates/harbor-server/src/workspace/session.rs`
 **Enforced by:** `crates/harbor-terminal/tests/boundary_contract.rs`, `scripts/docs/check_examples.py`
 **Revisit when:** harbor-terminal reaches 1.0 semver stability or changes its 4-layer embedder module layout.
 **Amended:** 2026-12-24 (Refined builder entry point, removed legacy constructors, cleaned up `appearance_rgba` and `scroll_viewport_*`, and removed Harbor-specific `project_recognition` leakage from `harbor-terminal`)
+**Note (2026-12-30):** Factual boundary refinements: `Terminal::terminal_size_for` is always compiled without requiring `render-pipeline`, `bytemuck` is gated behind `render-pipeline`, `render::load_system_fonts` adapts `harbor_config::FontSettings` to `harbor_text::FontSpec` ([ADR 0152](./0152-config-free-text-and-widget-crate-boundaries.md)), and `ProjectRecognition`/`ProjectEvent` moved from `harbor-config` into `crates/harbor-server/src/project_recognition.rs`. `Terminal`, `TerminalOptions`, and `TerminalBuilder` implementations moved from `crates/harbor-terminal/src/lib.rs` into `crates/harbor-terminal/src/terminal.rs` and `crates/harbor-terminal/src/terminal/{options,session,input,projection,commands}.rs`, keeping `lib.rs` as the thin 4-layer facade with identical public exports.
 
 ## Context
 
@@ -69,7 +70,7 @@ The following items are narrowed to `pub(crate)` or removed from the public root
 
 - Remove `project_recognition: harbor_config::project::ProjectRecognition`, `Terminal::project_snapshot(&self) -> Option<harbor_config::ProjectRecipe>`, `TerminalOutputEvent::Project(harbor_config::project::ProjectEvent)`, and the hardcoded `b"777" if payload.starts_with(b"harbor;")` parser branch from `harbor-terminal`.
 - Replace them with a generic, host-neutral, bounded `TerminalOutputEvent::Osc777Extension(Vec<u8>)` (bounded at 4096 bytes) emitted for non-empty `OSC 777` payloads that do not start with `b"notify;"` (malformed `notify;` payloads and oversized payloads remain consume-ignored).
-- Move `ProjectRecognition` ownership into `harbor-server`'s `ServerSession`, where `session.rs` applies `harbor_config::project::ProjectEvent::parse(&payload)` on `TerminalOutputEvent::Osc777Extension(payload)` when `payload.starts_with(b"harbor;")` and resets it on `TerminalOutputEvent::ShellIntegrationReset` (preserving existing `RIS` reset vs `hard_reset` retention semantics).
+- Move `ProjectRecognition` ownership into `harbor-server`'s `ServerSession`, where `session.rs` applies `crate::project_recognition::ProjectEvent::parse(&payload)` on `TerminalOutputEvent::Osc777Extension(payload)` when `payload.starts_with(b"harbor;")` and resets it on `TerminalOutputEvent::ShellIntegrationReset` (preserving existing `RIS` reset vs `hard_reset` retention semantics).
 
 ## Consequences
 

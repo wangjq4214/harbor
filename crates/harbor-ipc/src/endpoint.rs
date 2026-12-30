@@ -39,15 +39,31 @@ impl PipeEndpoint {
         self.mode == InstallMode::Portable
     }
 
+    /// Returns explicit `--pipe` / `--instance` CLI arguments matching this endpoint.
+    pub fn cli_args(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        if self.pipe_overridden {
+            args.push("--pipe".to_owned());
+            args.push(self.pipe_name.clone());
+        }
+        if let Some(instance) = &self.instance_name {
+            args.push("--instance".to_owned());
+            args.push(instance.clone());
+        }
+        args
+    }
+
     /// Propagates explicit `--pipe` and `--instance` overrides (env + CLI args) to a sibling process command.
     pub fn apply_to_command(&self, cmd: &mut std::process::Command) {
         if self.pipe_overridden {
             cmd.env(PIPE_ENV_VAR, &self.pipe_name);
-            cmd.args(["--pipe", &self.pipe_name]);
         }
         if let Some(instance) = &self.instance_name {
             cmd.env(INSTANCE_ENV_VAR, instance);
-            cmd.args(["--instance", instance]);
+        }
+        let args = self.cli_args();
+        if !args.is_empty() {
+            cmd.args(args);
         }
     }
 

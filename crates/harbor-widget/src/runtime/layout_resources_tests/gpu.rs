@@ -53,6 +53,7 @@ fn should_retain_gpu_handles_and_external_allocations_across_flex_resize_and_dpi
     let quad = rt.encoder.renderer.as_ref().unwrap().resource_handles();
     let text = rt
         .encoder
+        .text
         .text_renderer
         .as_ref()
         .unwrap()
@@ -114,6 +115,7 @@ fn should_retain_gpu_handles_and_external_allocations_across_flex_resize_and_dpi
         );
         assert_eq!(
             rt.encoder
+                .text
                 .text_renderer
                 .as_ref()
                 .unwrap()
@@ -549,7 +551,7 @@ fn mixed_local_text_scales_use_matching_raster_metrics_and_encode_across_dpi() {
                     assert!(run.advance_width <= width + 0.01);
                     assert!(!run.glyphs.is_empty());
                 }
-                let atlas = rt.encoder.text_atlas.as_ref().unwrap().borrow();
+                let atlas = rt.encoder.text.text_atlas.as_ref().unwrap().borrow();
                 let glyph = atlas
                     .glyph('W', dpi * text_scale)
                     .expect("every local size is retained");
@@ -577,7 +579,7 @@ fn widget_text_atlas_grows_dynamically_and_updates_shared_bind_groups() {
         .unwrap();
 
     {
-        let atlas = rt.encoder.text_atlas.as_ref().unwrap().borrow();
+        let atlas = rt.encoder.text.text_atlas.as_ref().unwrap().borrow();
         assert_eq!(atlas.texture_side(), 512);
         assert_eq!(atlas.revision(), 0);
     }
@@ -591,6 +593,7 @@ fn widget_text_atlas_grows_dynamically_and_updates_shared_bind_groups() {
     encode(&mut child, &device, &queue, viewport.clone());
     let child_bind_group_before = child
         .encoder
+        .text
         .text_renderer
         .as_ref()
         .unwrap()
@@ -610,7 +613,7 @@ fn widget_text_atlas_grows_dynamically_and_updates_shared_bind_groups() {
     encode(&mut rt, &device, &queue, viewport.clone());
 
     let (side_after, rev_after) = {
-        let atlas = rt.encoder.text_atlas.as_ref().unwrap().borrow();
+        let atlas = rt.encoder.text.text_atlas.as_ref().unwrap().borrow();
         (atlas.texture_side(), atlas.revision())
     };
     assert!(
@@ -627,6 +630,7 @@ fn widget_text_atlas_grows_dynamically_and_updates_shared_bind_groups() {
     encode(&mut child, &device, &queue, viewport);
     let child_bind_group_after = child
         .encoder
+        .text
         .text_renderer
         .as_ref()
         .unwrap()
@@ -662,6 +666,7 @@ fn reload_ui_fonts_swaps_atlas_metrics_and_invalidates_cached_runs() {
     encode(&mut child, &device, &queue, viewport.clone());
     let child_bg_before = child
         .encoder
+        .text
         .text_renderer
         .as_ref()
         .unwrap()
@@ -669,10 +674,17 @@ fn reload_ui_fonts_swaps_atlas_metrics_and_invalidates_cached_runs() {
         .1;
 
     let metrics_before = *rt.text_metrics();
-    let rev_before = rt.encoder.text_atlas.as_ref().unwrap().borrow().revision();
+    let rev_before = rt
+        .encoder
+        .text
+        .text_atlas
+        .as_ref()
+        .unwrap()
+        .borrow()
+        .revision();
     assert!(rt.encoder.cached_text_run_count() > 0);
 
-    let larger_ui = harbor_text::load_ui_fonts(&harbor_text::UiFontSettings {
+    let larger_ui = harbor_text::load_ui_fonts(&harbor_text::FontSpec {
         family: None,
         size: 24.0,
         fallback: vec!["Microsoft YaHei".to_owned()],
@@ -682,7 +694,14 @@ fn reload_ui_fonts_swaps_atlas_metrics_and_invalidates_cached_runs() {
 
     assert!(rt.text_metrics().line_height > metrics_before.line_height);
     assert_eq!(rt.encoder.cached_text_run_count(), 0);
-    let rev_after = rt.encoder.text_atlas.as_ref().unwrap().borrow().revision();
+    let rev_after = rt
+        .encoder
+        .text
+        .text_atlas
+        .as_ref()
+        .unwrap()
+        .borrow()
+        .revision();
     assert!(rev_after > rev_before);
 
     // Reloading with identical metrics (fallback-only change) still bumps revision and clears runs.
@@ -690,7 +709,7 @@ fn reload_ui_fonts_swaps_atlas_metrics_and_invalidates_cached_runs() {
     rt.prepare_text(&queue);
     encode(&mut rt, &device, &queue, viewport.clone());
     assert!(rt.encoder.cached_text_run_count() > 0);
-    let same_size_ui = harbor_text::load_ui_fonts(&harbor_text::UiFontSettings {
+    let same_size_ui = harbor_text::load_ui_fonts(&harbor_text::FontSpec {
         family: None,
         size: 24.0,
         fallback: Vec::new(),
@@ -698,13 +717,21 @@ fn reload_ui_fonts_swaps_atlas_metrics_and_invalidates_cached_runs() {
     .unwrap();
     rt.reload_ui_fonts(same_size_ui);
     assert_eq!(rt.encoder.cached_text_run_count(), 0);
-    let rev_after_fallback = rt.encoder.text_atlas.as_ref().unwrap().borrow().revision();
+    let rev_after_fallback = rt
+        .encoder
+        .text
+        .text_atlas
+        .as_ref()
+        .unwrap()
+        .borrow()
+        .revision();
     assert!(rev_after_fallback > rev_after);
 
     child.prepare_text(&queue);
     encode(&mut child, &device, &queue, viewport);
     let child_bg_after = child
         .encoder
+        .text
         .text_renderer
         .as_ref()
         .unwrap()
@@ -752,55 +779,55 @@ fn prepare_text_skips_unchanged_scenes_and_rebuilds_on_text_scale_or_atlas_chang
         show_text: show_text.clone(),
     });
     rt.update(Instant::now());
-    assert!(rt.encoder.text_scene_dirty);
+    assert!(rt.encoder.text.text_scene_dirty);
 
     rt.prepare_text(&queue);
-    assert!(!rt.encoder.text_scene_dirty);
+    assert!(!rt.encoder.text.text_scene_dirty);
     assert_eq!(rt.encoder.cached_text_run_count(), 1);
     encode(&mut rt, &device, &queue, viewport.clone());
 
     // Repeated prepare_text on an unchanged scene stays clean (fast-path skip).
     rt.prepare_text(&queue);
-    assert!(!rt.encoder.text_scene_dirty);
+    assert!(!rt.encoder.text.text_scene_dirty);
 
     // Non-text paint invalidation keeps text_scene_dirty false.
     rt.invalidate_paint();
     rt.update(Instant::now());
-    assert!(!rt.encoder.text_scene_dirty);
+    assert!(!rt.encoder.text.text_scene_dirty);
 
     // Text content mutation marks text_scene_dirty and updates cached run.
     label.set("Updated UI text".to_owned());
     rt.update(Instant::now());
-    assert!(rt.encoder.text_scene_dirty);
+    assert!(rt.encoder.text.text_scene_dirty);
     rt.prepare_text(&queue);
-    assert!(!rt.encoder.text_scene_dirty);
+    assert!(!rt.encoder.text.text_scene_dirty);
 
     // Removing / replacing a text item clears cached text runs.
     show_text.set(false);
     rt.update(Instant::now());
-    assert!(rt.encoder.text_scene_dirty);
+    assert!(rt.encoder.text.text_scene_dirty);
     rt.prepare_text(&queue);
     assert_eq!(rt.encoder.cached_text_run_count(), 0);
-    assert!(!rt.encoder.text_scene_dirty);
+    assert!(!rt.encoder.text.text_scene_dirty);
 
     // Restoring text and changing DPI scale forces re-preparation.
     show_text.set(true);
     rt.update(Instant::now());
     rt.prepare_text(&queue);
     assert_eq!(rt.encoder.cached_text_run_count(), 1);
-    assert!(!rt.encoder.text_scene_dirty);
+    assert!(!rt.encoder.text.text_scene_dirty);
     let hidpi = Viewport::new(1600, 1200, 2.0);
     rt.set_viewport(hidpi.clone());
     rt.update(Instant::now());
     rt.prepare_text(&queue);
-    assert_eq!(rt.encoder.prepared_raster_scale, Some(2.0));
-    assert!(!rt.encoder.text_scene_dirty);
+    assert_eq!(rt.encoder.text.prepared_raster_scale, Some(2.0));
+    assert!(!rt.encoder.text.text_scene_dirty);
 
     // Sibling runtime reloading shared UI fonts bumps atlas revision and invalidates fast path.
     let mut child = rt.create_child_runtime(&device, wgpu::TextureFormat::Bgra8Unorm);
-    let rev_before = rt.encoder.prepared_atlas_revision;
-    let fonts = harbor_text::load_ui_fonts(&harbor_text::UiFontSettings::default()).unwrap();
+    let rev_before = rt.encoder.text.prepared_atlas_revision;
+    let fonts = harbor_text::load_ui_fonts(&harbor_text::FontSpec::default_ui()).unwrap();
     child.reload_ui_fonts(fonts);
     rt.prepare_text(&queue);
-    assert_ne!(rt.encoder.prepared_atlas_revision, rev_before);
+    assert_ne!(rt.encoder.text.prepared_atlas_revision, rev_before);
 }

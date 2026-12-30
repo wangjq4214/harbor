@@ -256,7 +256,7 @@ fn gpu_conceal_overline_readback_dirty_removal_and_reprojection() {
         assert_eq!(retained, raster(&device, &queue, &full));
     }
     // Actual text atlas/encode/readback, including suffix and isolated-mark overlays.
-    let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings::default()).unwrap();
+    let fonts = crate::render::load_system_fonts(&harbor_config::FontSettings::default()).unwrap();
     let font_metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
     let view = RenderViewport {
         padding: 0.0,
@@ -326,7 +326,7 @@ fn gpu_osc_palette_retained_layers_recolor_and_replay() {
     use std::time::Instant;
     let (device, queue) = crate::test_gpu::device();
     let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
-    let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings::default()).unwrap();
+    let fonts = crate::render::load_system_fonts(&harbor_config::FontSettings::default()).unwrap();
     let mut terminal = Terminal::builder(crate::TerminalSize { rows: 6, cols: 8 })
         .appearance(TerminalAppearance::from_palette(Palette {
             background: harbor_config::Rgba::from_rgb8(0, 0, 0),

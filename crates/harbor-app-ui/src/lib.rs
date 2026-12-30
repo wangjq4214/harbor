@@ -22,7 +22,7 @@ pub(crate) mod tab_rail;
 pub mod workspace;
 
 use harbor_app::workspace::MainWindowRootInputs;
-use harbor_widget::view::Component;
+use harbor_widget::prelude::Component;
 
 /// Builds a fresh application root for the active dynamic-library generation.
 ///

@@ -2,10 +2,11 @@
 
 **Status:** Active
 **Date:** 2026-12-19
-**Applies to:** `crates/harbor-server/src/workspace/pane_tree.rs`, `crates/harbor-server/src/workspace/topology.rs`, `crates/harbor-app-ui/src/workspace/`
+**Applies to:** `crates/harbor-server/src/workspace/pane_tree.rs`, `crates/harbor-server/src/workspace/panes.rs`, `crates/harbor-server/src/workspace/commands.rs`, `crates/harbor-app-ui/src/workspace/`
 **Enforced by:** `crates/harbor-server/src/workspace/tests.rs`, `crates/harbor-app-ui/tests/pane_layout.rs`
 **Revisit when:** Split ratios stop being server-authoritative or broadcast input permits silent/maximized/single-pane mirroring.
 **Extends:** [ADR 0040](./0040-application-command-dispatch-and-keybinding-precedence.md), [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0116](./0116-prefer-view-macro-for-application-ui-composition.md), [ADR 0121](./0121-application-appearance-presets-and-accessibility-fallbacks.md)
+**Note (2026-12-30):** Server-side pane actions moved from `workspace/topology.rs` into `crates/harbor-server/src/workspace/panes.rs` (with broadcast input fan-out in `crates/harbor-server/src/workspace/commands.rs`) with unchanged ratio and safety invariants.
 
 ## Context
 

@@ -35,7 +35,7 @@ impl SearchScope {
 
 #[derive(Clone)]
 pub struct SearchUiState {
-    pub source: crate::tab_manager::SessionId,
+    pub source: crate::tab_model::SessionId,
     pub input: TextEditingController,
     pub status: String,
     pub case_sensitive: bool,
@@ -44,9 +44,9 @@ pub struct SearchUiState {
     pub focus: FocusHandle,
 }
 
-impl crate::popups::Popup for SearchUiState {
-    fn as_active_ref(&self) -> Option<crate::popups::ActivePopupRef<'_>> {
-        Some(crate::popups::ActivePopupRef::Search(self))
+impl crate::overlay::popups::Popup for SearchUiState {
+    fn as_active_ref(&self) -> Option<crate::overlay::popups::ActivePopupRef<'_>> {
+        Some(crate::overlay::popups::ActivePopupRef::Search(self))
     }
     fn focus(&self) -> FocusHandle {
         self.focus
@@ -60,7 +60,7 @@ impl crate::popups::Popup for SearchUiState {
 }
 
 impl WorkspaceUiController {
-    pub fn open_search(&self, source: crate::tab_manager::SessionId) {
+    pub fn open_search(&self, source: crate::tab_model::SessionId) {
         self.update_state_if(
             |state| {
                 !state
@@ -93,13 +93,13 @@ impl WorkspaceUiController {
         self.search_focus
     }
 
-    pub fn search_query(&self) -> Option<(crate::tab_manager::SessionId, String)> {
+    pub fn search_query(&self) -> Option<(crate::tab_model::SessionId, String)> {
         let state = self.store.state().read();
         let search = state.popups.get::<SearchUiState>()?;
         Some((search.source, search.input.text()))
     }
 
-    pub fn sync_search_source(&self, active: Option<crate::tab_manager::SessionId>) {
+    pub fn sync_search_source(&self, active: Option<crate::tab_model::SessionId>) {
         if self
             .search_query()
             .is_some_and(|(source, _)| Some(source) != active)
@@ -110,7 +110,7 @@ impl WorkspaceUiController {
 
     /// Retargets the open search popup to a new active session without closing
     /// it or clearing the query, options, scope, or popup generation.
-    pub fn retarget_search_source(&self, active: crate::tab_manager::SessionId) {
+    pub fn retarget_search_source(&self, active: crate::tab_model::SessionId) {
         self.update_state_if(
             |state| {
                 state

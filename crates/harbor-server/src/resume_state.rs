@@ -4,13 +4,15 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 
-use harbor_config::state_json::{JsonValue, find_field, parse_json, push_json_string};
+use harbor_config::state_json::{
+    JsonValue, find_field, optional_string_field, parse_json, push_json_string,
+    push_optional_json_string, read_optional_state_file, write_atomic_state_file_with,
+};
 
 const STATE_SCHEMA_VERSION: u64 = 1;
 /// Grace window preserving processes that exited right before server shutdown/reboot.
@@ -126,11 +128,6 @@ impl ResumeRecordStore {
             pending,
             next_id,
         }
-    }
-
-    /// Returns the resolved persistence path, if any.
-    pub fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
     }
 
     /// Returns currently pending records restored from a previous server lifetime.
@@ -348,9 +345,9 @@ fn load_records_from_path(path: &Path, current_sid: &str) -> (Vec<PersistedResum
         tracing::warn!(path = %path.display(), %err, "ignoring linked resume-records file");
         return (Vec::new(), 1);
     }
-    let source = match fs::read_to_string(path) {
-        Ok(source) => source,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), 1),
+    let source = match read_optional_state_file(path) {
+        Ok(Some(source)) => source,
+        Ok(None) => return (Vec::new(), 1),
         Err(err) => {
             tracing::warn!(path = %path.display(), %err, "ignoring unreadable resume-records file");
             return (Vec::new(), 1);
@@ -418,27 +415,11 @@ fn save_records_to_path(
     reject_reparse_point(parent)?;
 
     let payload = serialize_records_document(owner_sid, shutdown_at_unix_ms, records);
-    let mut staged = tempfile::Builder::new()
-        .prefix(".harbor-resume-")
-        .tempfile_in(parent)
-        .with_context(|| format!("stage temp file in '{}'", parent.display()))?;
-
-    // Restrict permissions to the owning user BEFORE writing potentially sensitive argv bytes.
-    apply_owner_only_dacl(staged.path(), owner_sid)?;
-
-    staged
-        .write_all(payload.as_bytes())
-        .and_then(|_| staged.as_file().sync_all())
-        .with_context(|| {
-            format!(
-                "write/sync staged resume-records state for '{}'",
-                path.display()
-            )
-        })?;
-    staged
-        .persist(path)
-        .map_err(|err| err.error)
-        .with_context(|| format!("persist resume-records state to '{}'", path.display()))?;
+    write_atomic_state_file_with(path, ".harbor-resume-", &payload, |staged_path| {
+        // Restrict permissions to the owning user BEFORE writing potentially sensitive argv bytes.
+        apply_owner_only_dacl(staged_path, owner_sid).map_err(std::io::Error::other)
+    })
+    .with_context(|| format!("persist resume-records state to '{}'", path.display()))?;
     Ok(())
 }
 
@@ -499,10 +480,10 @@ fn serialize_records_document(
             }
             let _ = writeln!(out, "],");
             let _ = write!(out, "      \"report_cwd\": ");
-            push_opt_string(&mut out, record.report_cwd.as_deref());
+            push_optional_json_string(&mut out, record.report_cwd.as_deref());
             let _ = writeln!(out, ",");
             let _ = write!(out, "      \"os_cwd\": ");
-            push_opt_string(&mut out, record.os_cwd.as_deref());
+            push_optional_json_string(&mut out, record.os_cwd.as_deref());
             let _ = writeln!(out, ",");
             let _ = write!(out, "      \"exited_at_unix_ms\": ");
             match record.exited_at_unix_ms {
@@ -522,13 +503,6 @@ fn serialize_records_document(
     }
     let _ = writeln!(out, "}}");
     out
-}
-
-fn push_opt_string(out: &mut String, value: Option<&str>) {
-    match value {
-        Some(s) => push_json_string(out, s),
-        None => out.push_str("null"),
-    }
 }
 
 fn parse_records_document(source: &str) -> Result<ParsedDocument> {
@@ -609,8 +583,9 @@ fn parse_records_document(source: &str) -> Result<ParsedDocument> {
         if argv.is_empty() || argv[0].is_empty() {
             continue;
         }
-        let report_cwd = parse_opt_string(entry, "report_cwd")?;
-        let os_cwd = parse_opt_string(entry, "os_cwd")?;
+        let report_cwd =
+            optional_string_field(entry, "report_cwd", "record").map_err(|e| anyhow!(e))?;
+        let os_cwd = optional_string_field(entry, "os_cwd", "record").map_err(|e| anyhow!(e))?;
         let exited_at_unix_ms = match find_field(entry, "exited_at_unix_ms") {
             None | Some(JsonValue::Null) => None,
             Some(val) => Some(
@@ -643,14 +618,6 @@ fn parse_records_document(source: &str) -> Result<ParsedDocument> {
         shutdown_at_unix_ms,
         records,
     })
-}
-
-fn parse_opt_string(entry: &[(String, JsonValue)], key: &str) -> Result<Option<String>> {
-    match find_field(entry, key) {
-        None | Some(JsonValue::Null) => Ok(None),
-        Some(JsonValue::String(s)) => Ok(Some(s.clone())),
-        Some(_) => bail!("record '{key}' must be string or null"),
-    }
 }
 
 fn reject_reparse_point(path: &Path) -> Result<()> {

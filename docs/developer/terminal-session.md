@@ -55,6 +55,6 @@ Reader disconnect is observed once and releases synchronized-output suppression.
 - [`io.rs`](../../crates/harbor-terminal/src/io.rs): queue, reader pump, session, barriers and parser/writer coordination.
 - [`harbor-pty/src/lib.rs`](../../crates/harbor-pty/src/lib.rs) and [`windows.rs`](../../crates/harbor-pty/src/windows.rs): endpoint transfer, interrupt, resize and shutdown.
 - [`render/pipeline.rs`](../../crates/harbor-terminal/src/render/pipeline.rs): concrete projection lifetime.
-- [`terminal_view.rs`](../../crates/harbor-app/src/terminal_view.rs) and [`tab_manager.rs`](../../crates/harbor-app/src/tab_manager.rs): callback sharing, mounting and tab lifetime.
+- [`terminal_view.rs`](../../crates/harbor-app/src/terminal_view.rs) and [`tab_model.rs`](../../crates/harbor-app/src/tab_model.rs): callback sharing, mounting and tab lifetime.
 
 See [architecture](architecture.md) and [widget runtime](widget-runtime.md) for the surrounding host flow.

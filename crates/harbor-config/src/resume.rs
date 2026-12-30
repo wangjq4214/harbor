@@ -164,10 +164,10 @@ fn program_matches(rule_program: &str, argv0: &str) -> bool {
     if is_path_like_program(rule_program) {
         let rule_norm = rule_program.replace('\\', "/");
         let arg_norm = argv0.replace('\\', "/");
-        eq_ignore_case(&rule_norm, &arg_norm)
+        crate::eq_ignore_case_ordinal(&rule_norm, &arg_norm)
     } else {
         let basename = argv0.rsplit(['/', '\\']).next().unwrap_or(argv0);
-        eq_ignore_case(strip_exe_suffix(rule_program), strip_exe_suffix(basename))
+        crate::eq_ignore_case_ordinal(strip_exe_suffix(rule_program), strip_exe_suffix(basename))
     }
 }
 
@@ -176,21 +176,6 @@ fn strip_exe_suffix(name: &str) -> &str {
         &name[..name.len() - 4]
     } else {
         name
-    }
-}
-
-fn eq_ignore_case(a: &str, b: &str) -> bool {
-    #[cfg(windows)]
-    {
-        use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
-        let a: Vec<u16> = a.encode_utf16().collect();
-        let b: Vec<u16> = b.encode_utf16().collect();
-        // SAFETY: Both slices are valid UTF-16 buffers passed with exact lengths.
-        unsafe { CompareStringOrdinal(&a, &b, true) == CSTR_EQUAL }
-    }
-    #[cfg(not(windows))]
-    {
-        a.to_lowercase() == b.to_lowercase()
     }
 }
 

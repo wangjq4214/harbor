@@ -259,10 +259,10 @@ fn push_opt_str(out: &mut String, value: Option<&str>) {
     }
 }
 
-fn push_opt_u64(out: &mut String, value: Option<u64>) {
+fn push_opt_display<T: std::fmt::Display>(out: &mut String, value: Option<T>) {
     match value {
-        Some(n) => {
-            let _ = write!(out, "{n}");
+        Some(v) => {
+            let _ = write!(out, "{v}");
         }
         None => out.push_str("null"),
     }
@@ -285,48 +285,22 @@ fn program_status_label(status: ProgramStatusKind) -> &'static str {
 }
 
 fn push_progress_json(out: &mut String, progress: ProgressState) {
-    match progress {
-        ProgressState::Hidden => out.push_str("{\"state\":\"hidden\",\"percent\":null}"),
-        ProgressState::Indeterminate => {
-            out.push_str("{\"state\":\"indeterminate\",\"percent\":null}")
-        }
-        ProgressState::Normal(p) => {
-            out.push_str("{\"state\":\"normal\",\"percent\":");
-            match p {
-                Some(v) => {
-                    let _ = write!(out, "{v}");
-                }
-                None => out.push_str("null"),
-            }
-            out.push('}');
-        }
-        ProgressState::Error(p) => {
-            out.push_str("{\"state\":\"error\",\"percent\":");
-            match p {
-                Some(v) => {
-                    let _ = write!(out, "{v}");
-                }
-                None => out.push_str("null"),
-            }
-            out.push('}');
-        }
-        ProgressState::Paused(p) => {
-            out.push_str("{\"state\":\"paused\",\"percent\":");
-            match p {
-                Some(v) => {
-                    let _ = write!(out, "{v}");
-                }
-                None => out.push_str("null"),
-            }
-            out.push('}');
-        }
-    }
+    let (state, percent) = match progress {
+        ProgressState::Hidden => ("hidden", None),
+        ProgressState::Indeterminate => ("indeterminate", None),
+        ProgressState::Normal(p) => ("normal", p),
+        ProgressState::Error(p) => ("error", p),
+        ProgressState::Paused(p) => ("paused", p),
+    };
+    let _ = write!(out, "{{\"state\":\"{state}\",\"percent\":");
+    push_opt_display(out, percent);
+    out.push('}');
 }
 
 pub(crate) fn format_ls_json(payload: &ControlLsPayload) -> String {
     let mut out = String::new();
     out.push_str("{\"active_tab\":");
-    push_opt_u64(&mut out, payload.active_tab.map(|t| t.0));
+    push_opt_display(&mut out, payload.active_tab.map(|t| t.0));
     out.push_str(",\"groups\":[");
     for (idx, g) in payload.groups.iter().enumerate() {
         if idx > 0 {
@@ -364,7 +338,7 @@ pub(crate) fn format_ls_json(payload: &ControlLsPayload) -> String {
             out.push(',');
         }
         let _ = write!(out, "{{\"id\":{},\"group_id\":", t.id.0);
-        push_opt_u64(&mut out, t.group_id.map(|g| g.0));
+        push_opt_display(&mut out, t.group_id.map(|g| g.0));
         out.push_str(",\"title\":");
         push_json_string(&mut out, &t.title);
         let _ = write!(
@@ -372,7 +346,7 @@ pub(crate) fn format_ls_json(payload: &ControlLsPayload) -> String {
             ",\"active\":{},\"focused_pane\":{},\"maximized_pane\":",
             t.active, t.focused_pane.0
         );
-        push_opt_u64(&mut out, t.maximized_pane.map(|p| p.0));
+        push_opt_display(&mut out, t.maximized_pane.map(|p| p.0));
         let _ = write!(
             out,
             ",\"broadcast_input\":{},\"unread\":{},\"needs_attention\":{},\"panes\":[",
@@ -403,12 +377,7 @@ pub(crate) fn format_ls_json(payload: &ControlLsPayload) -> String {
                     out.push_str("{\"state\":");
                     push_json_string(&mut out, state);
                     out.push_str(",\"exit_code\":");
-                    match code {
-                        Some(c) => {
-                            let _ = write!(out, "{c}");
-                        }
-                        None => out.push_str("null"),
-                    }
+                    push_opt_display(&mut out, code);
                     out.push('}');
                 }
                 None => out.push_str("null"),
@@ -517,12 +486,7 @@ pub(crate) fn format_capture_json(payload: &ControlCapturePayload, lines: Option
     );
     push_json_string(&mut out, mode_label);
     out.push_str(",\"lines\":");
-    match lines {
-        Some(n) => {
-            let _ = write!(out, "{n}");
-        }
-        None => out.push_str("null"),
-    }
+    push_opt_display(&mut out, lines);
     out.push_str(",\"text\":");
     push_json_string(&mut out, &payload.text);
     out.push_str("}\n");

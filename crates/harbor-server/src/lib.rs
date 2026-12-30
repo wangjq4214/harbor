@@ -1,17 +1,20 @@
 //! Headless Harbor background daemon owning PTYs, terminal engines, workspaces, and config reload.
 
-pub mod config_watch;
-pub mod diagnostics;
+mod config_watch;
+mod diagnostics;
 mod group_state;
-pub mod notification_rate_limit;
+mod notification_rate_limit;
 mod profile_save;
-pub mod resume_executor;
-pub mod resume_state;
-pub mod runtime;
+mod project_recognition;
+mod resume_executor;
+mod resume_state;
+mod runtime;
 #[cfg(windows)]
-pub mod tray;
-pub mod updater;
-pub mod workspace;
+mod tray;
+mod updater;
+mod workspace;
 mod workspace_state;
 
+pub use diagnostics::{init_tracing, install_panic_hook};
 pub use runtime::{ServerHandle, ServerOptions, run_server, spawn_server_in_process};
+pub use updater::applier::run_apply_update_plan;

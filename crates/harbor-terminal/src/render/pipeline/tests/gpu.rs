@@ -6,7 +6,7 @@ fn gpu_pipeline_prepares_replayed_updates_and_invalidates_projection() {
     let (device, queue) = crate::test_gpu::device();
     let format = wgpu::TextureFormat::Bgra8Unorm;
     let gpu = TerminalGpuAccess::new(&device, &queue, format);
-    let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings::default())
+    let fonts = crate::render::load_system_fonts(&harbor_config::FontSettings::default())
         .expect("test system font");
     let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
     let mut terminal = Terminal::new_headless(4, 8);
@@ -155,7 +155,7 @@ fn gpu_snapped_output_uploads_follow_engine_damage() {
     let (device, queue) = crate::test_gpu::device();
     let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
     for (rows, cols) in [(24, 80), (50, 160)] {
-        let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
+        let fonts = crate::render::load_system_fonts(&harbor_config::FontSettings {
             family: Some("Consolas".into()),
             size: 16.0,
             ..harbor_config::FontSettings::default()
@@ -251,7 +251,7 @@ fn gpu_snapped_local_edits_match_fresh_full_projection() {
     let (device, queue) = crate::test_gpu::device();
     let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
     let fonts = || {
-        harbor_text::load_system_fonts(&harbor_config::FontSettings {
+        crate::render::load_system_fonts(&harbor_config::FontSettings {
             family: Some("Consolas".into()),
             size: 16.0,
             ..harbor_config::FontSettings::default()
@@ -298,7 +298,7 @@ fn gpu_vertex_staging_payloads() {
     let (device, queue) = crate::test_gpu::device();
     let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
     for (rows, cols) in [(24, 80), (50, 160)] {
-        let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
+        let fonts = crate::render::load_system_fonts(&harbor_config::FontSettings {
             family: Some("Consolas".into()),
             size: 16.0,
             ..harbor_config::FontSettings::default()
@@ -398,7 +398,7 @@ fn gpu_sparse_slots_clear_hidden_tail_after_shrink_and_regrow() {
     let (device, queue) = crate::test_gpu::device();
     let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
     let fonts = || {
-        harbor_text::load_system_fonts(&harbor_config::FontSettings {
+        crate::render::load_system_fonts(&harbor_config::FontSettings {
             family: Some("Consolas".into()),
             size: 16.0,
             ..harbor_config::FontSettings::default()
@@ -461,7 +461,7 @@ fn gpu_sparse_slots_clear_hidden_tail_after_shrink_and_regrow() {
 fn gpu_srgb_target_preserves_default_background_and_ansi_colors_without_double_gamma() {
     let (device, queue) = crate::test_gpu::device();
     let fonts = || {
-        harbor_text::load_system_fonts(&harbor_config::FontSettings {
+        crate::render::load_system_fonts(&harbor_config::FontSettings {
             family: Some("Consolas".into()),
             size: 16.0,
             ..harbor_config::FontSettings::default()
@@ -616,7 +616,7 @@ fn gpu_selection_renders_under_glyphs_with_contrast_fallback_and_foreground_over
     let (device, queue) = crate::test_gpu::device();
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let gpu = TerminalGpuAccess::new(&device, &queue, format);
-    let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
+    let fonts = crate::render::load_system_fonts(&harbor_config::FontSettings {
         family: Some("Consolas".into()),
         size: 16.0,
         ..harbor_config::FontSettings::default()
@@ -801,7 +801,7 @@ fn gpu_shared_resources_share_pipelines_atlases_and_propagate_growth_and_font_sw
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let gpu = TerminalGpuAccess::new(&device, &queue, format);
     let fonts = || {
-        harbor_text::load_system_fonts(&harbor_config::FontSettings {
+        crate::render::load_system_fonts(&harbor_config::FontSettings {
             family: Some("Consolas".into()),
             size: 16.0,
             ..harbor_config::FontSettings::default()
@@ -871,7 +871,7 @@ fn gpu_shared_resources_share_pipelines_atlases_and_propagate_growth_and_font_sw
     );
 
     // Single atomic font swap on SharedTerminalRenderResources updates both panes.
-    let swapped_fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
+    let swapped_fonts = crate::render::load_system_fonts(&harbor_config::FontSettings {
         family: Some("Consolas".into()),
         size: 20.0,
         ..harbor_config::FontSettings::default()
@@ -886,7 +886,7 @@ fn gpu_shared_resources_share_pipelines_atlases_and_propagate_growth_and_font_sw
     assert!(pane_b.prepare(gpu, &proj_b1, false));
     assert_eq!(pane_b.metrics().cell_width, swapped_metrics.cell_width);
     assert_eq!(pane_b.viewport().cell_width, swapped_metrics.cell_width);
-    let swapped_fonts_fresh = harbor_text::load_system_fonts(&harbor_config::FontSettings {
+    let swapped_fonts_fresh = crate::render::load_system_fonts(&harbor_config::FontSettings {
         family: Some("Consolas".into()),
         size: 20.0,
         ..harbor_config::FontSettings::default()
@@ -982,7 +982,7 @@ fn gpu_pipeline_preedit_masks_decorated_cells_and_post_commit_cjk_aligns_cleanly
     let (device, queue) = crate::test_gpu::device();
     let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
     let fonts = || {
-        harbor_text::load_system_fonts(&harbor_config::FontSettings {
+        crate::render::load_system_fonts(&harbor_config::FontSettings {
             family: Some("Consolas".into()),
             size: 16.0,
             ..harbor_config::FontSettings::default()
@@ -1261,7 +1261,7 @@ fn gpu_scroll_ring_matches_fresh_pipeline_pixel_for_pixel() {
     // cold-start ±1/16 alpha variance on hinted fonts like Courier New) while
     // keeping all per-pane scroll-ring, instance-buffer, background-span, and
     // uniform state completely fresh.
-    let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings::default())
+    let fonts = crate::render::load_system_fonts(&harbor_config::FontSettings::default())
         .expect("test system font");
     let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
     let shared = SharedTerminalRenderResources::new(gpu, fonts, metrics).unwrap();
@@ -1407,7 +1407,7 @@ fn gpu_scroll_ring_handles_resize_plus_scroll_without_sync_viewport() {
     // cold-start ±1/16 alpha variance on hinted fonts like Courier New) while
     // keeping all per-pane scroll-ring, instance-buffer, background-span, and
     // uniform state completely fresh.
-    let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings::default())
+    let fonts = crate::render::load_system_fonts(&harbor_config::FontSettings::default())
         .expect("test system font");
     let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
     let shared = SharedTerminalRenderResources::new(gpu, fonts, metrics).unwrap();
@@ -1505,7 +1505,7 @@ fn gpu_rounded_clip_clips_all_terminal_layers_including_scrollbar_cursor_selecti
     // Scroll slightly so scrollbar thumb is visible along the right edge near corners.
     terminal.command_scroll_up(4);
 
-    let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings::default())
+    let fonts = crate::render::load_system_fonts(&harbor_config::FontSettings::default())
         .expect("test system font");
     let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
     let init = terminal.read_update(Instant::now());

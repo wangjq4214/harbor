@@ -2,10 +2,11 @@
 
 **Status:** Active
 **Date:** 2026-12-24
-**Applies to:** `crates/harbor-config/src/lib.rs`, `crates/harbor-config/src/parse.rs`, `crates/harbor-text/src/font.rs`, `crates/harbor-text/src/backend/dwrite.rs`, `crates/harbor-widget/src/runtime/`
+**Applies to:** `crates/harbor-config/src/lib.rs`, `crates/harbor-config/src/parse.rs`, `crates/harbor-config/src/parse/sections.rs`, `crates/harbor-text/src/font.rs`, `crates/harbor-text/src/backend/dwrite.rs`, `crates/harbor-text/src/backend/dwrite/`, `crates/harbor-widget/src/runtime/`
 **Enforced by:** `crates/harbor-config/tests/live_candidates.rs`, `crates/harbor-text/src/backend/dwrite/tests.rs`, `crates/harbor-widget/src/runtime/layout_resources_tests.rs`
 **Revisit when:** Font ligatures, custom font-file loading, or per-profile font overrides are introduced.
 **Supersedes in part:** [ADR 0059](./0059-atomic-manual-reload-and-terminal-only-fonts.md) (replaces the terminal-only font restriction with independent `[font]` terminal and `[font.ui]` UI chrome font family, size, and ordered fallback-chain configuration and live reload).
+**Note (2026-12-30):** DirectWrite fallback discovery, face registration, and glyph resolution moved into `crates/harbor-text/src/backend/dwrite/{discovery,registry,resolver}.rs`, and `[font]`/`[font.ui]`/fallback parsing moved into `crates/harbor-config/src/parse/sections.rs` with unchanged ordered fallback behavior.
 
 ## Context
 

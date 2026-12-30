@@ -3,15 +3,13 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use harbor_widget::{
-    layout::{Point, Rect},
-    signal::Signal,
-};
+use harbor_widget::prelude::{Point, Rect};
+use harbor_widget::state::Signal;
 
 use crate::{
     command::PaneCommand,
-    tab_manager::{PaneId, RailItem, TabGroupId, TabId},
-    tab_view::TabUiState,
+    tab_model::{PaneId, TabGroupId, TabId},
+    tab_rail::view::TabUiState,
 };
 
 /// Minimum pointer travel before a pane indicator-bar press starts dragging.
@@ -54,7 +52,6 @@ pub struct PaneDragVisual {
     pub source_pane: PaneId,
     pub pointer_pos: Point,
     pub target: Option<PaneDropTarget>,
-    pub preview_rect: Option<Rect>,
     pub rail_indicator_y: Option<f32>,
 }
 
@@ -329,16 +326,14 @@ fn evaluate_pane_drop(
                     source_pane,
                     pointer_pos: pos,
                     target: None,
-                    preview_rect: None,
                     rail_indicator_y: None,
                 };
             }
-            let (target, preview_rect) = classify_pane_zone(pane_id, rect, pos);
+            let target = classify_pane_zone(pane_id, rect, pos);
             return PaneDragVisual {
                 source_pane,
                 pointer_pos: pos,
                 target: Some(target),
-                preview_rect: Some(preview_rect),
                 rail_indicator_y: None,
             };
         }
@@ -348,12 +343,11 @@ fn evaluate_pane_drop(
         source_pane,
         pointer_pos: pos,
         target: None,
-        preview_rect: None,
         rail_indicator_y: None,
     }
 }
 
-fn classify_pane_zone(target: PaneId, rect: Rect, pos: Point) -> (PaneDropTarget, Rect) {
+fn classify_pane_zone(target: PaneId, rect: Rect, pos: Point) -> PaneDropTarget {
     let w = (rect.max.x - rect.min.x).max(1.0);
     let h = (rect.max.y - rect.min.y).max(1.0);
     let nx = ((pos.x - rect.min.x) / w).clamp(0.0, 1.0);
@@ -374,47 +368,10 @@ fn classify_pane_zone(target: PaneId, rect: Rect, pos: Point) -> (PaneDropTarget
         } else {
             PaneDockSide::Down
         };
-        let preview = match side {
-            PaneDockSide::Left => Rect {
-                max: Point::new(rect.min.x + w * 0.5, rect.max.y),
-                ..rect
-            },
-            PaneDockSide::Right => Rect {
-                min: Point::new(rect.min.x + w * 0.5, rect.min.y),
-                ..rect
-            },
-            PaneDockSide::Up => Rect {
-                max: Point::new(rect.max.x, rect.min.y + h * 0.5),
-                ..rect
-            },
-            PaneDockSide::Down => Rect {
-                min: Point::new(rect.min.x, rect.min.y + h * 0.5),
-                ..rect
-            },
-        };
-        (PaneDropTarget::DockOnPane { target, side }, preview)
+        PaneDropTarget::DockOnPane { target, side }
     } else {
-        (PaneDropTarget::SwapWithPane { target }, rect)
+        PaneDropTarget::SwapWithPane { target }
     }
-}
-
-enum PaneRailRow {
-    UngroupedTab {
-        tab_id: TabId,
-        rail_index: usize,
-        rect: Rect,
-    },
-    GroupHeader {
-        group_id: TabGroupId,
-        rail_index: usize,
-        rect: Rect,
-    },
-    GroupedTab {
-        tab_id: TabId,
-        group_id: TabGroupId,
-        group_index: usize,
-        rect: Rect,
-    },
 }
 
 fn evaluate_rail_drop(
@@ -425,57 +382,14 @@ fn evaluate_rail_drop(
     tab_rects: &HashMap<TabId, Rect>,
     group_header_rects: &HashMap<TabGroupId, Rect>,
 ) -> PaneDragVisual {
-    let mut rows = Vec::new();
-    for (rail_index, item) in tab_state.rail_order.iter().copied().enumerate() {
-        match item {
-            RailItem::Tab(tab_id) => {
-                if let Some(&rect) = tab_rects.get(&tab_id) {
-                    rows.push(PaneRailRow::UngroupedTab {
-                        tab_id,
-                        rail_index,
-                        rect,
-                    });
-                }
-            }
-            RailItem::Group(group_id) => {
-                if let Some(&rect) = group_header_rects.get(&group_id) {
-                    rows.push(PaneRailRow::GroupHeader {
-                        group_id,
-                        rail_index,
-                        rect,
-                    });
-                }
-                let collapsed = tab_state
-                    .groups
-                    .iter()
-                    .find(|g| g.id == group_id)
-                    .is_some_and(|g| g.collapsed);
-                if !collapsed {
-                    let members: Vec<TabId> = tab_state
-                        .snapshots
-                        .iter()
-                        .filter(|s| s.group_id == Some(group_id))
-                        .map(|s| s.id)
-                        .collect();
-                    for (group_index, tab_id) in members.into_iter().enumerate() {
-                        if let Some(&rect) = tab_rects.get(&tab_id) {
-                            rows.push(PaneRailRow::GroupedTab {
-                                tab_id,
-                                group_id,
-                                group_index,
-                                rect,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-    }
+    use crate::tab_rail::drag::{RailHitRow, collect_rail_hit_rows, resolve_rail_gap_slot};
+
+    let (rows, rail_len) = collect_rail_hit_rows(tab_state, tab_rects, group_header_rects, None);
 
     // 1. Direct hit on a group header or tab row.
     for row in &rows {
         match *row {
-            PaneRailRow::GroupHeader { group_id, rect, .. }
+            RailHitRow::GroupHeader { group_id, rect, .. }
                 if pos.y >= rect.min.y && pos.y <= rect.max.y =>
             {
                 return PaneDragVisual {
@@ -485,12 +399,11 @@ fn evaluate_rail_drop(
                         group_id: Some(group_id),
                         index: None,
                     }),
-                    preview_rect: None,
                     rail_indicator_y: None,
                 };
             }
-            PaneRailRow::UngroupedTab { tab_id, rect, .. }
-            | PaneRailRow::GroupedTab { tab_id, rect, .. }
+            RailHitRow::UngroupedTab { tab_id, rect, .. }
+            | RailHitRow::GroupedTab { tab_id, rect, .. }
                 if pos.y >= rect.min.y && pos.y <= rect.max.y =>
             {
                 if tab_id == source_tab {
@@ -498,7 +411,6 @@ fn evaluate_rail_drop(
                         source_pane,
                         pointer_pos: pos,
                         target: None,
-                        preview_rect: None,
                         rail_indicator_y: None,
                     };
                 }
@@ -506,7 +418,6 @@ fn evaluate_rail_drop(
                     source_pane,
                     pointer_pos: pos,
                     target: Some(PaneDropTarget::MergeIntoTab { target_tab: tab_id }),
-                    preview_rect: None,
                     rail_indicator_y: None,
                 };
             }
@@ -515,70 +426,22 @@ fn evaluate_rail_drop(
     }
 
     // 2. Gap between rows or above/below all rows detaches into a new tab at that position.
-    for row in &rows {
-        let rect = match *row {
-            PaneRailRow::UngroupedTab { rect, .. }
-            | PaneRailRow::GroupHeader { rect, .. }
-            | PaneRailRow::GroupedTab { rect, .. } => rect,
-        };
-        let mid = (rect.min.y + rect.max.y) * 0.5;
-        if pos.y < mid {
-            return match *row {
-                PaneRailRow::UngroupedTab {
-                    rail_index, rect, ..
-                }
-                | PaneRailRow::GroupHeader {
-                    rail_index, rect, ..
-                } => PaneDragVisual {
-                    source_pane,
-                    pointer_pos: pos,
-                    target: Some(PaneDropTarget::DetachToNewTab {
-                        group_id: None,
-                        index: Some(rail_index),
-                    }),
-                    preview_rect: None,
-                    rail_indicator_y: Some(rect.min.y),
-                },
-                PaneRailRow::GroupedTab {
-                    group_id,
-                    group_index,
-                    rect,
-                    ..
-                } => PaneDragVisual {
-                    source_pane,
-                    pointer_pos: pos,
-                    target: Some(PaneDropTarget::DetachToNewTab {
-                        group_id: Some(group_id),
-                        index: Some(group_index),
-                    }),
-                    preview_rect: None,
-                    rail_indicator_y: Some(rect.min.y),
-                },
-            };
-        }
-    }
-
-    let bottom_y = rows.last().map(|row| match *row {
-        PaneRailRow::UngroupedTab { rect, .. }
-        | PaneRailRow::GroupHeader { rect, .. }
-        | PaneRailRow::GroupedTab { rect, .. } => rect.max.y,
-    });
+    let (group_id, index, rail_indicator_y) = resolve_rail_gap_slot(&rows, rail_len, pos.y);
     PaneDragVisual {
         source_pane,
         pointer_pos: pos,
         target: Some(PaneDropTarget::DetachToNewTab {
-            group_id: None,
-            index: Some(tab_state.rail_order.len()),
+            group_id,
+            index: Some(index),
         }),
-        preview_rect: None,
-        rail_indicator_y: bottom_y,
+        rail_indicator_y,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tab_manager::{PaneBinding, SessionId, TabGroupSnapshot, TabSnapshot};
+    use crate::tab_model::{PaneBinding, RailItem, SessionId, TabGroupSnapshot, TabSnapshot};
     use harbor_widget::ext::ExternalDrawId;
 
     fn snap(id: u64, group: Option<u64>) -> TabSnapshot {
@@ -594,7 +457,7 @@ mod tests {
             working_directory: None,
             shell_integration: None,
             command_status: None,
-            progress: crate::tab_manager::ProgressState::Hidden,
+            progress: crate::tab_model::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
             unread: false,
@@ -623,7 +486,7 @@ mod tests {
             ],
             active_bridge: None,
             layout: None,
-            presentation: crate::tab_view::RailPresentation::Expanded,
+            presentation: crate::tab_rail::view::RailPresentation::Expanded,
         }
     }
 

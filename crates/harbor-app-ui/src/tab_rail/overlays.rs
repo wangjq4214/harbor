@@ -15,17 +15,10 @@ use crate::appearance::{
 };
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource},
-    tab_view::{RailPresentation, TabFocusPolicy},
+    tab_rail::view::{RailPresentation, TabFocusPolicy},
     workspace::{ResolvedAppearance, WorkspaceUiController},
 };
-use harbor_widget::{
-    Align, Alignment2D, BorderRadius, BoxDecoration, BuildCx, Color, Column, Component,
-    ComponentExt as _, CrossAxisAlignment, Curve, DecoratedBox, Dispatcher, Expanded, FlexOptions,
-    Icon, IconButton, Insets, InteractiveRegion, IntoChildView, LucideIcon, MouseRegion,
-    OverflowBox, Padding, Point, Portal, Rect, Row, ScrollController, Signal, Size, SizedBox,
-    SpringSpec, Stack, TextLabel, Tooltip, TransitionSpec, View,
-    animation::{Morph, MorphConfig, MorphInput},
-};
+use harbor_widget::prelude::*;
 
 /// Snappy non-linear transition for transient tab rail floating overlays.
 const RAIL_OVERLAY_TRANSITION: TransitionSpec =
@@ -66,9 +59,7 @@ fn hidden_button_glyphs(
             BoxDecoration::new()
                 .try_color(badge_bg)
                 .expect("valid attention badge fill")
-                .border_radius(
-                    harbor_widget::BorderRadius::all(999.0).expect("valid badge radius"),
-                ),
+                .border_radius(BorderRadius::all(999.0).expect("valid badge radius")),
         )
         .child(
             Padding::symmetric(5.0, 1.0)

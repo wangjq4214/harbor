@@ -2,10 +2,11 @@
 
 **Status:** Active
 **Date:** 2026-12-23
-**Applies to:** `crates/harbor-config/src/shells.rs`, `crates/harbor-config/src/profiles.rs`, `crates/harbor-config/src/parse.rs`
+**Applies to:** `crates/harbor-config/src/shells.rs`, `crates/harbor-config/src/profiles.rs`, `crates/harbor-config/src/parse.rs`, `crates/harbor-config/src/parse/shell.rs`
 **Enforced by:** `crates/harbor-config/tests/shells.rs`, `crates/harbor-config/tests/profiles.rs`, `crates/harbor-config/tests/live_candidates.rs`
 **Revisit when:** [shells.<id>] becomes directly launchable in Profile Chooser or permits shell-to-shell chaining.
 **Extends:** [ADR 0062](./0062-watched-reload-and-new-session-launch-settings.md), [ADR 0106](./0106-independent-session-profiles-and-explicit-osc7-launch-policy.md).
+**Note (2026-12-30):** `ShellLaunchPolicy`, `resolve_shell_launch`, and `parse_shell` moved from `crates/harbor-config/src/parse.rs` into `crates/harbor-config/src/parse/shell.rs` (re-exported from `parse.rs`).
 
 ## Context
 

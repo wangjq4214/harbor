@@ -162,10 +162,6 @@ impl InstallKind {
         matches!(self, Self::Msi { .. })
     }
 
-    pub fn is_portable(&self) -> bool {
-        matches!(self, Self::Portable { .. })
-    }
-
     pub fn uses_portable_zip_asset(&self) -> bool {
         !self.is_msi()
     }

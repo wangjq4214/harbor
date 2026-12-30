@@ -2,17 +2,12 @@
 
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource, PaneCommand, PaneLayoutPreset},
-    pane_drag::{PANE_DRAG_THRESHOLD_DP, PaneDockSide, PaneDropTarget},
-    tab_manager::{PaneBinding, PaneId},
-    tab_view::TabFocusPolicy,
+    pane::drag::{PANE_DRAG_THRESHOLD_DP, PaneDockSide, PaneDropTarget},
+    tab_model::{PaneBinding, PaneId},
+    tab_rail::view::TabFocusPolicy,
     workspace::{ResolvedAppearance, ResolvedAppearancePreset, WorkspaceUiController},
 };
-use harbor_widget::{
-    Align, Alignment2D, Border, BorderRadius, BoxDecoration, BuildCx, ClipBehavior, Color,
-    Component, ComponentExt as _, CrossAxisAlignment, CursorShape, DecoratedBox, DragRecognizer,
-    Expanded, FlexOptions, Icon, IconButton, Insets, LucideIcon, MouseRegion, Padding, Portal, Row,
-    Separator, Signal, Size, SizedBox, SpringSpec, TextLabel, Tooltip, TransitionSpec, View,
-};
+use harbor_widget::prelude::*;
 
 use super::{shortcut_tooltip, viewport_layout_observer};
 use crate::appearance::{
@@ -40,55 +35,7 @@ struct QuickLayoutButtonSpec {
     label: &'static str,
 }
 
-const LAYOUT_BUTTONS_2: &[QuickLayoutButtonSpec] = &[
-    QuickLayoutButtonSpec {
-        preset: PaneLayoutPreset::Equalize,
-        icon: LucideIcon::Equal,
-        slug: "equalize",
-        label: "Equalize pane splits",
-    },
-    QuickLayoutButtonSpec {
-        preset: PaneLayoutPreset::Columns,
-        icon: LucideIcon::Columns2,
-        slug: "columns",
-        label: "Layout panes: Columns",
-    },
-    QuickLayoutButtonSpec {
-        preset: PaneLayoutPreset::Rows,
-        icon: LucideIcon::Rows2,
-        slug: "rows",
-        label: "Layout panes: Rows",
-    },
-];
-
-const LAYOUT_BUTTONS_3: &[QuickLayoutButtonSpec] = &[
-    QuickLayoutButtonSpec {
-        preset: PaneLayoutPreset::Equalize,
-        icon: LucideIcon::Equal,
-        slug: "equalize",
-        label: "Equalize pane splits",
-    },
-    QuickLayoutButtonSpec {
-        preset: PaneLayoutPreset::Columns,
-        icon: LucideIcon::Columns2,
-        slug: "columns",
-        label: "Layout panes: Columns",
-    },
-    QuickLayoutButtonSpec {
-        preset: PaneLayoutPreset::Rows,
-        icon: LucideIcon::Rows2,
-        slug: "rows",
-        label: "Layout panes: Rows",
-    },
-    QuickLayoutButtonSpec {
-        preset: PaneLayoutPreset::MainStack,
-        icon: LucideIcon::LayoutPanelLeft,
-        slug: "main-stack",
-        label: "Layout panes: Main and stack",
-    },
-];
-
-const LAYOUT_BUTTONS_4_TO_6: &[QuickLayoutButtonSpec] = &[
+const ALL_LAYOUT_BUTTONS: &[QuickLayoutButtonSpec] = &[
     QuickLayoutButtonSpec {
         preset: PaneLayoutPreset::Equalize,
         icon: LucideIcon::Equal,
@@ -121,13 +68,14 @@ const LAYOUT_BUTTONS_4_TO_6: &[QuickLayoutButtonSpec] = &[
     },
 ];
 
-fn quick_layout_buttons(pane_count: usize) -> &'static [QuickLayoutButtonSpec] {
-    match pane_count {
-        2 => LAYOUT_BUTTONS_2,
-        3 => LAYOUT_BUTTONS_3,
-        4..=6 => LAYOUT_BUTTONS_4_TO_6,
-        _ => &[],
-    }
+fn quick_layout_buttons(pane_count: usize) -> Vec<&'static QuickLayoutButtonSpec> {
+    ALL_LAYOUT_BUTTONS
+        .iter()
+        .filter(|spec| {
+            let (min, max) = spec.preset.pane_count_range();
+            (min..=max).contains(&pane_count)
+        })
+        .collect()
 }
 
 pub(super) fn pane_pill_expanded_width(pane_count: usize, pane_width: Option<f32>) -> (f32, bool) {

@@ -2,10 +2,11 @@
 
 **Status:** Active
 **Date:** 2026-09-29
-**Applies to:** `crates/harbor-terminal/src/primary_reflow.rs`, `crates/harbor-terminal/src/logical_content.rs`
+**Applies to:** `crates/harbor-terminal/src/primary_reflow.rs`, `crates/harbor-terminal/src/primary_reflow/pack.rs`, `crates/harbor-terminal/src/logical_content.rs`
 **Enforced by:** `crates/harbor-terminal/src/primary_reflow/tests.rs`
 **Revisit when:** Harbor adopts off-grid trailing-space retention for primary history and non-ConPTY lines.
 **Superseded by (Windows ConPTY live-primary tail retention only):** [ADR 0052](./0052-conpty-live-primary-producer-geometry-and-styled-tail-clipping.md), approved 2026-10-09. The historical completion status and history/non-ConPTY ordinary-tail policy remain unchanged.
+**Note (2026-12-30):** Ordinary trailing-space trimming and extent helpers moved from `primary_reflow.rs` into `crates/harbor-terminal/src/primary_reflow/pack.rs` with unchanged reflow semantics.
 
 ## Context
 

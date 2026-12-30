@@ -6,9 +6,9 @@ use std::path::PathBuf;
 
 use harbor_config::{
     AccessibilityOverride, AgentInvocation, AppearanceMode, AppearanceSettings, Color,
-    CursorSettings, EditorSettings, GpuPreference, GpuSettings, Palette, ProfileId,
-    ProjectEnvironment, ProjectRecipe, RawKeybinding, RawKeybindings, Rgba, SessionProfile,
-    ShellSettings, UnfocusedCursorStyle,
+    CursorSettings, Diagnostic, DiagnosticLevel, EditorSettings, FontSettings, GpuPreference,
+    GpuSettings, Palette, ProfileId, ProjectEnvironment, ProjectRecipe, RawKeybinding,
+    RawKeybindings, Rgba, SessionProfile, ShellSettings, UiFontSettings, UnfocusedCursorStyle,
 };
 use harbor_terminal::events::{CommandStatus, ProgramStatusKind, ProgressState};
 use harbor_terminal::graphics::{
@@ -811,6 +811,29 @@ impl Decode for ProfileId {
         ProfileId::new(raw).ok_or_else(|| IpcError::Codec("invalid ProfileId".to_owned()))
     }
 }
+
+impl_struct_codec!(UiFontSettings {
+    family: Option<String>,
+    size: f32,
+    fallback: Vec<String>,
+});
+
+impl_struct_codec!(FontSettings {
+    family: Option<String>,
+    size: f32,
+    fallback: Vec<String>,
+    ui: UiFontSettings,
+});
+
+impl_enum_codec!(DiagnosticLevel, "DiagnosticLevel" {
+    0 => Warning,
+    1 => Error,
+});
+
+impl_struct_codec!(Diagnostic {
+    level: DiagnosticLevel,
+    message: String,
+});
 
 impl_struct_codec!(EditorSettings {
     program: String,

@@ -7,7 +7,7 @@ use crate::render::text::sequence_tests::test_gpu;
 fn hot_path_sequence_allocation_measurements() {
     let (device, queue) = test_gpu();
     let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
-    let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
+    let fonts = crate::render::load_system_fonts(&harbor_config::FontSettings {
         family: Some("Consolas".into()),
         size: 16.0,
         ..harbor_config::FontSettings::default()

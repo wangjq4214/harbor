@@ -4,8 +4,8 @@ use harbor_terminal::ext::safe_preview_line;
 use harbor_widget::ext::{
     BoxConstraints, Primitive, PrimitiveLeaf, TextMetrics, WrappedLineRow, wrap_lines_to_width,
 };
+use harbor_widget::prelude::*;
 use harbor_widget::runtime::DEFAULT_TEXT_METRICS;
-use harbor_widget::{Color, LineNumberedTextView, Point, Rect, ScrollController, Size};
 
 type PreviewRow = WrappedLineRow;
 type PreviewContent = LineNumberedTextView;
@@ -54,7 +54,9 @@ fn preview_content_paints_gutter_divider_alternating_row_tint_and_line_numbers()
 
     let row_tints: Vec<_> = prims
         .iter()
-        .filter(|p| matches!(p, Primitive::Quad { paint: harbor_widget::Paint::Solid(color), .. } if *color == tint))
+        .filter(
+            |p| matches!(p, Primitive::Quad { paint: Paint::Solid(color), .. } if *color == tint),
+        )
         .collect();
     // 4 visual rows (0: "first", 1: "abcdefghij", 2: "1234567890" [cont], 3: "third")
     // Odd visual rows are indices 1 and 3 -> 2 alternating row tints.

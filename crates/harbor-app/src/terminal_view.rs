@@ -3,33 +3,37 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use harbor_terminal::ext::{
-    implicit_url_at, is_scrollbar_thumb_hit, osc8_hyperlink_at, visible_cell_at_position,
-};
+use harbor_terminal::TerminalSize;
+use harbor_terminal::ext::is_scrollbar_thumb_hit;
 use harbor_terminal::input::{
-    InputModes, MouseEncoding, MouseTrackingMode, TerminalEvent, TerminalFocusEvent,
-    TerminalModifiers, TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
+    MouseTrackingMode, TerminalEvent, TerminalFocusEvent, TerminalPointerButton,
+    TerminalPointerPhase,
 };
 use harbor_terminal::render::{
     RenderTarget, RenderViewport, TerminalGpuAccess, TerminalRenderPipeline, TextMetrics,
-    VisibleSelection,
 };
+#[cfg(test)]
 use harbor_terminal::snapshot::DirtyRange;
-use harbor_terminal::{TerminalSize, TerminalSnapshot};
-use harbor_widget::effects::{CursorShape, ImeEffect};
+use harbor_widget::effects::ImeEffect;
 use harbor_widget::ext::{
-    EventCtx, EventHandled, ExternalCursorFn, ExternalDamageFn, ExternalDrawContext,
-    ExternalDrawFn, ExternalDrawId, ExternalImeFn, ExternalInputFn, ExternalScheduleDemand,
-    ExternalScheduleFn, ExternalSurface, ExternalUnmountFn, FocusEvent, Key, KeyboardEvent,
-    PointerBoundaryKind, PointerPhase, ScissorRect, UiEvent, Viewport,
+    EventHandled, ExternalCursorFn, ExternalDamageFn, ExternalDrawContext, ExternalDrawFn,
+    ExternalDrawId, ExternalImeFn, ExternalInputFn, ExternalScheduleDemand, ExternalScheduleFn,
+    ExternalSurface, ExternalUnmountFn, FocusEvent, PointerBoundaryKind, PointerPhase, UiEvent,
+    Viewport,
 };
-use harbor_widget::layout::{Point, Rect, Size};
+use harbor_widget::prelude::{Point, Rect, Size};
 
+mod damage;
 mod draw;
+mod hover;
 mod input_map;
 mod remote;
 
+use damage::compute_remote_damage;
 use draw::{RemoteDrawInput, draw_remote_projection};
+#[cfg(test)]
+use hover::evaluate_hover;
+use hover::{TerminalHoverState, notify_hover_change, remote_move_context, update_hover_for_event};
 use input_map::wakes_redraw_for_routed_input;
 pub(crate) use input_map::{gate_suppresses_event, terminal_event_from_ui_event};
 pub use remote::RemoteTerminalHandle;
@@ -127,306 +131,6 @@ struct RemoteBackend {
     on_event: Arc<dyn Fn(TerminalEvent) + Send + Sync>,
     on_ack: Arc<dyn Fn(u64) + Send + Sync>,
     on_request_sync: Arc<dyn Fn() + Send + Sync>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct SentPointerMove {
-    pointer_id: u64,
-    cell: (usize, usize),
-    modifiers: TerminalModifiers,
-    button: TerminalPointerButton,
-    view_offset: usize,
-    scroll_count: usize,
-    history_start: u64,
-    mouse_tracking: MouseTrackingMode,
-    mouse_encoding: MouseEncoding,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct RemoteMoveContext {
-    rows: usize,
-    cols: usize,
-    view_offset: usize,
-    scroll_count: usize,
-    history_start: u64,
-    input_modes: InputModes,
-    viewport: RenderViewport,
-    scale: f32,
-}
-
-fn remote_move_context(handle: &RemoteTerminalHandle) -> Option<RemoteMoveContext> {
-    let state = handle.state.lock().ok()?;
-    let (Some((_, proj, _)), Some((viewport, scale))) =
-        (state.projection.as_ref(), state.last_viewport)
-    else {
-        return None;
-    };
-    Some(RemoteMoveContext {
-        rows: proj.snapshot.rows,
-        cols: proj.snapshot.cols,
-        view_offset: proj.snapshot.view_offset,
-        scroll_count: proj.snapshot.scroll_count,
-        history_start: proj.snapshot.history_start,
-        input_modes: proj.snapshot.input_modes,
-        viewport,
-        scale,
-    })
-}
-
-/// Tracks transient link-hover feedback (pointer cursor and hover underline spans)
-/// independently of terminal screen attributes, plus client-side pointer-move filtering.
-#[derive(Default)]
-struct TerminalHoverState {
-    last_position: Option<(f32, f32)>,
-    ctrl_held: bool,
-    pointer_down: bool,
-    captured_pointer: Option<u64>,
-    scrollbar_drag: bool,
-    last_sent_move: Option<SentPointerMove>,
-    cursor: Option<CursorShape>,
-    underline_spans: Vec<DirtyRange>,
-}
-
-impl TerminalHoverState {
-    fn clear_feedback(&mut self) -> bool {
-        self.cursor = None;
-        if self.underline_spans.is_empty() {
-            false
-        } else {
-            self.underline_spans.clear();
-            true
-        }
-    }
-
-    fn clear_all(&mut self) -> bool {
-        self.last_position = None;
-        self.ctrl_held = false;
-        self.pointer_down = false;
-        self.captured_pointer = None;
-        self.scrollbar_drag = false;
-        self.last_sent_move = None;
-        self.clear_feedback()
-    }
-
-    fn should_forward_pointer_move(
-        &mut self,
-        move_ctx: Option<RemoteMoveContext>,
-        pointer: TerminalPointerEvent,
-    ) -> bool {
-        let Some(ctx) = move_ctx else {
-            self.last_sent_move = None;
-            return true;
-        };
-        let dragging = self.captured_pointer.is_some() || self.pointer_down;
-        let mouse_tracking = ctx.input_modes.mouse_tracking;
-        let mouse_encoding = ctx.input_modes.mouse_encoding();
-        let suppressed = match mouse_tracking {
-            MouseTrackingMode::Disabled => !dragging,
-            MouseTrackingMode::Button => true,
-            MouseTrackingMode::ButtonMotion => !dragging,
-            MouseTrackingMode::AnyMotion => false,
-        };
-        if suppressed {
-            self.last_sent_move = None;
-            return false;
-        }
-        if (mouse_tracking != MouseTrackingMode::Disabled
-            && mouse_encoding == MouseEncoding::SgrPixel)
-            || (mouse_tracking == MouseTrackingMode::Disabled && self.scrollbar_drag)
-        {
-            self.last_sent_move = None;
-            return true;
-        }
-        let Some(cell) = visible_cell_at_position(
-            pointer.position,
-            ctx.scale,
-            ctx.rows,
-            ctx.cols,
-            &ctx.viewport,
-        ) else {
-            self.last_sent_move = None;
-            return true;
-        };
-        let key = SentPointerMove {
-            pointer_id: pointer.pointer_id,
-            cell,
-            modifiers: pointer.modifiers,
-            button: pointer.button,
-            view_offset: ctx.view_offset,
-            scroll_count: ctx.scroll_count,
-            history_start: ctx.history_start,
-            mouse_tracking,
-            mouse_encoding,
-        };
-        if self.last_sent_move == Some(key) {
-            return false;
-        }
-        self.last_sent_move = Some(key);
-        true
-    }
-
-    fn set_feedback(
-        &mut self,
-        cursor: Option<CursorShape>,
-        underline_spans: Vec<DirtyRange>,
-    ) -> bool {
-        self.cursor = cursor;
-        if self.underline_spans != underline_spans {
-            self.underline_spans = underline_spans;
-            true
-        } else {
-            false
-        }
-    }
-}
-
-fn evaluate_hover(
-    snapshot: &TerminalSnapshot,
-    sticky_rows: usize,
-    viewport: RenderViewport,
-    input_scale: f32,
-    position: (f32, f32),
-    ctrl_held: bool,
-) -> (Option<CursorShape>, Vec<DirtyRange>) {
-    if snapshot.input_modes.mouse_tracking != MouseTrackingMode::Disabled {
-        return (None, Vec::new());
-    }
-    let Some((row, col)) = visible_cell_at_position(
-        position,
-        input_scale,
-        snapshot.rows,
-        snapshot.cols,
-        &viewport,
-    ) else {
-        return (None, Vec::new());
-    };
-    if row < sticky_rows {
-        return (None, Vec::new());
-    }
-    if osc8_hyperlink_at(snapshot, row, col).is_some() {
-        return (Some(CursorShape::Pointer), Vec::new());
-    }
-    if ctrl_held && let Some(matched) = implicit_url_at(snapshot, row, col) {
-        let visible_spans = matched
-            .spans
-            .into_iter()
-            .filter(|span| span.row >= sticky_rows)
-            .collect();
-        return (Some(CursorShape::Pointer), visible_spans);
-    }
-    (None, Vec::new())
-}
-
-fn evaluate_remote_hover(
-    handle: &RemoteTerminalHandle,
-    position: (f32, f32),
-    ctrl_held: bool,
-) -> (Option<CursorShape>, Vec<DirtyRange>) {
-    let Ok(state) = handle.state.lock() else {
-        return (None, Vec::new());
-    };
-    let (Some((_, proj, _)), Some((viewport, scale))) =
-        (state.projection.as_ref(), state.last_viewport)
-    else {
-        return (None, Vec::new());
-    };
-    let sticky_rows = proj.sticky_prompt.as_ref().map_or(0, |h| h.row_count());
-    evaluate_hover(
-        &proj.snapshot,
-        sticky_rows,
-        viewport,
-        scale,
-        position,
-        ctrl_held,
-    )
-}
-
-fn recompute_hover(
-    hover: &Mutex<TerminalHoverState>,
-    handle: &RemoteTerminalHandle,
-    position: (f32, f32),
-    ctrl_held: bool,
-) -> bool {
-    let (cursor, spans) = evaluate_remote_hover(handle, position, ctrl_held);
-    hover
-        .lock()
-        .is_ok_and(|mut h| h.set_feedback(cursor, spans))
-}
-
-fn update_hover_for_event(
-    hover: &Mutex<TerminalHoverState>,
-    handle: &RemoteTerminalHandle,
-    event: &UiEvent,
-) -> Option<bool> {
-    let changed = match event {
-        UiEvent::Pointer(p) => {
-            let Ok(mut h) = hover.lock() else {
-                return None;
-            };
-            h.ctrl_held = p.modifiers.ctrl;
-            match p.phase {
-                PointerPhase::Down => {
-                    h.pointer_down = true;
-                    h.last_position = Some((p.position.x, p.position.y));
-                    h.clear_feedback()
-                }
-                PointerPhase::Cancel => {
-                    h.pointer_down = false;
-                    h.clear_feedback()
-                }
-                PointerPhase::Up => {
-                    h.pointer_down = false;
-                    h.last_position = Some((p.position.x, p.position.y));
-                    let ctrl = h.ctrl_held;
-                    drop(h);
-                    recompute_hover(hover, handle, (p.position.x, p.position.y), ctrl)
-                }
-                PointerPhase::Move => {
-                    h.last_position = Some((p.position.x, p.position.y));
-                    if h.pointer_down {
-                        h.clear_feedback()
-                    } else {
-                        let ctrl = h.ctrl_held;
-                        drop(h);
-                        recompute_hover(hover, handle, (p.position.x, p.position.y), ctrl)
-                    }
-                }
-                PointerPhase::WheelLine { .. } | PointerPhase::WheelPixel { .. } => {
-                    h.clear_feedback()
-                }
-            }
-        }
-        UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers, .. })
-        | UiEvent::Keyboard(KeyboardEvent::KeyUp { key, modifiers, .. }) => {
-            let is_ctrl_key = matches!(key, Key::ControlLeft | Key::ControlRight);
-            let is_down = matches!(event, UiEvent::Keyboard(KeyboardEvent::KeyDown { .. }));
-            let next_ctrl = if is_ctrl_key { is_down } else { modifiers.ctrl };
-            let Ok(mut h) = hover.lock() else {
-                return None;
-            };
-            if h.ctrl_held != next_ctrl || is_ctrl_key {
-                h.ctrl_held = next_ctrl;
-                if !h.pointer_down
-                    && let Some(pos) = h.last_position
-                {
-                    drop(h);
-                    recompute_hover(hover, handle, pos, next_ctrl)
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
-        }
-        UiEvent::Focus(FocusEvent::Lost) => hover.lock().is_ok_and(|mut h| h.clear_all()),
-        _ => false,
-    };
-    Some(changed)
-}
-
-fn notify_hover_change(handle: &RemoteTerminalHandle, ctx: &mut EventCtx) {
-    handle.mark_dirty();
-    ctx.invalidate_paint();
 }
 
 /// Component that owns the widget draw id and embeds a remote terminal projection via [`ExternalSurface`].
@@ -630,139 +334,7 @@ impl TerminalWidgetBridge {
             if damage_retired.load(Ordering::Acquire) || id != draw_id {
                 return None;
             }
-            let full = context.scissor_rect();
-            if full.is_empty() {
-                return None;
-            }
-            let target = render_target_from_context(context);
-            let Ok(renderer_guard) = damage_renderer.try_lock() else {
-                return Some(full);
-            };
-            let renderer = renderer_guard.as_ref()?;
-            let Ok(state) = damage_handle.state.try_lock() else {
-                return Some(full);
-            };
-            let &(update_id, ref projection, _) = state.projection.as_ref()?;
-            let blink_visible = state.blink_visible_at(std::time::Instant::now());
-            let metrics = *renderer.metrics();
-            let viewport = RenderViewport::from_target(target, &metrics);
-            let grid_changed = renderer.grid_size()
-                != (TerminalSize {
-                    rows: projection.snapshot.rows,
-                    cols: projection.snapshot.cols,
-                });
-            let viewport_changed = state.last_viewport != Some((viewport, target.scale_factor));
-            let scale_changed = renderer.raster_scale() != target.scale_factor;
-            let blink_changed = state.last_blink_visible != Some(blink_visible);
-            let focused_changed = state.last_focused != Some(state.focused);
-            let update_changed = state.last_prepared_update_id != Some(update_id);
-            let next_visible_selection = projection
-                .selection
-                .and_then(|bounds| VisibleSelection::from_snapshot(&projection.snapshot, bounds));
-            let selection_changed = next_visible_selection != state.last_visible_selection;
-            let has_overlay =
-                projection.preedit.is_some() || !projection.image_placements.is_empty();
-            let overlay_active = has_overlay || state.last_had_overlay;
-            if !update_changed
-                && !grid_changed
-                && !viewport_changed
-                && !scale_changed
-                && !blink_changed
-                && !focused_changed
-                && !state.dirty
-                && !state.aux_dirty
-                && !renderer.has_pending_decoration_update()
-            {
-                return None;
-            }
-            if grid_changed
-                || viewport_changed
-                || scale_changed
-                || focused_changed
-                || state.aux_dirty
-                || state.unprepared_updates > 1
-                || renderer.has_pending_decoration_update()
-                || overlay_active
-                || (state.dirty && !update_changed)
-            {
-                return Some(full);
-            }
-            let mut dirty_box: Option<ScissorRect> = None;
-            let mut expand_row = |row: usize, start_col: usize, end_col: usize| {
-                let x0 = (target.allocation_origin.0
-                    + viewport.padding
-                    + start_col as f32 * viewport.cell_width)
-                    .floor()
-                    .max(0.0) as u32;
-                let y0 = (target.allocation_origin.1
-                    + viewport.padding
-                    + row as f32 * viewport.line_height)
-                    .floor()
-                    .max(0.0) as u32;
-                let x1 = (target.allocation_origin.0
-                    + viewport.padding
-                    + end_col.max(start_col + 1) as f32 * viewport.cell_width)
-                    .ceil()
-                    .max(0.0) as u32;
-                let y1 = (target.allocation_origin.1
-                    + viewport.padding
-                    + (row + 1) as f32 * viewport.line_height)
-                    .ceil()
-                    .max(0.0) as u32;
-                let rect = ScissorRect::new(x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))
-                    .intersect(&full);
-                if !rect.is_empty() {
-                    dirty_box = Some(match dirty_box {
-                        Some(prev) => prev.union(&rect),
-                        None => rect,
-                    });
-                }
-            };
-            let max_row = projection.snapshot.rows.saturating_sub(1);
-            let max_col = projection.snapshot.cols.saturating_sub(1);
-            let cursor = (
-                projection.snapshot.cursor_x.min(max_col),
-                projection.snapshot.cursor_y.min(max_row),
-            );
-            let cursor_moved = state.last_cursor != Some(cursor);
-            if blink_changed || cursor_moved {
-                expand_row(cursor.1, cursor.0, cursor.0 + 1);
-                if let Some((old_cx, old_cy)) = state.last_cursor
-                    && (old_cx, old_cy) != cursor
-                {
-                    let ox = old_cx.min(max_col);
-                    let oy = old_cy.min(max_row);
-                    expand_row(oy, ox, ox + 1);
-                }
-            }
-            if update_changed {
-                match &projection.damage {
-                    harbor_terminal::UpdateDamage::Ranges(ranges) => {
-                        for r in ranges {
-                            if r.start_col < r.end_col {
-                                expand_row(r.row, r.start_col, r.end_col);
-                            }
-                        }
-                    }
-                    harbor_terminal::UpdateDamage::FullUpload => return Some(full),
-                }
-            }
-            if selection_changed {
-                let mut sel_ranges = Vec::new();
-                VisibleSelection::push_delta_dirty_ranges(
-                    state.last_visible_selection,
-                    next_visible_selection,
-                    projection.snapshot.rows,
-                    projection.snapshot.cols,
-                    &mut sel_ranges,
-                );
-                for r in sel_ranges {
-                    if r.start_col < r.end_col {
-                        expand_row(r.row, r.start_col, r.end_col);
-                    }
-                }
-            }
-            dirty_box
+            compute_remote_damage(&damage_handle, &damage_renderer, context)
         });
 
         let input_retired = Arc::clone(&retired);

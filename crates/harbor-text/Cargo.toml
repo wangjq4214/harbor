@@ -4,7 +4,6 @@ version = "0.2.4"
 edition = "2024"
 
 [dependencies]
-harbor-config = { workspace = true }
 anyhow = { workspace = true }
 hashbrown = { workspace = true }
 tracing = { workspace = true }

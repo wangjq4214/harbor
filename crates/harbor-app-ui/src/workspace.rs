@@ -12,19 +12,18 @@ use crate::{
 };
 
 use harbor_app::{
-    command::{AppCommand, AppCommandRequest, CommandSource, PaneCommand, ResolvedKeybindings},
-    pane_layout::PaneLayout,
-    popups::{ActivePopupRef, PopupSlot},
-    tab_view::TabFocusPolicy,
+    command::{
+        AppCommand, AppCommandRequest, CommandSource, PaneCommand, ResolvedKeybindings,
+        command_shortcut_outcome,
+    },
+    overlay::popups::{ActivePopupRef, PopupSlot},
+    pane::layout::PaneLayout,
+    tab_rail::view::TabFocusPolicy,
     terminal_view::{TerminalWidgetBridge, terminal_widget, terminal_widget_with_focus},
     workspace::{MainWindowRootInputs, ResolvedAppearance, WorkspaceUiController},
 };
-use harbor_widget::{
-    ActionHandler, ActionOutcome, Align, Alignment2D, Border, BuildCx, ClipBehavior, Color,
-    Component, ComponentExt as _, CrossAxisAlignment, DecoratedBox, Expanded, FocusScope, Icon,
-    IconButton, Insets, KeyChord, LayoutObserver, LucideIcon, Modifiers, Padding, Row, ShortcutMap,
-    Signal, Size, SplitPane, Stack, TextLabel, ThemeProvider, Tooltip, View, ext::Key,
-};
+use harbor_widget::ext::Key;
+use harbor_widget::prelude::*;
 
 mod pane_overlays;
 #[cfg(test)]
@@ -44,10 +43,12 @@ pub fn tab_workspace(
     controller: WorkspaceUiController,
     backdrop_available: bool,
 ) -> impl Component {
-    main_window_root(MainWindowRootInputs::new(
-        controller,
+    controller.set_backdrop(
         backdrop_available,
         harbor_config::WindowBackdropStyle::default().fallback,
+    );
+    main_window_root(MainWindowRootInputs::new(
+        controller,
         harbor_app::command::resolve_keybindings(&harbor_config::RawKeybindings::default())
             .keybindings,
     ))
@@ -72,12 +73,12 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
     let active_broadcast = active_tab.is_some_and(|tab| tab.broadcast_input);
     let active_maximized = active_tab.is_some_and(|tab| tab.maximized);
     let active_pane_count = active_tab.map_or(0, |tab| tab.pane_count);
-    let effective_backdrop = props.backdrop_available && !resolved_appearance.opaque_surfaces();
+    let effective_backdrop = state.backdrop_available && !resolved_appearance.opaque_surfaces();
     let effective_fallback = if resolved_appearance.preset
         == harbor_app::workspace::ResolvedAppearancePreset::Dark
         && !resolved_appearance.opaque_surfaces()
     {
-        props.backdrop_fallback
+        state.backdrop_fallback
     } else {
         tokens.window_backdrop_fallback
     };
@@ -97,19 +98,17 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
     let action_controller = props.controller.clone();
     let action_bridge = active_bridge.clone();
     let actions = ActionHandler::new(move |command| {
-        let sp = action_controller.scratchpad();
-        let (search_open, command_bridge) = if sp.is_expanded() {
-            (
-                sp.is_search_open(),
-                sp.bridge().or_else(|| action_bridge.clone()),
-            )
-        } else {
-            (main_search_open, action_bridge.clone())
-        };
+        let (command_bridge, search_open) =
+            action_controller.active_command_target(action_bridge.as_ref(), main_search_open);
         let outcome = command_bridge
             .as_ref()
             .map_or(ActionOutcome::Consumed, |bridge| {
-                command_outcome(command, bridge, search_open)
+                command_shortcut_outcome(
+                    command,
+                    bridge.has_non_empty_selection(),
+                    bridge.is_alt_screen(),
+                    search_open,
+                )
             });
         if outcome == ActionOutcome::Consumed {
             action_dispatcher.dispatch(AppCommandRequest::shortcut(command));
@@ -341,7 +340,7 @@ pub(crate) fn viewport_layout_observer(viewport: Signal<Size>) -> LayoutObserver
     })
 }
 
-struct StatusPillSpec<'a> {
+struct StatusPillSpec {
     panel_key: &'static str,
     glass: GlassAppearance,
     icon: LucideIcon,
@@ -355,14 +354,13 @@ struct StatusPillSpec<'a> {
     action_tooltip: Option<String>,
     action_focusable: bool,
     command: AppCommand,
-    _marker: std::marker::PhantomData<&'a ()>,
 }
 
 fn workspace_status_pill(
     cx: &mut BuildCx,
     controller: &WorkspaceUiController,
     appearance: ResolvedAppearance,
-    spec: StatusPillSpec<'_>,
+    spec: StatusPillSpec,
 ) -> View {
     let tokens = ProductTokens::resolve(appearance);
     let tooltip_style = GlassAppearance::tooltip_for(appearance);
@@ -397,7 +395,7 @@ fn workspace_status_pill(
                 .glass_panel()
                 .padding(Insets::trbl(3.0, 6.0, 3.0, 12.0))
                 .keyed(spec.panel_key)
-            => Row::with_options(harbor_widget::FlexOptions {
+            => Row::with_options(FlexOptions {
                 gap: 8.0,
                 cross_axis_alignment: CrossAxisAlignment::Center,
                 ..Default::default()
@@ -448,7 +446,6 @@ fn maximized_status_pill(
             action_tooltip: Some(restore_tooltip),
             action_focusable: false,
             command: AppCommand::Pane(PaneCommand::Maximize),
-            _marker: std::marker::PhantomData,
         },
     )
 }
@@ -479,7 +476,6 @@ fn broadcast_warning_banner(
             action_tooltip: None,
             action_focusable: true,
             command: AppCommand::Pane(PaneCommand::ToggleBroadcastInput),
-            _marker: std::marker::PhantomData,
         },
     )
 }
@@ -513,7 +509,7 @@ fn terminal_panel(
     let maximize_shortcut = bindings.format_first_shortcut(AppCommand::Pane(PaneCommand::Maximize));
     let show_pane_pill = active_pane_count > 1 && !active_maximized;
     harbor_widget::view! {
-        Expanded::new() => harbor_widget::Column::new() => {
+        Expanded::new() => Column::new() => {
             Expanded::new().keyed("terminal-surface") => Stack::new() => {
                 if let Some(layout) = layout {
                     build_pane_layout(
@@ -533,7 +529,7 @@ fn terminal_panel(
                         => terminal_widget(active_bridge)
                             .focus_handle(controller.workspace_terminal_focus());
                 } else {
-                    harbor_widget::SizedBox::new(harbor_widget::layout::Size::ZERO);
+                    SizedBox::new(Size::ZERO);
                 }
                 if active_maximized {
                     maximized_status_pill(
@@ -628,23 +624,6 @@ fn shortcuts(keybindings: &ResolvedKeybindings) -> ShortcutMap<AppCommand> {
         .fold(ShortcutMap::new(), |shortcuts, (chord, command)| {
             shortcuts.bind(chord, command)
         })
-}
-
-fn command_outcome(
-    command: AppCommand,
-    bridge: &TerminalWidgetBridge,
-    search_open: bool,
-) -> ActionOutcome {
-    match command {
-        AppCommand::CopyOrInterrupt if !bridge.has_non_empty_selection() => {
-            ActionOutcome::PassThrough
-        }
-        cmd if cmd.requires_search_open() && !search_open => ActionOutcome::PassThrough,
-        cmd if cmd.requires_primary_screen() && bridge.is_alt_screen() => {
-            ActionOutcome::PassThrough
-        }
-        _ => ActionOutcome::Consumed,
-    }
 }
 
 #[derive(Clone, Copy)]

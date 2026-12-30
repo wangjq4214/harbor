@@ -3,7 +3,6 @@ use super::palette_support::*;
 use super::*;
 use harbor_app::{QuickSaveDraft, command::CommandSource};
 use harbor_config::{ProfileId, SessionProfile, ShellSettings};
-use harbor_widget::layout::Size;
 
 fn draft() -> QuickSaveDraft {
     QuickSaveDraft {
@@ -220,7 +219,7 @@ fn quick_save_environment_segments_have_spaced_neutral_glass_hover_and_no_extra_
             .find_map(|item| match item.primitive {
                 Primitive::Quad {
                     rect: actual,
-                    paint: harbor_widget::Paint::Solid(color),
+                    paint: Paint::Solid(color),
                     ..
                 } if actual == rect => Some(color),
                 _ => None,
@@ -1058,7 +1057,7 @@ fn quick_save_design_roles_separate_checks_actions_and_field_groups() {
             .find_map(|item| match item.primitive {
                 Primitive::Quad {
                     rect: surface,
-                    paint: harbor_widget::Paint::Solid(color),
+                    paint: Paint::Solid(color),
                     ..
                 } if surface == rect => Some(color),
                 _ => None,
@@ -1231,7 +1230,7 @@ fn quick_save_naming_is_stable_and_uses_shared_notifications_and_search_icon_fee
                 item.primitive,
                 Primitive::Quad {
                     rect,
-                    paint: harbor_widget::Paint::Solid(color),
+                    paint: Paint::Solid(color),
                     ..
                 } if rect == button && color.a > 0.0
             )
@@ -1416,7 +1415,7 @@ fn quick_save_small_window_write_error_does_not_starve_the_body() {
         submission.generation,
         Err("Synthetic write conflict. ".repeat(12)),
     );
-    runtime.set_viewport(harbor_widget::renderer::Viewport::new(280, 180, 1.0));
+    runtime.set_viewport(Viewport::new(280, 180, 1.0));
     runtime.update(Instant::now());
     let body = keyed_rect(&runtime, "review-body");
     let footer = keyed_rect(&runtime, "review-footer");

@@ -7,7 +7,7 @@ use harbor_terminal::render::{
     RenderTarget, RenderViewport, TerminalGpuAccess, TerminalRenderPipeline,
 };
 use harbor_terminal::{TerminalProjection, TerminalSize};
-use harbor_widget::ext::ExternalDrawMode;
+use harbor_widget::ext::{ExternalDrawMode, RenderPass};
 
 use super::remote::RemoteTerminalHandle;
 
@@ -74,7 +74,7 @@ pub(super) fn draw_remote_projection<'pass>(
     renderer: &mut TerminalRenderPipeline,
     gpu: TerminalGpuAccess<'_>,
     target: RenderTarget,
-    pass: &mut wgpu::RenderPass<'pass>,
+    pass: &mut RenderPass<'pass>,
     mode: ExternalDrawMode,
 ) {
     let RemoteDrawInput {

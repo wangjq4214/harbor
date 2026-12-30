@@ -140,7 +140,7 @@ fn idle_notification_expiry_removes_glass_without_changing_terminal_focus_or_all
             .any(|item| matches!(
                 item.primitive,
                 Primitive::Glass { spec, .. }
-                    if spec.variant() == harbor_widget::GlassVariant::Regular
+                    if spec.variant() == GlassVariant::Regular
             ))
     );
     assert_eq!(terminal_surface_rect(&runtime), allocation);

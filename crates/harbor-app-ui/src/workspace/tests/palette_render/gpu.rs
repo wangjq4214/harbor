@@ -476,11 +476,11 @@ fn quick_save_review_pixels_match_palette_glass_without_dimming_the_window() {
                     true,
                 )
                 .panel(cx, content);
-                let aligned = Align::new(harbor_widget::Alignment2D::new(
-                    harbor_widget::PositionAlignment::Center,
-                    harbor_widget::PositionAlignment::Start,
+                let aligned = Align::new(Alignment2D::new(
+                    PositionAlignment::Center,
+                    PositionAlignment::Start,
                 ))
-                .insets(harbor_widget::Insets::all(12.0))
+                .insets(Insets::all(12.0))
                 .unwrap()
                 .child(glass)
                 .build(cx);
@@ -533,7 +533,6 @@ fn quick_save_review_pixels_match_palette_glass_without_dimming_the_window() {
 #[ignore = "GPU pixel acceptance; run explicitly with --ignored --nocapture"]
 fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press() {
     use crate::appearance::design_system::{self as design, ControlRole};
-    use harbor_widget::{SegmentedControl, Theme, ThemeProvider, signal::Signal};
     let (device, queue) = crate::test_gpu::device();
     for &(scale, format) in DPI_FORMAT_MATRIX {
         {
@@ -563,7 +562,7 @@ fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press()
                 Stack::new()
                     .push_child(View::leaf(TestBackdrop))
                     .push_child(
-                        Align::new(harbor_widget::Alignment2D::CENTER).child(
+                        Align::new(Alignment2D::CENTER).child(
                             ConstrainedBox::new()
                                 .min_width(480.0)
                                 .max_width(480.0)
@@ -585,7 +584,7 @@ fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press()
                 .filter_map(|item| match item.primitive {
                     Primitive::Quad {
                         rect,
-                        paint: harbor_widget::Paint::Solid(color),
+                        paint: Paint::Solid(color),
                         ..
                     } if color.a > 0.0 && rect.size().height < 40.0 => Some(rect),
                     _ => None,
@@ -711,7 +710,7 @@ fn segmented_selection_and_hover_pixels_are_local_glass_with_no_separate_press()
 #[test]
 #[ignore = "GPU pixel acceptance; run explicitly with --ignored --nocapture"]
 fn confirmation_overlay_pixels_render_glass_warning_icon_inset_preview_and_focus_at_multiple_dpi() {
-    use harbor_app::confirmation::{ConfirmationOverlayState, ConfirmationRequest};
+    use harbor_app::overlay::confirmation::{ConfirmationOverlayState, ConfirmationRequest};
     let (device, queue) = crate::test_gpu::device();
     for (request_index, request) in [
         ConfirmationRequest::paste(
@@ -764,7 +763,7 @@ fn confirmation_overlay_pixels_render_glass_warning_icon_inset_preview_and_focus
                     let appearance = harbor_app::workspace::ResolvedAppearance::default();
                     let theme = crate::appearance::design_system::theme_for(cx.theme(), appearance);
                     let root_for_child = root.clone();
-                    let panel = harbor_widget::ThemeProvider::new(theme)
+                    let panel = ThemeProvider::new(theme)
                         .expect("valid application theme")
                         .child(move |cx: &mut BuildCx| {
                             crate::confirmation::render_with_appearance(
@@ -876,7 +875,7 @@ fn confirmation_overlay_pixels_render_glass_warning_icon_inset_preview_and_focus
 #[test]
 #[ignore = "GPU pixel acceptance; run explicitly with --ignored --nocapture"]
 fn confirmation_overlay_wraps_proportional_english_and_cjk_near_full_preview_width() {
-    use harbor_app::confirmation::{ConfirmationOverlayState, ConfirmationRequest};
+    use harbor_app::overlay::confirmation::{ConfirmationOverlayState, ConfirmationRequest};
     let (device, queue) = crate::test_gpu::device();
     let (_tabs, controller, mut runtime, _) = fixture();
     let format = wgpu::TextureFormat::Bgra8Unorm;
@@ -899,7 +898,7 @@ fn confirmation_overlay_wraps_proportional_english_and_cjk_near_full_preview_wid
         let appearance = harbor_app::workspace::ResolvedAppearance::default();
         let theme = crate::appearance::design_system::theme_for(cx.theme(), appearance);
         let root_for_child = root.clone();
-        let panel = harbor_widget::ThemeProvider::new(theme)
+        let panel = ThemeProvider::new(theme)
             .expect("valid application theme")
             .child(move |cx: &mut BuildCx| {
                 crate::confirmation::render_with_appearance(
@@ -991,7 +990,7 @@ fn capture_quick_save(
 #[test]
 #[ignore = "GPU pixel acceptance; run explicitly with --ignored --nocapture"]
 fn unified_appearance_presets_and_opaque_fallback_render_cleanly_at_multiple_dpi() {
-    use harbor_app::confirmation::ConfirmationRequest;
+    use harbor_app::overlay::confirmation::ConfirmationRequest;
     use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings};
 
     let (device, queue) = crate::test_gpu::device();
@@ -1127,17 +1126,14 @@ fn tooltip_glass_and_opaque_fallback_render_cleanly_across_presets() {
         runtime
             .init_text_renderer(&device, &queue, wgpu::TextureFormat::Bgra8UnormSrgb)
             .unwrap();
-        let themed = crate::appearance::design_system::theme_for(
-            &harbor_widget::Theme::default(),
-            appearance,
-        );
+        let themed = crate::appearance::design_system::theme_for(&Theme::default(), appearance);
         runtime.set_root(move |_cx: &mut BuildCx| {
             harbor_widget::view! {
                 ThemeProvider::new(themed.clone()).unwrap() => {
                     Stack::new() => {
                         View::leaf(TestBackdrop);
-                        harbor_widget::Tooltip::new("Glass tooltip check") => {
-                            harbor_widget::SizedBox::new(Size::new(30.0, 24.0)).unwrap().background(Color::RED).unwrap();
+                        Tooltip::new("Glass tooltip check") => {
+                            SizedBox::new(Size::new(30.0, 24.0)).unwrap().background(Color::RED).unwrap();
                         }
                     }
                 }

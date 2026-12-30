@@ -7,7 +7,7 @@ use harbor_config::{ProfileId, SessionProfile};
 use harbor_ipc::protocol::{GroupIdDto, SessionIdDto};
 use harbor_pty::{ExecutablePolicy, LocalDirectory, ShellCommand};
 
-use super::{ServerTabGroup, ServerWorkspace, project_launch, shell_inherit};
+use super::{ServerWorkspace, project_launch, shell_inherit};
 
 pub(super) fn validate_explicit_directory(raw: &str) -> Result<PathBuf> {
     ensure!(!raw.is_empty(), "launch directory must not be empty");
@@ -61,14 +61,6 @@ pub(super) fn resolve_group_directory_with_home(raw: &str, home: Option<&Path>) 
 }
 
 impl ServerWorkspace {
-    pub(super) fn require_group(&self, group_id: GroupIdDto) -> Result<&ServerTabGroup> {
-        self.topology.require_group(group_id)
-    }
-
-    pub(super) fn active_tab_group(&self) -> Option<GroupIdDto> {
-        self.topology.active_tab_group()
-    }
-
     pub(super) fn resolve_group_directory(&self, raw: &str) -> Result<PathBuf> {
         resolve_group_directory_with(raw, harbor_config::expand_tilde_path)
     }
@@ -152,7 +144,7 @@ impl ServerWorkspace {
         group_id: Option<GroupIdDto>,
     ) -> Result<ShellCommand> {
         if let Some(gid) = group_id {
-            let group = self.require_group(gid)?;
+            let group = self.topology.require_group(gid)?;
             if let Some(raw) = group.default_directory.as_deref() {
                 let directory = self.resolve_group_directory(raw)?;
                 return Ok(self.default_shell_in_dir(Some(directory)));
@@ -166,7 +158,7 @@ impl ServerWorkspace {
         group_id: Option<GroupIdDto>,
     ) -> Result<(ShellCommand, Option<LocalDirectory>)> {
         if let Some(gid) = group_id {
-            let _ = self.require_group(gid)?;
+            let _ = self.topology.require_group(gid)?;
             if let Some(active_sid) = self.active_session_in_group(gid)
                 && let Some(local) =
                     self.validated_session_local_directory_for_program(active_sid, None)
@@ -187,7 +179,7 @@ impl ServerWorkspace {
     ) -> Option<GroupIdDto> {
         target_group
             .or_else(|| source_session.and_then(|sid| self.session_group_id(sid)))
-            .or_else(|| self.active_tab_group())
+            .or_else(|| self.topology.active_tab_group())
     }
 
     #[cfg(test)]
@@ -220,7 +212,7 @@ impl ServerWorkspace {
             .get(profile_id)
             .ok_or_else(|| anyhow!("unknown profile '{profile_id}'"))?;
         let group = effective_group
-            .map(|gid| self.require_group(gid))
+            .map(|gid| self.topology.require_group(gid))
             .transpose()?;
         if let Some(recipe) = &profile.project {
             ensure!(
@@ -235,7 +227,7 @@ impl ServerWorkspace {
                 validate_explicit_directory_path(dir)?
             } else if let Some(raw_group_dir) = group.and_then(|g| g.default_directory.as_deref()) {
                 self.resolve_group_directory(raw_group_dir)?
-            } else if let Some(sid) = source_session.or_else(|| self.active_session_id())
+            } else if let Some(sid) = source_session.or_else(|| self.topology.active_session_id())
                 && let Some(local) = self.validated_session_local_directory_for_program(
                     sid,
                     profile.launch.program.as_deref(),
@@ -292,7 +284,7 @@ impl ServerWorkspace {
         // Owning group.default_directory takes precedence over source initial_directory
         // (and fails visibly when explicitly configured but invalid per ADR 0123 / 0128).
         if let Some(gid) = self.session_group_id(source_session_id) {
-            let group = self.require_group(gid)?;
+            let group = self.topology.require_group(gid)?;
             if let Some(raw) = group.default_directory.as_deref() {
                 let directory = self.resolve_group_directory(raw)?;
                 cmd.directory = Some(directory);
@@ -314,7 +306,7 @@ impl ServerWorkspace {
 
     pub(super) fn resolve_scratchpad_command(&self) -> (ShellCommand, Option<LocalDirectory>) {
         let mut cmd = self.default_shell_command();
-        let pinned = self.active_session_id().and_then(|active_sid| {
+        let pinned = self.topology.active_session_id().and_then(|active_sid| {
             let local = self.validated_session_local_directory_for_program(
                 active_sid,
                 cmd.program.as_deref(),

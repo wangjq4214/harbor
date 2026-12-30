@@ -11,18 +11,13 @@ use std::rc::Rc;
 use crate::appearance::design_system::{self as design, InteractiveRowStyleSpec, ProductTokens};
 use harbor_app::{
     command::{AppCommand, AppCommandRequest},
-    pane_drag::PaneDragVisual,
-    tab_drag::TabDragVisual,
-    tab_manager::{RailItem, TabGroupId, TabId},
-    tab_view::{RailPresentation, TabCommand, TabUiController, TabUiState},
+    pane::drag::PaneDragVisual,
+    tab_model::{RailItem, TabGroupId, TabId},
+    tab_rail::drag::TabDragVisual,
+    tab_rail::view::{RailPresentation, TabCommand, TabUiController, TabUiState},
     workspace::{ResolvedAppearance, ResolvedAppearancePreset, WorkspaceUiController},
 };
-use harbor_widget::{
-    Axis, Border, BorderRadius, BuildCx, Color, Column, Component, ComponentExt as _, ControlStyle,
-    CrossAxisAlignment, Dispatcher, Expanded, Flex, FlexOptions, GlassHighlight,
-    GlassHighlightController, GlassStyle, IntoChildView, LayoutObserver, LucideIcon, MouseRegion,
-    Padding, Point, Rect, ScrollController, ScrollView, Separator, Signal, SizedBox, Stack, View,
-};
+use harbor_widget::prelude::*;
 
 use crate::appearance::design_system as app_design;
 
@@ -171,7 +166,7 @@ pub(super) struct RailCtx<'a> {
     pub(super) pane_drag_visual: Option<PaneDragVisual>,
     pub(super) write_drag_rects: DragRectGate,
     pub(super) controller: &'a TabUiController,
-    pub(super) pane_drag: harbor_app::pane_drag::PaneDragController,
+    pub(super) pane_drag: harbor_app::pane::drag::PaneDragController,
     pub(super) dispatcher: Dispatcher<AppCommandRequest>,
     pub(super) tokens: &'a ProductTokens,
     pub(super) highlight: RailSelectionHighlight,

@@ -2,10 +2,11 @@
 
 **Status:** Active
 **Date:** 2026-12-29
-**Applies to:** `crates/harbor-pty/src/windows.rs`, `crates/harbor-pty/src/lib.rs`, `crates/harbor-terminal/src/io/writer.rs`, `crates/harbor-terminal/src/io/pty.rs`, `crates/harbor-terminal/src/io.rs`, `crates/harbor-server/src/workspace/commands.rs`
+**Applies to:** `crates/harbor-pty/src/windows.rs`, `crates/harbor-pty/src/windows/handle.rs`, `crates/harbor-pty/src/windows/io.rs`, `crates/harbor-pty/src/lib.rs`, `crates/harbor-terminal/src/io/writer.rs`, `crates/harbor-terminal/src/io/pty.rs`, `crates/harbor-terminal/src/io.rs`, `crates/harbor-server/src/workspace/commands.rs`
 **Enforced by:** `crates/harbor-pty/src/windows/tests.rs`, `crates/harbor-pty/src/tests/pty.rs`, `crates/harbor-terminal/src/io/writer.rs`, `crates/harbor-terminal/src/io/tests.rs`, `crates/harbor-server/src/workspace/tests.rs`
 **Revisit when:** Windows ConPTY exposes native overlapped/asynchronous I/O handles or Harbor introduces configurable per-session PTY write-queue budgets.
 **Extends:** [ADR 0045](./0045-gpu-independent-terminal-core-boundary.md), [ADR 0095](./0095-event-driven-resize-barrier-and-shared-reader-dispatch.md), [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0124](./0124-server-authoritative-pane-ratios-and-broadcast-input-safety.md)
+**Note (2026-12-30):** `OwnedHandle::pipe()` / `CONPTY_PIPE_BUFFER_SIZE` moved into `crates/harbor-pty/src/windows/handle.rs` and `PtyReader` / `PtyWriter` / `reader_io_error` moved into `crates/harbor-pty/src/windows/io.rs`, while `Pty::shutdown` and `CancelSynchronousIo` remain in `crates/harbor-pty/src/windows.rs`.
 
 ## Context
 

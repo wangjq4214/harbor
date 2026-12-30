@@ -97,7 +97,7 @@ fn gpu_color_upload_is_untinted_linear_premultiplied_and_cell_bounded() {
 fn unsupported_missing_cue_is_visible_bounded_and_not_complete_color() {
     let (device, queue) = crate::render::text::sequence_tests::test_gpu();
     let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
-    let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings::default()).unwrap();
+    let fonts = crate::render::load_system_fonts(&harbor_config::FontSettings::default()).unwrap();
     let mut engine = crate::Terminal::new_headless(2, 8);
     engine.put_str("👩");
     let mut snap = (*engine.read_update(std::time::Instant::now()).snapshot).clone();

@@ -341,10 +341,7 @@ impl TerminalSession {
         if let Some(pty) = self.pty.as_mut()
             && let Some(control) = pty.control.as_mut()
         {
-            control.resize(harbor_pty::TerminalSize {
-                rows: size.rows,
-                cols: size.cols,
-            })?;
+            control.resize(size)?;
         }
         Ok(())
     }

@@ -1,7 +1,7 @@
 //! Common slot extension and editor-lifetime regressions through the mounted workspace.
 use super::palette_support::*;
 use super::*;
-use harbor_app::popups::Popup;
+use harbor_app::overlay::popups::Popup;
 use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone)]

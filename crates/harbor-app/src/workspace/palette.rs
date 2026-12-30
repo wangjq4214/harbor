@@ -5,11 +5,22 @@ use crate::command::{
     CommandCompletion, CommandContext, CommandDescriptor, CommandSource, command_availability,
     command_registry_slice, palette_command_supported,
 };
-use crate::tab_manager::{SessionId, TabSnapshot};
+use crate::tab_model::{SessionId, TabSnapshot};
 use harbor_config::{ProfileId, SessionProfile};
-use harbor_widget::ScrollController;
+use harbor_widget::prelude::{ScrollController, VerticalDirection};
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::path::PathBuf;
+
+/// Application-owned named-launch intent. UI retains identity, never a recipe.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProfileLaunchIntent {
+    pub profile: ProfileId,
+    /// If supplied, must still be the active live source when the Host executes.
+    pub source: Option<SessionId>,
+    /// An explicit native absolute directory; invalid values fail, never fall back.
+    pub directory: Option<PathBuf>,
+}
 
 /// Score advantage favoring primary label/name matches over ID-only matches.
 const LABEL_MATCH_BIAS: i32 = 8;
@@ -238,25 +249,42 @@ fn command_context(
 }
 
 impl WorkspaceUiController {
+    /// Resolves the active command target `(bridge, search_open)` across the
+    /// expanded scratchpad overlay and the main workspace.
+    pub fn active_command_target(
+        &self,
+        active_bridge: Option<&TerminalWidgetBridge>,
+        main_search_open: bool,
+    ) -> (Option<TerminalWidgetBridge>, bool) {
+        if self.scratchpad.is_expanded() {
+            (
+                self.scratchpad.bridge().or_else(|| active_bridge.cloned()),
+                self.scratchpad.is_search_open(),
+            )
+        } else {
+            (active_bridge.cloned(), main_search_open)
+        }
+    }
+
     fn command_context_for(
         &self,
         state: &WorkspaceUiState,
         active_bridge: Option<&TerminalWidgetBridge>,
         target: Option<SessionId>,
     ) -> CommandContext {
-        let scratchpad_expanded = self.scratchpad.is_expanded();
-        let scratchpad_bridge = scratchpad_expanded
-            .then(|| self.scratchpad.bridge())
-            .flatten();
+        let main_search_open = state
+            .popups
+            .get::<SearchUiState>()
+            .is_some_and(|search| Some(search.source) == target);
+        let (effective_bridge, search_open) =
+            self.active_command_target(active_bridge, main_search_open);
         let mut ctx = command_context(
             state,
-            scratchpad_bridge.as_ref().or(active_bridge),
+            effective_bridge.as_ref(),
             target,
             self.scratchpad.has_live_session(),
         );
-        if scratchpad_expanded {
-            ctx.search_open = self.scratchpad.is_search_open();
-        }
+        ctx.search_open = search_open;
         ctx
     }
 
@@ -365,7 +393,7 @@ impl WorkspaceUiController {
     pub fn palette_profile_intent(
         &self,
         request: AppCommandRequest,
-    ) -> Option<crate::profiles::ProfileLaunchIntent> {
+    ) -> Option<ProfileLaunchIntent> {
         let CommandSource::Palette { generation, target } = request.source else {
             return None;
         };
@@ -378,7 +406,7 @@ impl WorkspaceUiController {
             return None;
         }
         let (id, _) = palette.invocation.as_ref()?.profile.as_ref()?;
-        Some(crate::profiles::ProfileLaunchIntent {
+        Some(ProfileLaunchIntent {
             profile: id.clone(),
             source: target,
             directory: None,
@@ -433,6 +461,23 @@ impl WorkspaceUiController {
             target,
             snapshots,
             self.command_context_for(&state, active_bridge, target),
+        )
+    }
+
+    /// Host-agnostic one-shot palette admission reading the current tab state internally.
+    pub fn take_palette_request(
+        &self,
+        request: AppCommandRequest,
+        is_session_live: impl Fn(SessionId) -> bool,
+        input_blocked: bool,
+    ) -> Result<(), &'static str> {
+        let tabs_state = self.tabs.state().read().clone();
+        self.take_palette_request_with(
+            request,
+            &tabs_state.snapshots,
+            tabs_state.active_bridge.as_ref(),
+            is_session_live,
+            input_blocked,
         )
     }
 
@@ -502,7 +547,7 @@ impl WorkspaceUiController {
         });
     }
 
-    pub fn palette_navigate(&self, generation: u64, direction: harbor_widget::VerticalDirection) {
+    pub fn palette_navigate(&self, generation: u64, direction: VerticalDirection) {
         self.update_state(|state| {
             if !state.popups.get::<PaletteState>().is_some_and(|palette| {
                 palette.generation == generation && palette.invocation.is_none()
@@ -517,12 +562,12 @@ impl WorkspaceUiController {
                 palette.selected = if count == 0 {
                     0
                 } else if palette.selected == usize::MAX {
-                    if direction == harbor_widget::VerticalDirection::Down {
+                    if direction == VerticalDirection::Down {
                         0
                     } else {
                         count - 1
                     }
-                } else if direction == harbor_widget::VerticalDirection::Down {
+                } else if direction == VerticalDirection::Down {
                     (palette.selected.min(count - 1) + 1) % count
                 } else {
                     (palette.selected.min(count - 1) + count - 1) % count
@@ -633,9 +678,9 @@ impl WorkspaceUiController {
     }
 }
 
-impl crate::popups::Popup for PaletteState {
-    fn as_active_ref(&self) -> Option<crate::popups::ActivePopupRef<'_>> {
-        Some(crate::popups::ActivePopupRef::Palette(self))
+impl crate::overlay::popups::Popup for PaletteState {
+    fn as_active_ref(&self) -> Option<crate::overlay::popups::ActivePopupRef<'_>> {
+        Some(crate::overlay::popups::ActivePopupRef::Palette(self))
     }
     fn focus(&self) -> FocusHandle {
         self.focus

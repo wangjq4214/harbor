@@ -62,7 +62,7 @@ fn main() -> anyhow::Result<()> {
             "mixed_full",
             "mixed_edit",
         ] {
-            let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
+            let fonts = harbor_terminal::render::load_system_fonts(&harbor_config::FontSettings {
                 family: Some("Consolas".into()),
                 size: 16.0,
                 ..harbor_config::FontSettings::default()

@@ -6,8 +6,8 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use harbor_config::state_json::{
-    JsonValue, find_field, parse_json, push_json_string, read_optional_state_file,
-    write_atomic_state_file,
+    JsonValue, find_field, optional_string_field, parse_json, push_json_string,
+    push_optional_json_string, read_optional_state_file, write_atomic_state_file,
 };
 use harbor_ipc::protocol::GroupIdDto;
 
@@ -76,10 +76,7 @@ fn serialize_persisted_groups(groups: &[PersistedTabGroup]) -> String {
             push_json_string(&mut out, &group.name);
             let _ = writeln!(out, ",");
             let _ = write!(out, "      \"default_directory\": ");
-            match &group.default_directory {
-                Some(dir) => push_json_string(&mut out, dir),
-                None => out.push_str("null"),
-            }
+            push_optional_json_string(&mut out, group.default_directory.as_deref());
             let _ = writeln!(out, ",");
             let _ = writeln!(out, "      \"collapsed\": {}", group.collapsed);
             let comma = if idx + 1 < groups.len() { "," } else { "" };
@@ -127,11 +124,8 @@ fn parse_persisted_groups(source: &str) -> Result<Vec<PersistedTabGroup>> {
             .and_then(JsonValue::as_str)
             .ok_or_else(|| anyhow!("group entry missing string 'name'"))?;
         let name = normalize_group_name(raw_name, id);
-        let raw_dir = match find_field(entry, "default_directory") {
-            None | Some(JsonValue::Null) => None,
-            Some(JsonValue::String(raw)) => Some(raw.clone()),
-            Some(_) => bail!("group 'default_directory' must be string or null"),
-        };
+        let raw_dir =
+            optional_string_field(entry, "default_directory", "group").map_err(|e| anyhow!(e))?;
         let default_directory = normalize_group_directory(raw_dir);
         let collapsed = find_field(entry, "collapsed")
             .and_then(JsonValue::as_bool)
@@ -157,11 +151,15 @@ pub(crate) fn normalize_group_name(raw: &str, id: GroupIdDto) -> String {
     }
 }
 
-pub(crate) fn normalize_group_directory(raw: Option<String>) -> Option<String> {
+pub(crate) fn trim_non_empty(raw: Option<String>) -> Option<String> {
     raw.and_then(|value| {
         let trimmed = value.trim();
         (!trimmed.is_empty()).then(|| trimmed.to_owned())
     })
+}
+
+pub(crate) fn normalize_group_directory(raw: Option<String>) -> Option<String> {
+    trim_non_empty(raw)
 }
 
 #[cfg(test)]

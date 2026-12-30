@@ -3,23 +3,16 @@ mod gpu;
 
 use super::palette_support::*;
 use super::*;
-use harbor_widget::{
-    layout::{BoxConstraints, Size},
-    renderer::FrameTarget,
-    scene::primitive::ExternalDrawGpu,
-    view::PrimitiveLeaf,
+use harbor_widget::ext::{
+    BoxConstraints, ExternalDrawGpu, FrameTarget, PrimitiveLeaf, TextMetrics,
 };
 
 struct TestBackdrop;
 impl PrimitiveLeaf for TestBackdrop {
-    fn intrinsic_size(
-        &self,
-        constraints: BoxConstraints,
-        _: &harbor_widget::text::TextMetrics,
-    ) -> Size {
+    fn intrinsic_size(&self, constraints: BoxConstraints, _: &TextMetrics) -> Size {
         constraints.constrain(Size::new(1000.0, 600.0))
     }
-    fn paint_primitives(&self, rect: Rect, _: &harbor_widget::text::TextMetrics) -> Vec<Primitive> {
+    fn paint_primitives(&self, rect: Rect, _: &TextMetrics) -> Vec<Primitive> {
         let mut items = vec![Primitive::quad(
             rect,
             Color {

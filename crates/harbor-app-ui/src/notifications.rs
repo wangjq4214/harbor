@@ -6,9 +6,8 @@ use crate::appearance::{
     glass_icon_button_style,
 };
 use harbor_app::workspace::ResolvedAppearance;
-use harbor_widget::{
-    BorderRadius, BuildCx, Color, Component, NotificationCard, Portal, PositionAlignment,
-};
+use harbor_widget::prelude::*;
+use harbor_widget::widgets::notification_card::NotificationCardStyle;
 
 /// Harbor's root escape, top-right placement and product presentation preset.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -48,21 +47,19 @@ pub(crate) fn configuration_notification_with_appearance(
             .clone()
             .detail_foreground(tokens.secondary)
             .expect("valid detail foreground")
-            .style(
-                harbor_widget::widgets::notification_card::NotificationCardStyle {
-                    foreground: Some(tokens.foreground),
-                    // The shared material owns the fill; an opaque card would hide its filter.
-                    background: Some(Color::TRANSPARENT),
-                    ..Default::default()
-                },
-            )
+            .style(NotificationCardStyle {
+                foreground: Some(tokens.foreground),
+                // The shared material owns the fill; an opaque card would hide its filter.
+                background: Some(Color::TRANSPARENT),
+                ..Default::default()
+            })
             .expect("valid notification style")
             .close_button_style(glass_icon_button_style(cx))
             .expect("valid close style");
         harbor_widget::view! {
             Portal::new()
-                => harbor_widget::widgets::align::Align::new(harbor_widget::Alignment2D::TOP_RIGHT)
-                    .insets(harbor_widget::Insets::trbl(top_offset + 12.0, 12.0, 12.0, 12.0))
+                => Align::new(Alignment2D::TOP_RIGHT)
+                    .insets(Insets::trbl(top_offset + 12.0, 12.0, 12.0, 12.0))
                 => appearance.glass_panel()
                 => card;
         }
@@ -77,7 +74,8 @@ mod tests {
     #[test]
     fn long_notification_has_one_title_four_detail_lines_and_top_right_close() {
         use harbor_widget::{
-            LucideIcon, renderer::Viewport, runtime::Runtime, scene::primitive::Primitive,
+            ext::{Primitive, Viewport},
+            runtime::Runtime,
         };
         let mut runtime = Runtime::new();
         runtime.set_viewport(Viewport::new(640, 300, 1.0));
@@ -125,12 +123,8 @@ mod tests {
     #[test]
     fn notification_glass_and_top_right_close_share_search_feedback_at_multiple_scales() {
         use harbor_widget::{
-            LucideIcon,
-            input::event::{PointerButton, PointerEvent, PointerPhase, UiEvent},
-            layout::{Point, Rect},
-            renderer::Viewport,
+            ext::{PointerButton, PointerEvent, PointerPhase, Primitive, UiEvent, Viewport},
             runtime::Runtime,
-            scene::primitive::Primitive,
         };
         use std::{cell::Cell, rc::Rc};
 
@@ -202,7 +196,7 @@ mod tests {
             assert!(items.iter().any(|item| matches!(item.primitive, Primitive::Quad { paint, .. } if paint == appearance.panel_fill)));
             assert!(
                 !items.iter().any(
-                    |item| matches!(item.primitive, Primitive::Quad { paint: harbor_widget::Paint::Solid(color), .. } if color.a > 0.0)
+                    |item| matches!(item.primitive, Primitive::Quad { paint: Paint::Solid(color), .. } if color.a > 0.0)
                 ),
                 "no opaque inner card or independent close tile"
             );

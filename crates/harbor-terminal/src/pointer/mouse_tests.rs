@@ -1,7 +1,9 @@
 //! Byte-exact mouse protocol tests through the encoder and recording PTY path.
 use crate::input::{
-    InputModes, MouseEncoding, TerminalModifiers, TerminalPointerButton, TerminalPointerPhase,
+    InputModes, MouseEncoding, MouseTrackingMode, TerminalEvent, TerminalModifiers,
+    TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
 };
+use crate::layout::RenderViewport;
 use crate::*;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex, mpsc};

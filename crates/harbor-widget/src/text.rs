@@ -4,7 +4,7 @@ use crate::layout::Point;
 use crate::scene::primitive::TextRunId;
 use hashbrown::{HashMap, HashSet};
 
-pub use harbor_text::{AtlasGlyph, AtlasUv, TextMetrics};
+pub use harbor_text::{AtlasGlyph, AtlasUv, FontBook, FontSpec, TextMetrics};
 
 /// Function type for looking up an AtlasGlyph for a character.
 pub type GlyphFn<'a> = dyn Fn(char) -> Option<AtlasGlyph> + 'a;

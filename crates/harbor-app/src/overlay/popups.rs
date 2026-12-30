@@ -1,9 +1,6 @@
 //! Application popup lifecycle: a single slot, not a catalog of panel kinds.
 use crate::{command::ResolvedKeybindings, workspace::WorkspaceUiController};
-use harbor_widget::{
-    FocusHandle,
-    view::{BuildCx, View},
-};
+use harbor_widget::prelude::{BuildCx, FocusHandle, View};
 use std::{any::Any, rc::Rc};
 
 /// Typed reference to the active popup state for presentation crates (`harbor-app-ui`).
@@ -12,12 +9,12 @@ use std::{any::Any, rc::Rc};
 /// presentation rendering out of `harbor-app`.
 pub enum ActivePopupRef<'a> {
     Search(&'a crate::workspace::SearchUiState),
-    Confirmation(&'a crate::confirmation::ConfirmationOverlayState),
+    Confirmation(&'a crate::overlay::confirmation::ConfirmationOverlayState),
     Palette(&'a crate::workspace::PaletteState),
     QuickSave(&'a crate::workspace::QuickSaveState),
     GroupContextMenu(&'a crate::workspace::GroupContextMenuState),
     GroupEditor(&'a crate::workspace::GroupEditorState),
-    Resume(&'a crate::resume_overlay::ResumeOverlayState),
+    Resume(&'a crate::overlay::resume::ResumeOverlayState),
     Custom(&'a dyn Popup),
 }
 

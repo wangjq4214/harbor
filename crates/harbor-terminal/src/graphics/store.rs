@@ -40,6 +40,7 @@ pub struct ImageStore {
 }
 
 impl ImageStore {
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.images.len()
     }
@@ -48,6 +49,7 @@ impl ImageStore {
         self.images.is_empty()
     }
 
+    #[cfg(test)]
     pub fn total_bytes(&self) -> usize {
         self.total_bytes
     }

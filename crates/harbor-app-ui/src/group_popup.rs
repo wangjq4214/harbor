@@ -8,18 +8,14 @@ use crate::appearance::{
 };
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, TabGroupCommand},
-    tab_view::TabCommand,
+    tab_rail::view::TabCommand,
     workspace::{
         GroupContextMenuState, GroupEditorMode, GroupEditorState, ResolvedAppearance,
         WorkspaceUiController,
     },
 };
-use harbor_widget::{
-    ActionHandler, ActionOutcome, AnchoredOverlay, BuildCx, Button, Checkbox, Color, Column,
-    Component as _, ComponentExt as _, ConstrainedBox, ControlStyle, CrossAxisAlignment,
-    FocusScope, FormField, KeyChord, LucideIcon, MainAxisAlignment, Menu, MenuItem, ModalOverlay,
-    Modifiers, Point, Row, Separator, ShortcutMap, Size, SizedBox, TextField, View, ext::Key,
-};
+use harbor_widget::ext::Key;
+use harbor_widget::prelude::*;
 
 pub(crate) fn render_context_menu(
     cx: &mut BuildCx,

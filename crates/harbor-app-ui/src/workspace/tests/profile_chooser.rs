@@ -362,7 +362,7 @@ fn profile_input_is_flanked_by_search_style_icons_with_shared_confirm_semantics(
     let back = keyed_rect(&runtime, "profile-back");
     let editor = keyed_rect(&runtime, &format!("palette-editor-{generation}"));
     let confirm = keyed_rect(&runtime, "profile-confirm-");
-    assert_eq!(back.size(), harbor_widget::layout::Size::new(32.0, 32.0));
+    assert_eq!(back.size(), Size::new(32.0, 32.0));
     assert_eq!(confirm.size(), back.size());
     assert_eq!(
         back.min.y, editor.min.y,
@@ -411,7 +411,7 @@ fn profile_input_is_flanked_by_search_style_icons_with_shared_confirm_semantics(
             .chain(&delta.modified)
             .any(|item| matches!(
                 item.primitive,
-                Primitive::Quad { rect, paint: harbor_widget::Paint::Solid(color), .. }
+                Primitive::Quad { rect, paint: Paint::Solid(color), .. }
                     if rect == confirm && color.a == 0.12
             )),
         "same glass feedback as search buttons"
@@ -509,7 +509,7 @@ fn profile_input_controls_share_edges_across_text_metrics_without_a_header() {
                 .expect("button glyph");
             assert_eq!(
                 glyph.size(),
-                harbor_widget::layout::Size::new(18.0, 18.0),
+                Size::new(18.0, 18.0),
                 "parent height must not squeeze icon artwork"
             );
             assert_eq!(
@@ -568,7 +568,7 @@ fn profile_input_controls_share_edges_across_text_metrics_without_a_header() {
                 .chain(&delta.modified)
                 .any(|item| matches!(
                     item.primitive,
-                    Primitive::Quad { rect, paint: harbor_widget::Paint::Solid(color), .. }
+                    Primitive::Quad { rect, paint: Paint::Solid(color), .. }
                         if rect == back && color.a == 0.12
                 )),
             "visible button glass must fill its entire height at {line_height}dp"
@@ -612,7 +612,7 @@ fn profile_fuzzy_query_highlights_both_profile_name_and_id() {
         .filter(|item| match item.primitive {
             Primitive::Quad {
                 rect,
-                paint: harbor_widget::Paint::Solid(color),
+                paint: Paint::Solid(color),
                 corner_radii,
             } => {
                 rect.min.y >= row.min.y

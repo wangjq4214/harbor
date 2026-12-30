@@ -14,7 +14,7 @@ fn main() -> anyhow::Result<()> {
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
     let gpu = TerminalGpuAccess::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
     for fixture in ["ordinary", "persistent_emoji"] {
-        let fonts = harbor_text::load_system_fonts(&harbor_config::FontSettings {
+        let fonts = harbor_terminal::render::load_system_fonts(&harbor_config::FontSettings {
             family: Some("Consolas".into()),
             size: 16.0,
             ..harbor_config::FontSettings::default()

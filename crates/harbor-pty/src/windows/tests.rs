@@ -7,6 +7,7 @@ use std::{
 };
 
 use super::*;
+use std::io;
 
 use ::windows::Win32::System::Pipes::PeekNamedPipe;
 #[test]
