@@ -212,16 +212,110 @@ try {
         $media.Execute() | Out-Null
         $embedded = 0
         try {
-            $properties = $database.OpenView('SELECT `Value` FROM `Property` WHERE `Property`=''SecureCustomProperties''')
+            $properties = $database.OpenView('SELECT `Property`, `Value` FROM `Property`')
             $properties.Execute() | Out-Null
+            $propertyMap = @{}
             try {
-                $row = $properties.Fetch()
-                if ($null -eq $row -or 'APPLICATIONFOLDER' -cnotin $row.StringData(1).Split(';')) {
-                    throw 'The selected installation directory is not preserved across elevation.'
+                while ($row = $properties.Fetch()) {
+                    $propertyMap[$row.StringData(1)] = $row.StringData(2)
                 }
             } finally {
                 $properties.Close() | Out-Null
                 [Runtime.InteropServices.Marshal]::FinalReleaseComObject($properties) | Out-Null
+            }
+            if (-not $propertyMap.ContainsKey('SecureCustomProperties')) {
+                throw 'MSI Property table is missing SecureCustomProperties.'
+            }
+            $secureProps = $propertyMap['SecureCustomProperties'].Split(';')
+            foreach ($requiredSecure in @('APPLICATIONFOLDER', 'HARBOR_USER_INSTALL_DIR', 'HARBOR_MACHINE_INSTALL_DIR')) {
+                if ($requiredSecure -cnotin $secureProps) {
+                    throw "SecureCustomProperties is missing $requiredSecure."
+                }
+            }
+            if ($propertyMap['MSIFASTINSTALL'] -cne '7') {
+                throw "Expected MSIFASTINSTALL=7, got '$($propertyMap['MSIFASTINSTALL'])'."
+            }
+            if ($propertyMap['ARPNOMODIFY'] -cne '1') {
+                throw "Expected ARPNOMODIFY=1, got '$($propertyMap['ARPNOMODIFY'])'."
+            }
+            if ($propertyMap['ARPPRODUCTICON'] -cne 'HarborIcon.exe') {
+                throw "Expected ARPPRODUCTICON=HarborIcon.exe, got '$($propertyMap['ARPPRODUCTICON'])'."
+            }
+            foreach ($arpLink in @('ARPHELPLINK', 'ARPURLINFOABOUT')) {
+                if ([string]::IsNullOrWhiteSpace($propertyMap[$arpLink])) {
+                    throw "MSI Property table is missing non-empty $arpLink."
+                }
+            }
+
+            $regRows = @{}
+            $regView = $database.OpenView('SELECT `Signature_`, `Root`, `Key`, `Name` FROM `RegLocator`')
+            $regView.Execute() | Out-Null
+            try {
+                while ($row = $regView.Fetch()) {
+                    $regRows[$row.StringData(1)] = [PSCustomObject]@{
+                        Root = [int]$row.IntegerData(2)
+                        Key = $row.StringData(3)
+                        Name = $row.StringData(4)
+                    }
+                }
+            } finally {
+                $regView.Close() | Out-Null
+                [Runtime.InteropServices.Marshal]::FinalReleaseComObject($regView) | Out-Null
+            }
+            foreach ($expectedReg in @(
+                @{ Signature = 'HarborUserSearch'; Root = 1; Name = 'Installed' },
+                @{ Signature = 'HarborMachineSearch'; Root = 2; Name = 'Installed' },
+                @{ Signature = 'HarborUserDirSearch'; Root = 1; Name = 'InstallDir' },
+                @{ Signature = 'HarborMachineDirSearch'; Root = 2; Name = 'InstallDir' }
+            )) {
+                if (-not $regRows.ContainsKey($expectedReg.Signature)) {
+                    throw "RegLocator is missing $($expectedReg.Signature)."
+                }
+                $entry = $regRows[$expectedReg.Signature]
+                if ($entry.Root -ne $expectedReg.Root -or $entry.Name -cne $expectedReg.Name -or $entry.Key -cne 'Software\Harbor\Installations') {
+                    throw "Unexpected RegLocator entry for $($expectedReg.Signature)."
+                }
+            }
+
+            $uiSeq = @{}
+            $uiView = $database.OpenView('SELECT `Action`, `Sequence` FROM `InstallUISequence`')
+            $uiView.Execute() | Out-Null
+            try {
+                while ($row = $uiView.Fetch()) {
+                    $uiSeq[$row.StringData(1)] = [int]$row.IntegerData(2)
+                }
+            } finally {
+                $uiView.Close() | Out-Null
+                [Runtime.InteropServices.Marshal]::FinalReleaseComObject($uiView) | Out-Null
+            }
+            if (-not $uiSeq.ContainsKey('AppSearch') -or -not $uiSeq.ContainsKey('HarborScopeDlg') -or -not $uiSeq.ContainsKey('FindRelatedProducts')) {
+                throw 'InstallUISequence is missing AppSearch, HarborScopeDlg, or FindRelatedProducts.'
+            }
+            if ($uiSeq['AppSearch'] -ge $uiSeq['HarborScopeDlg'] -or $uiSeq['AppSearch'] -ge $uiSeq['FindRelatedProducts']) {
+                throw "AppSearch ($($uiSeq['AppSearch'])) must precede HarborScopeDlg ($($uiSeq['HarborScopeDlg'])) and FindRelatedProducts ($($uiSeq['FindRelatedProducts']))."
+            }
+
+            $shortcuts = @{}
+            $shortcutView = $database.OpenView('SELECT `Name`, `Target`, `Arguments` FROM `Shortcut`')
+            $shortcutView.Execute() | Out-Null
+            try {
+                while ($row = $shortcutView.Fetch()) {
+                    $nameParts = $row.StringData(1).Split('|')
+                    $displayName = $nameParts[$nameParts.Length - 1]
+                    $shortcuts[$displayName] = [PSCustomObject]@{
+                        Target = $row.StringData(2)
+                        Arguments = $row.StringData(3)
+                    }
+                }
+            } finally {
+                $shortcutView.Close() | Out-Null
+                [Runtime.InteropServices.Marshal]::FinalReleaseComObject($shortcutView) | Out-Null
+            }
+            if (-not $shortcuts.ContainsKey('Harbor') -or $shortcuts['Harbor'].Target -cne '[APPLICATIONFOLDER]harbor.exe') {
+                throw 'MSI Shortcut table is missing non-advertised Harbor shortcut targeting [APPLICATIONFOLDER]harbor.exe.'
+            }
+            if (-not $shortcuts.ContainsKey('Uninstall Harbor') -or $shortcuts['Uninstall Harbor'].Target -cne '[System64Folder]msiexec.exe' -or $shortcuts['Uninstall Harbor'].Arguments -cne '/x [ProductCode]') {
+                throw 'MSI Shortcut table is missing Uninstall Harbor shortcut invoking [System64Folder]msiexec.exe /x [ProductCode].'
             }
             while ($row = $media.Fetch()) {
                 $cabinet = $row.StringData(1)

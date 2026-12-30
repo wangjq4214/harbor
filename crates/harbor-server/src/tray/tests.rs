@@ -64,6 +64,55 @@ fn tray_handle_starts_dispatches_click_and_shuts_down_cleanly() {
 }
 
 #[test]
+fn tray_handle_dispatches_shutdown_on_wm_close() {
+    use std::time::Duration;
+
+    let (tx, rx) = mpsc::channel();
+    let mut handle = TrayHandle::start(tx, "Harbor (Test Close)").expect("start tray handle");
+    let hwnd = HWND(handle.hwnd_raw as *mut c_void);
+
+    // Windows Installer Restart Manager and OS close requests send WM_CLOSE to top-level windows.
+    unsafe {
+        let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+
+    let action = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("receive TrayQuit from WM_CLOSE");
+    assert!(matches!(action, ServerControl::TrayQuit));
+
+    handle.shutdown();
+}
+
+#[test]
+fn tray_handle_handles_restart_manager_query_and_end_session() {
+    use std::time::Duration;
+    use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+
+    let (tx, rx) = mpsc::channel();
+    let mut handle = TrayHandle::start(tx, "Harbor (Test RM)").expect("start tray handle");
+    let hwnd = HWND(handle.hwnd_raw as *mut c_void);
+
+    let query = unsafe { SendMessageW(hwnd, WM_QUERYENDSESSION, Some(WPARAM(0)), Some(LPARAM(0))) };
+    assert_eq!(query.0, 1);
+
+    // Cancelled end-session (wparam == 0) must not terminate the resident daemon.
+    let cancelled = unsafe { SendMessageW(hwnd, WM_ENDSESSION, Some(WPARAM(0)), Some(LPARAM(0))) };
+    assert_eq!(cancelled.0, 0);
+    assert!(rx.try_recv().is_err());
+
+    // Confirmed end-session (wparam != 0) must dispatch TrayQuit cleanly.
+    let ended = unsafe { SendMessageW(hwnd, WM_ENDSESSION, Some(WPARAM(1)), Some(LPARAM(0))) };
+    assert_eq!(ended.0, 0);
+    let action = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("receive TrayQuit from WM_ENDSESSION");
+    assert!(matches!(action, ServerControl::TrayQuit));
+
+    handle.shutdown();
+}
+
+#[test]
 fn build_notify_icon_data_writes_distinct_tooltip_text() {
     let nid = build_notify_icon_data(HWND::default(), HICON::default(), "Harbor (dev-debug-1)");
     let len = nid

@@ -48,9 +48,11 @@ Harbor includes a built-in, channel-aware updater on Windows with manual `nightl
 
 ### MSI installation and upgrades
 
-The installer offers current-user installation (default, in a user-owned directory) or all-users installation (Program Files, requiring administrator authorization). It adds Start Menu and uninstall entries but does not change PATH by default. Settings use the launching user's `~/.harbor/config.toml`.
+The installer offers current-user installation (default, in a user-owned directory) or all-users installation (Program Files, requiring administrator authorization). It registers Windows **Installed apps** metadata (including icon and install location) and creates Start Menu **Harbor** and **Uninstall Harbor** shortcuts, without modifying `PATH` by default. Settings use the launching user's `~/.harbor/config.toml`.
 
-For an upgrade, use a newer stable MSI or a consecutive same-version MSI (such as rolling `nightly` pre-releases built from the same `MAJOR.MINOR.PATCH` version) in the **same scope**. Downgrades to a strictly lower `MAJOR.MINOR.PATCH` version remain blocked. To switch scope, uninstall first, then install in the desired scope; an opposite-scope installation can block installation. Uninstall preserves user configuration. Back up your configuration before changing versions.
+When you run a newer or same-version MSI interactively on a machine that already has Harbor installed in one scope, the installer automatically detects the existing scope and remembered install directory, skips the scope and directory prompts, and offers an in-place upgrade confirmation directly. If `harbor-server.exe` is running in the system tray during an upgrade or uninstall, it shuts down cleanly when signaled by Windows Installer.
+
+For an upgrade, use a newer stable MSI or a consecutive same-version MSI (such as rolling `nightly` pre-releases built from the same `MAJOR.MINOR.PATCH` version) in the **same scope**. Downgrades to a strictly lower `MAJOR.MINOR.PATCH` version remain blocked. To switch scope, uninstall first (from Windows **Installed apps** or Start Menu **Uninstall Harbor**), then install in the desired scope; an opposite-scope installation blocks installation. Uninstall preserves user configuration (`~/.harbor/config.toml`). Back up your configuration before changing versions.
 
 ### Portable ZIP
 

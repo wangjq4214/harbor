@@ -4,7 +4,8 @@
   <Package Name="Harbor" Manufacturer="Harbor contributors" Version="$(var.ProductVersion)"
            UpgradeCode="8D8528C4-4752-4A7C-9AC4-15794BE37D83"
            Scope="perUserOrMachine" InstallerVersion="500" Compressed="yes">
-    <MediaTemplate EmbedCab="yes" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Property Id="MSIFASTINSTALL" Value="7" />
     <MajorUpgrade Schedule="afterInstallInitialize" MigrateFeatures="no"
                   AllowSameVersionUpgrades="yes"
                   DowngradeErrorMessage="A newer version of Harbor is already installed." />
@@ -16,6 +17,14 @@
       <RegistrySearch Id="HarborMachineSearch" Root="HKLM" Key="Software\Harbor\Installations"
                       Name="Installed" Type="raw" Bitness="always64" />
     </Property>
+    <Property Id="HARBOR_USER_INSTALL_DIR" Secure="yes">
+      <RegistrySearch Id="HarborUserDirSearch" Root="HKCU" Key="Software\Harbor\Installations"
+                      Name="InstallDir" Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="HARBOR_MACHINE_INSTALL_DIR" Secure="yes">
+      <RegistrySearch Id="HarborMachineDirSearch" Root="HKLM" Key="Software\Harbor\Installations"
+                      Name="InstallDir" Type="raw" Bitness="always64" />
+    </Property>
     <!-- MSI caches scope-redirected standard folders before the scope dialog.
          Read the physical 64-bit root so a later machine choice cannot retain
          the initial user's Programs directory in the editable install path. -->
@@ -25,32 +34,77 @@
                       Name="ProgramFilesDir" Type="raw" Bitness="always64" />
     </Property>
     <Property Id="HARBOR_SCOPE" Value="user" />
-    <!-- Scope selection precedes the Search stage, so upgrade discovery and
-         launch conditions see the final context without violating ICE27. -->
-    <SetProperty Id="ALLUSERS" Value="" Before="FindRelatedProducts"
+    <Property Id="HARBOR_SCOPE_LABEL" Value="Current user" />
+    <Property Id="HARBOR_EXISTING_VERSION" Value="Installed" />
+
+    <!-- Detect single existing interactive installation before HarborScopeDlg and
+         LaunchConditions, while keeping explicit CLI scope overrides untouched. -->
+    <SetProperty Id="ALLUSERS" Action="HarborAutoDetectUserScope" Value="" Sequence="ui"
+                 Before="HarborAutoDetectMachineScope"
+                 Condition="NOT Installed AND HARBOR_USER_INSTALL AND NOT HARBOR_MACHINE_INSTALL AND ALLUSERS=2 AND MSIINSTALLPERUSER=1" />
+    <SetProperty Id="MSIINSTALLPERUSER" Action="HarborAutoDetectMachineScope" Value="" Sequence="ui"
+                 Before="HarborSetUserScopeProp"
+                 Condition="NOT Installed AND HARBOR_MACHINE_INSTALL AND NOT HARBOR_USER_INSTALL AND ALLUSERS=2 AND MSIINSTALLPERUSER=1" />
+    <SetProperty Id="HARBOR_SCOPE" Action="HarborSetUserScopeProp" Value="user" Sequence="ui"
+                 Before="HarborSetMachineScopeProp"
+                 Condition="NOT Installed AND HARBOR_USER_INSTALL AND NOT HARBOR_MACHINE_INSTALL AND NOT ALLUSERS" />
+    <SetProperty Id="HARBOR_SCOPE" Action="HarborSetMachineScopeProp" Value="machine" Sequence="ui"
+                 Before="HarborSetUserScopeLabel"
+                 Condition="NOT Installed AND HARBOR_MACHINE_INSTALL AND NOT HARBOR_USER_INSTALL AND ALLUSERS" />
+    <SetProperty Id="HARBOR_SCOPE_LABEL" Action="HarborSetUserScopeLabel" Value="Current user" Sequence="ui"
+                 Before="HarborSetMachineScopeLabel"
+                 Condition="NOT ALLUSERS" />
+    <SetProperty Id="HARBOR_SCOPE_LABEL" Action="HarborSetMachineScopeLabel" Value="All users" Sequence="ui"
+                 Before="HarborSetUserExistingVer"
+                 Condition="ALLUSERS" />
+    <SetProperty Id="HARBOR_EXISTING_VERSION" Action="HarborSetUserExistingVer" Value="[HARBOR_USER_INSTALL]" Sequence="ui"
+                 Before="HarborSetMachineExistingVer"
+                 Condition="NOT ALLUSERS AND HARBOR_USER_INSTALL" />
+    <SetProperty Id="HARBOR_EXISTING_VERSION" Action="HarborSetMachineExistingVer" Value="[HARBOR_MACHINE_INSTALL]" Sequence="ui"
+                 Before="HarborScopeDlg"
+                 Condition="ALLUSERS AND HARBOR_MACHINE_INSTALL" />
+
+    <!-- Scope selection precedes LaunchConditions and FindRelatedProducts, so
+         upgrade discovery and scope checks see the final context without violating ICE27. -->
+    <SetProperty Id="ALLUSERS" Value="" Before="LaunchConditions"
                  Condition="NOT Installed AND ALLUSERS=2 AND MSIINSTALLPERUSER=1" />
     <InstallUISequence>
-      <Show Dialog="HarborScopeDlg" Before="SetALLUSERS" Condition="NOT Installed" />
-      <AppSearch Before="LaunchConditions" />
+      <AppSearch Before="HarborAutoDetectUserScope" />
+      <Show Dialog="HarborScopeDlg" Before="SetALLUSERS"
+            Condition="NOT Installed AND NOT HARBOR_USER_INSTALL AND NOT HARBOR_MACHINE_INSTALL AND ALLUSERS=2 AND MSIINSTALLPERUSER=1" />
     </InstallUISequence>
     <InstallExecuteSequence>
-      <AppSearch Before="LaunchConditions" />
+      <AppSearch Before="SetALLUSERS" />
     </InstallExecuteSequence>
     <Launch Condition="Installed OR REMOVE=&quot;ALL&quot; OR ((NOT ALLUSERS) AND NOT HARBOR_MACHINE_INSTALL) OR ((ALLUSERS) AND NOT HARBOR_USER_INSTALL)"
             Message="Harbor is installed in the other installation scope. Uninstall that installation before switching between current-user and all-users installation." />
     <Launch Condition="NOT ALLUSERS OR HARBOR_NATIVE_PROGRAM_FILES"
             Message="Windows did not provide the native Program Files directory. All-users installation cannot continue." />
     <Property Id="APPLICATIONFOLDER" Secure="yes" />
+    <SetProperty Id="APPLICATIONFOLDER" Action="HarborRestoreUserDirectory"
+                 Value="[HARBOR_USER_INSTALL_DIR]" Before="HarborUserDirectory"
+                 Condition="NOT APPLICATIONFOLDER AND NOT ALLUSERS AND HARBOR_USER_INSTALL_DIR" />
+    <SetProperty Id="APPLICATIONFOLDER" Action="HarborRestoreMachineDirectory"
+                 Value="[HARBOR_MACHINE_INSTALL_DIR]" Before="HarborMachineDirectory"
+                 Condition="NOT APPLICATIONFOLDER AND ALLUSERS AND HARBOR_MACHINE_INSTALL_DIR" />
     <SetProperty Id="APPLICATIONFOLDER" Action="HarborUserDirectory"
                  Value="[LocalAppDataFolder]Apps\Harbor" Before="CostFinalize"
                  Condition="NOT APPLICATIONFOLDER AND NOT ALLUSERS" />
     <SetProperty Id="APPLICATIONFOLDER" Action="HarborMachineDirectory"
                  Value="[HARBOR_NATIVE_PROGRAM_FILES]\Harbor" Before="CostFinalize"
                  Condition="NOT APPLICATIONFOLDER AND ALLUSERS" />
+
     <Property Id="ARPPRODUCTICON" Value="HarborIcon.exe" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/wangjq4214/harbor/issues" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/wangjq4214/harbor" />
+    <Property Id="ARPCOMMENTS" Value="Harbor Windows terminal emulator" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[APPLICATIONFOLDER]" After="CostFinalize" />
     <Icon Id="HarborIcon.exe" SourceFile="$(var.PayloadDirectory)\harbor.exe" />
     <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="APPLICATIONFOLDER" />
     <UI>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="HarborUpgradeDlg"
+               Order="10" Condition="WIX_UPGRADE_DETECTED" />
       <Dialog Id="HarborScopeDlg" Width="370" Height="270" Title="Harbor Setup">
         <Control Id="Title" Type="Text" X="20" Y="20" Width="330" Height="30"
                  Text="Choose who can use Harbor" />
@@ -76,6 +130,30 @@
           <Publish Event="EndDialog" Value="Exit" />
         </Control>
       </Dialog>
+      <Dialog Id="HarborUpgradeDlg" Width="370" Height="270" Title="Harbor Setup">
+        <Control Id="Title" Type="Text" X="20" Y="20" Width="330" Height="24"
+                 Text="Upgrade existing Harbor installation" />
+        <Control Id="Description" Type="Text" X="20" Y="50" Width="330" Height="30"
+                 Text="Harbor detected an existing installation and will upgrade it in place." />
+        <Control Id="ScopeLabel" Type="Text" X="25" Y="90" Width="320" Height="18"
+                 Text="Installation scope: [HARBOR_SCOPE_LABEL]" />
+        <Control Id="VersionLabel" Type="Text" X="25" Y="112" Width="320" Height="18"
+                 Text="Version: [HARBOR_EXISTING_VERSION] -&gt; [ProductVersion]" />
+        <Control Id="FolderLabel" Type="Text" X="25" Y="134" Width="320" Height="36"
+                 Text="Install folder: [APPLICATIONFOLDER]" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17"
+                 Text="Back">
+          <Publish Event="NewDialog" Value="WelcomeDlg" />
+        </Control>
+        <Control Id="Upgrade" Type="PushButton" X="236" Y="243" Width="56" Height="17"
+                 Default="yes" Text="Upgrade">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17"
+                 Cancel="yes" Text="Cancel">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
     </UI>
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="APPLICATIONFOLDER" Name="Harbor" />
@@ -87,21 +165,32 @@
                Guid="C56E4C66-74E4-48A7-B1D7-87FAD283241D">
       <RegistryValue Root="HKMU" Key="Software\Harbor\Installations" Name="Installed"
                      Type="string" Value="[ProductVersion]" KeyPath="yes" />
+      <RegistryValue Root="HKMU" Key="Software\Harbor\Installations" Name="InstallDir"
+                     Type="string" Value="[APPLICATIONFOLDER]" />
+    </Component>
+    <Component Id="StartMenuShortcuts" Directory="ApplicationProgramsFolder"
+               Guid="2C7E98A1-4D8F-48A2-9A56-71A0D6C6512B">
+      <Shortcut Id="HarborShortcut" Name="Harbor"
+                Target="[APPLICATIONFOLDER]harbor.exe"
+                WorkingDirectory="APPLICATIONFOLDER" Icon="HarborIcon.exe" />
+      <Shortcut Id="HarborUninstallShortcut" Name="Uninstall Harbor"
+                Target="[System64Folder]msiexec.exe"
+                Arguments="/x [ProductCode]" Icon="HarborIcon.exe" />
+      <RemoveFolder Id="RemoveApplicationProgramsFolder" Directory="ApplicationProgramsFolder" On="uninstall" />
+      <RegistryValue Root="HKMU" Key="Software\Harbor\Installations" Name="StartMenuShortcuts"
+                     Type="integer" Value="1" KeyPath="yes" />
     </Component>
     <Feature Id="HarborApplication" Title="Harbor" Level="1" AllowAbsent="no" AllowAdvertise="no">
       <Component Id="HarborExecutable" Directory="APPLICATIONFOLDER" Guid="*">
-        <File Id="HarborExe" Source="$(var.PayloadDirectory)\harbor.exe" KeyPath="yes">
-          <Shortcut Id="HarborShortcut" Name="Harbor" Directory="ApplicationProgramsFolder"
-                    Advertise="yes" WorkingDirectory="APPLICATIONFOLDER" Icon="HarborIcon.exe" />
-        </File>
-        <RemoveFolder Id="RemoveApplicationProgramsFolder" Directory="ApplicationProgramsFolder" On="uninstall" />
+        <File Id="HarborExe" Source="$(var.PayloadDirectory)\harbor.exe" KeyPath="yes" />
       </Component>
       <!-- Harvest the common payload unchanged; exe is separately authored only
-           to attach its advertised shortcut to the executable file keypath. -->
+           to preserve its explicit file keypath alongside StartMenuShortcuts. -->
       <Files Include="$(var.PayloadDirectory)\**" Directory="APPLICATIONFOLDER">
         <Exclude Files="$(var.PayloadDirectory)\harbor.exe" />
       </Files>
       <ComponentRef Id="ScopeRegistration" />
+      <ComponentRef Id="StartMenuShortcuts" />
     </Feature>
   </Package>
 </Wix>
