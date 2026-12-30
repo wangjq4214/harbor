@@ -2,11 +2,11 @@
 
 **Status:** Active
 **Date:** 2026-10-27
-**Applies to:** `crates/harbor-terminal/src/resize.rs`, `crates/harbor-server/src/workspace/resize.rs`, `src/remote_session/pane_registry.rs`
+**Applies to:** `crates/harbor-terminal/src/resize.rs`, `crates/harbor-server/src/workspace/resize.rs`, `src/remote_session/pane_registry.rs`, `src/remote_session/topology_sync.rs`
 **Enforced by:** `crates/harbor-server/src/workspace/tests.rs`, `crates/harbor-terminal/src/terminal/tests/scheduling.rs`
 **Revisit when:** Reflow/PTY resize moves to worker threads or multi-pane resize stops bounding per-turn commits.
 **Related:** [ADR 0095](./0095-event-driven-resize-barrier-and-shared-reader-dispatch.md).
-**Note (2026-12-30):** Bounded multi-tab resize scheduling (`resize_panes`, `poll_pending_resizes`) moved from `workspace/commands.rs` into `crates/harbor-server/src/workspace/resize.rs` with unchanged priority ordering and per-turn admission bounds.
+**Note (2026-12-30):** Bounded multi-tab resize scheduling (`resize_panes`, `poll_pending_resizes`) moved from `workspace/commands.rs` into `crates/harbor-server/src/workspace/resize.rs`, and client resize planning/allocation sync (`RESIZE_THROTTLE`, `plan_pane_resize`, `sync_pane_allocations`) moved into `src/remote_session/topology_sync.rs` with unchanged priority ordering and per-turn admission bounds.
 
 ## Context
 

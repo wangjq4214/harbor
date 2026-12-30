@@ -2,10 +2,11 @@
 
 **Status:** Active
 **Date:** 2026-12-29
-**Applies to:** `crates/harbor-widget/src/winit/gpu.rs`, `crates/harbor-widget/src/winit/host.rs`, `crates/harbor-config/src/lib.rs`, `crates/harbor-config/src/parse.rs`, `crates/harbor-ipc/src/protocol/session.rs`, `src/shell.rs`
+**Applies to:** `crates/harbor-widget/src/winit/gpu.rs`, `crates/harbor-widget/src/winit/host.rs`, `crates/harbor-config/src/lib.rs`, `crates/harbor-config/src/parse.rs`, `crates/harbor-config/src/parse/sections.rs`, `crates/harbor-ipc/src/protocol/session.rs`, `src/shell.rs`
 **Enforced by:** `crates/harbor-widget/src/winit/gpu.rs`, `crates/harbor-config/src/tests.rs`, `crates/harbor-ipc/src/codec/tests.rs`, `src/shell/tests.rs`
 **Revisit when:** Harbor adds runtime GPU hot-swap / device recreation when dragging a window across monitors, or adds non-Windows display-affinity selection.
 **Extends:** [ADR 0059](./0059-atomic-manual-reload-and-terminal-only-fonts.md), [ADR 0062](./0062-watched-reload-and-new-session-launch-settings.md), [ADR 0064](./0064-widget-and-application-component-ownership.md), [ADR 0088](./0088-native-host-root-deadline-and-shared-gpu-fault-contracts.md), [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0140](./0140-harbor-widget-layered-external-api-design.md)
+**Note (2026-12-30):** `parse_gpu` moved from `crates/harbor-config/src/parse.rs` into `crates/harbor-config/src/parse/sections.rs` with unchanged validation.
 
 ## Context
 

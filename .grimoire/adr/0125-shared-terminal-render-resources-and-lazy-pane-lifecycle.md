@@ -2,9 +2,10 @@
 
 **Status:** Active
 **Date:** 2026-12-20
-**Applies to:** `crates/harbor-terminal/src/render/shared.rs`, `crates/harbor-text/src/atlas.rs`, `src/remote_session/pane_registry.rs`
+**Applies to:** `crates/harbor-terminal/src/render/shared.rs`, `crates/harbor-text/src/atlas.rs`, `src/remote_session/pane_registry.rs`, `src/remote_session/font_state.rs`, `src/remote_session/topology_sync.rs`
 **Enforced by:** `crates/harbor-text/src/atlas/tests.rs`, `crates/harbor-terminal/src/render/pipeline/tests/gpu.rs`
 **Revisit when:** Frontend rendering returns to per-pane FontBook/WARP/atlas ownership or eager GPU buffers on background tabs.
+**Note (2026-12-30):** `TerminalFontState` moved into `src/remote_session/font_state.rs`, lazy renderer attachment/detachment moved into `src/remote_session/topology_sync.rs`, and unit/GPU tests moved into `src/remote_session/pane_registry/tests.rs`.
 
 ## Context
 

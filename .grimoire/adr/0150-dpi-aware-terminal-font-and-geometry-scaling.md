@@ -2,9 +2,10 @@
 
 **Status:** Active
 **Date:** 2026-12-30
-**Applies to:** `crates/harbor-config/src/theme_defaults.rs`, `crates/harbor-terminal/src/render/layout.rs`, `crates/harbor-terminal/src/scrollbar_geometry.rs`, `crates/harbor-terminal/src/render/scrollbar.rs`, `src/remote_session/pane_registry.rs`, `src/remote_session.rs`, `src/shell.rs`
-**Enforced by:** `src/remote_session/pane_registry.rs`, `crates/harbor-terminal/src/render/layout.rs`, `crates/harbor-terminal/src/render/scrollbar.rs`, `crates/harbor-app/src/terminal_view/tests.rs`
+**Applies to:** `crates/harbor-config/src/theme_defaults.rs`, `crates/harbor-terminal/src/render/layout.rs`, `crates/harbor-terminal/src/scrollbar_geometry.rs`, `crates/harbor-terminal/src/render/scrollbar.rs`, `src/remote_session/pane_registry.rs`, `src/remote_session/font_state.rs`, `src/remote_session/topology_sync.rs`, `src/remote_session.rs`, `src/shell.rs`
+**Enforced by:** `src/remote_session/pane_registry/tests.rs`, `crates/harbor-terminal/src/render/layout.rs`, `crates/harbor-terminal/src/render/scrollbar.rs`, `crates/harbor-app/src/terminal_view/tests.rs`
 **Revisit when:** Per-monitor independent font overrides, subpixel fractional cell snapping changes, or explicit IPC-carried padding/scrollbar geometry fields are introduced.
+**Note (2026-12-30):** `TerminalFontState` and DPI font scaling moved into `src/remote_session/font_state.rs`, `sync_pane_allocations` moved into `src/remote_session/topology_sync.rs`, and unit/GPU DPI tests moved into `src/remote_session/pane_registry/tests.rs`.
 
 ## Context
 
