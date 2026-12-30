@@ -34,7 +34,29 @@ use crate::ipc_client::IpcClient;
 use crate::window_helpers::format_window_title;
 
 const RESIZE_THROTTLE: Duration = Duration::from_millis(60);
-const FONT_ZOOM_STEP: f32 = 2.0;
+const FONT_ZOOM_STEP: f32 = 1.0;
+const MAX_PHYSICAL_FONT_SIZE: f32 = 512.0;
+
+fn sanitize_scale_factor(scale_factor: f32) -> f32 {
+    if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    }
+}
+
+fn physical_font_size(logical_size: f32, scale_factor: f32) -> f32 {
+    if !logical_size.is_finite() || logical_size <= 0.0 {
+        return logical_size;
+    }
+    (logical_size * sanitize_scale_factor(scale_factor)).min(MAX_PHYSICAL_FONT_SIZE)
+}
+
+fn physical_font_settings(logical: &FontSettings, scale_factor: f32) -> FontSettings {
+    let mut physical = logical.clone();
+    physical.size = physical_font_size(logical.size, scale_factor);
+    physical
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum FontZoomAction {
@@ -103,18 +125,29 @@ struct TerminalFontState {
     configured: FontSettings,
     effective: FontSettings,
     runtime_size: Option<f32>,
+    scale_factor: f32,
+    effective_physical_size: f32,
     shared_resources: SharedTerminalRenderResources,
 }
 
 impl TerminalFontState {
-    fn new(gpu: TerminalGpuAccess<'_>, font_settings: FontSettings) -> Result<Self> {
-        let fonts = load_system_fonts(&font_settings)?;
+    fn new(
+        gpu: TerminalGpuAccess<'_>,
+        font_settings: FontSettings,
+        scale_factor: f32,
+    ) -> Result<Self> {
+        let scale_factor = sanitize_scale_factor(scale_factor);
+        let load_settings = physical_font_settings(&font_settings, scale_factor);
+        let effective_physical_size = load_settings.size;
+        let fonts = load_system_fonts(&load_settings)?;
         let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
         let shared_resources = SharedTerminalRenderResources::new(gpu, fonts, metrics)?;
         Ok(Self {
             configured: font_settings.clone(),
             effective: font_settings,
             runtime_size: None,
+            scale_factor,
+            effective_physical_size,
             shared_resources,
         })
     }
@@ -126,7 +159,7 @@ impl TerminalFontState {
     fn apply_config(&mut self, gpu: TerminalGpuAccess<'_>, next_fonts: FontSettings) -> bool {
         self.configured = next_fonts.clone();
         self.runtime_size = None;
-        self.apply_effective(gpu, next_fonts)
+        self.apply_effective(gpu, next_fonts, self.scale_factor)
     }
 
     fn apply_zoom(&mut self, gpu: TerminalGpuAccess<'_>, action: FontZoomAction) -> bool {
@@ -144,7 +177,7 @@ impl TerminalFontState {
             fallback: self.configured.fallback.clone(),
             ui: self.configured.ui.clone(),
         };
-        if !self.apply_effective(gpu, next_fonts) {
+        if !self.apply_effective(gpu, next_fonts, self.scale_factor) {
             return false;
         }
         self.runtime_size = match action {
@@ -154,12 +187,29 @@ impl TerminalFontState {
         true
     }
 
-    fn apply_effective(&mut self, gpu: TerminalGpuAccess<'_>, next_fonts: FontSettings) -> bool {
-        if same_terminal_fonts(&next_fonts, &self.effective) {
+    fn apply_scale_factor(&mut self, gpu: TerminalGpuAccess<'_>, next_scale: f32) -> bool {
+        if !next_scale.is_finite() || next_scale <= 0.0 {
+            return false;
+        }
+        self.apply_effective(gpu, self.effective.clone(), next_scale)
+    }
+
+    fn apply_effective(
+        &mut self,
+        gpu: TerminalGpuAccess<'_>,
+        next_fonts: FontSettings,
+        next_scale: f32,
+    ) -> bool {
+        let next_scale = sanitize_scale_factor(next_scale);
+        if same_terminal_fonts(&next_fonts, &self.effective)
+            && (next_scale - self.scale_factor).abs() <= f32::EPSILON
+        {
             self.effective.ui = next_fonts.ui;
             return false;
         }
-        let fonts = match load_system_fonts(&next_fonts) {
+        let load_settings = physical_font_settings(&next_fonts, next_scale);
+        let next_physical_size = load_settings.size;
+        let fonts = match load_system_fonts(&load_settings) {
             Ok(fonts) => fonts,
             Err(err) => {
                 tracing::warn!(%err, "failed to load updated terminal fonts");
@@ -175,6 +225,8 @@ impl TerminalFontState {
         };
         self.shared_resources.commit_font_swap(candidate);
         self.effective = next_fonts;
+        self.scale_factor = next_scale;
+        self.effective_physical_size = next_physical_size;
         true
     }
 }
@@ -198,6 +250,7 @@ impl RemotePaneRegistry {
         gpu: &SharedGpu,
         format: wgpu::TextureFormat,
         font_settings: FontSettings,
+        initial_scale_factor: f32,
         backdrop_available: bool,
         writer: Arc<Mutex<Option<IpcClient>>>,
         input_gate: Arc<AtomicBool>,
@@ -207,23 +260,26 @@ impl RemotePaneRegistry {
             gpu.queue().clone(),
             format,
             font_settings,
+            initial_scale_factor,
             backdrop_available,
             writer,
             input_gate,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn from_device_queue(
         device: wgpu::Device,
         queue: wgpu::Queue,
         format: wgpu::TextureFormat,
         font_settings: FontSettings,
+        initial_scale_factor: f32,
         backdrop_available: bool,
         writer: Arc<Mutex<Option<IpcClient>>>,
         input_gate: Arc<AtomicBool>,
     ) -> Result<Self> {
         let gpu = TerminalGpuAccess::new(&device, &queue, format);
-        let fonts = TerminalFontState::new(gpu, font_settings)?;
+        let fonts = TerminalFontState::new(gpu, font_settings, initial_scale_factor)?;
         Ok(Self {
             device,
             queue,
@@ -324,6 +380,15 @@ impl RemotePaneRegistry {
     pub(super) fn apply_font_zoom(&mut self, action: FontZoomAction) -> bool {
         let gpu = TerminalGpuAccess::new(&self.device, &self.queue, self.format);
         let changed = self.fonts.apply_zoom(gpu, action);
+        if changed {
+            self.invalidate_panes_for_font_change();
+        }
+        changed
+    }
+
+    pub(super) fn sync_scale_factor(&mut self, scale_factor: f32) -> bool {
+        let gpu = TerminalGpuAccess::new(&self.device, &self.queue, self.format);
+        let changed = self.fonts.apply_scale_factor(gpu, scale_factor);
         if changed {
             self.invalidate_panes_for_font_change();
         }
@@ -651,6 +716,7 @@ impl RemotePaneRegistry {
         let viewport = host.viewport();
         let scale = viewport.scale_factor;
         let surface = viewport.physical_size;
+        let _ = self.sync_scale_factor(scale);
         self.sync_active_tab_renderers(surface, workspace_ui.scratchpad().is_expanded());
         let metrics = self.fonts.metrics();
         workspace_ui.publish_pane_input_metrics(scale, surface, metrics);
@@ -1165,28 +1231,68 @@ mod tests {
     #[test]
     fn next_zoom_font_size_steps_clamps_and_resets() {
         assert_eq!(
-            next_zoom_font_size(24.0, 24.0, FontZoomAction::In),
-            Some(26.0)
+            next_zoom_font_size(16.0, 16.0, FontZoomAction::In),
+            Some(17.0)
         );
         assert_eq!(
-            next_zoom_font_size(24.0, 24.0, FontZoomAction::Out),
-            Some(22.0)
+            next_zoom_font_size(16.0, 16.0, FontZoomAction::Out),
+            Some(15.0)
         );
         assert_eq!(
-            next_zoom_font_size(143.0, 24.0, FontZoomAction::In),
+            next_zoom_font_size(143.5, 16.0, FontZoomAction::In),
             Some(144.0)
         );
-        assert_eq!(next_zoom_font_size(144.0, 24.0, FontZoomAction::In), None);
+        assert_eq!(next_zoom_font_size(144.0, 16.0, FontZoomAction::In), None);
         assert_eq!(
-            next_zoom_font_size(7.0, 24.0, FontZoomAction::Out),
+            next_zoom_font_size(6.5, 16.0, FontZoomAction::Out),
             Some(6.0)
         );
-        assert_eq!(next_zoom_font_size(6.0, 24.0, FontZoomAction::Out), None);
+        assert_eq!(next_zoom_font_size(6.0, 16.0, FontZoomAction::Out), None);
         assert_eq!(
-            next_zoom_font_size(30.0, 24.0, FontZoomAction::Reset),
-            Some(24.0)
+            next_zoom_font_size(20.0, 16.0, FontZoomAction::Reset),
+            Some(16.0)
         );
-        assert_eq!(next_zoom_font_size(24.0, 24.0, FontZoomAction::Reset), None);
+        assert_eq!(next_zoom_font_size(16.0, 16.0, FontZoomAction::Reset), None);
+    }
+
+    #[test]
+    fn pane_target_and_size_stay_consistent_across_dpi_scales() {
+        let logical_rect = harbor_widget::layout::Rect::from_min_size(
+            harbor_widget::layout::Point::new(0.0, 0.0),
+            harbor_widget::layout::Size::new(800.0, 600.0),
+        );
+        let base_metrics = TextMetrics {
+            cell_width: 10.0,
+            line_height: 20.0,
+            ascent: 16.0,
+            underline_position: 17.0,
+            underline_thickness: 1.5,
+            strikethrough_position: 9.0,
+            strikethrough_thickness: 1.5,
+        };
+
+        let (_, size_1x) =
+            terminal_target_and_size(logical_rect, 1.0, (800, 600), &base_metrics).unwrap();
+        let metrics_1_5x = TextMetrics {
+            cell_width: base_metrics.cell_width * 1.5,
+            line_height: base_metrics.line_height * 1.5,
+            ..base_metrics
+        };
+        let (target_1_5x, size_1_5x) =
+            terminal_target_and_size(logical_rect, 1.5, (1200, 900), &metrics_1_5x).unwrap();
+        let metrics_2x = TextMetrics {
+            cell_width: base_metrics.cell_width * 2.0,
+            line_height: base_metrics.line_height * 2.0,
+            ..base_metrics
+        };
+        let (target_2x, size_2x) =
+            terminal_target_and_size(logical_rect, 2.0, (1600, 1200), &metrics_2x).unwrap();
+
+        assert_eq!(size_1_5x, size_1x);
+        assert_eq!(size_2x, size_1x);
+        assert_eq!(target_1_5x.scale_factor, 1.5);
+        assert_eq!(target_2x.scale_factor, 2.0);
+        assert_eq!(target_2x.allocation_size, (1600, 1200));
     }
 
     #[test]
@@ -1202,6 +1308,7 @@ mod tests {
                 size: 14.0,
                 ..FontSettings::default()
             },
+            1.0,
             false,
             Default::default(),
             Default::default(),
@@ -1229,7 +1336,7 @@ mod tests {
         let (device, queue) = crate::test_gpu::device();
         let baseline = FontSettings {
             family: None,
-            size: 24.0,
+            size: 16.0,
             ..FontSettings::default()
         };
         let mut registry = RemotePaneRegistry::from_device_queue(
@@ -1237,6 +1344,7 @@ mod tests {
             queue,
             wgpu::TextureFormat::Bgra8UnormSrgb,
             baseline.clone(),
+            1.0,
             false,
             Default::default(),
             Default::default(),
@@ -1245,13 +1353,13 @@ mod tests {
 
         let base_metrics = registry.fonts.metrics();
         assert!(registry.apply_font_zoom(FontZoomAction::In));
-        assert_eq!(registry.fonts.effective.size, 26.0);
-        assert_eq!(registry.fonts.runtime_size, Some(26.0));
+        assert_eq!(registry.fonts.effective.size, 17.0);
+        assert_eq!(registry.fonts.runtime_size, Some(17.0));
         assert!(registry.fonts.metrics().line_height > base_metrics.line_height);
 
         // Reloading config (even with identical baseline font.size) clears runtime zoom override.
         registry.apply_config(baseline.clone());
-        assert_eq!(registry.fonts.effective.size, 24.0);
+        assert_eq!(registry.fonts.effective.size, 16.0);
         assert_eq!(registry.fonts.runtime_size, None);
         assert_eq!(
             registry.fonts.metrics().line_height,
@@ -1260,11 +1368,99 @@ mod tests {
 
         // Zoom out and explicit reset also restore baseline.
         assert!(registry.apply_font_zoom(FontZoomAction::Out));
-        assert_eq!(registry.fonts.effective.size, 22.0);
+        assert_eq!(registry.fonts.effective.size, 15.0);
         assert!(registry.apply_font_zoom(FontZoomAction::Reset));
-        assert_eq!(registry.fonts.effective.size, 24.0);
+        assert_eq!(registry.fonts.effective.size, 16.0);
         assert_eq!(registry.fonts.runtime_size, None);
         assert!(!registry.apply_font_zoom(FontZoomAction::Reset));
+    }
+
+    #[test]
+    #[ignore = "gpu: run the matching explicit test recipe"]
+    fn gpu_remote_pane_registry_dpi_transitions_and_zoom_interaction() {
+        let (device, queue) = crate::test_gpu::device();
+        let baseline = FontSettings {
+            family: None,
+            size: 16.0,
+            ..FontSettings::default()
+        };
+        // Startup on a 1.5x monitor immediately loads 1.5x physical size.
+        let mut registry = RemotePaneRegistry::from_device_queue(
+            device,
+            queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            baseline.clone(),
+            1.5,
+            false,
+            Default::default(),
+            Default::default(),
+        )
+        .expect("init remote pane registry at 1.5x");
+        assert_eq!(registry.fonts.scale_factor, 1.5);
+        assert_eq!(registry.fonts.effective.size, 16.0);
+        assert_eq!(registry.fonts.effective_physical_size, 24.0);
+        let metrics_1_5x = registry.fonts.metrics();
+
+        // Transition 1.5 -> 2.0 -> 1.0 -> 1.5.
+        assert!(registry.sync_scale_factor(2.0));
+        assert_eq!(registry.fonts.scale_factor, 2.0);
+        assert_eq!(registry.fonts.effective_physical_size, 32.0);
+        let metrics_2x = registry.fonts.metrics();
+        assert!(metrics_2x.line_height > metrics_1_5x.line_height);
+
+        assert!(registry.sync_scale_factor(1.0));
+        assert_eq!(registry.fonts.scale_factor, 1.0);
+        assert_eq!(registry.fonts.effective_physical_size, 16.0);
+        let metrics_1x = registry.fonts.metrics();
+        assert!(metrics_1x.line_height < metrics_1_5x.line_height);
+
+        assert!(registry.sync_scale_factor(1.5));
+        assert_eq!(
+            registry.fonts.metrics().line_height,
+            metrics_1_5x.line_height
+        );
+
+        // No-op and invalid scale factors must not mutate state or bump revision.
+        let rev_before = registry.fonts.shared_resources.font_revision();
+        assert!(!registry.sync_scale_factor(1.5));
+        for invalid in [0.0, -1.5, f32::NAN, f32::INFINITY] {
+            assert!(!registry.sync_scale_factor(invalid));
+        }
+        assert_eq!(registry.fonts.scale_factor, 1.5);
+        assert_eq!(registry.fonts.shared_resources.font_revision(), rev_before);
+
+        // Zoom at 1.0x, then transition to 2.0x: logical zoom persists, physical size doubles.
+        assert!(registry.sync_scale_factor(1.0));
+        assert!(registry.apply_font_zoom(FontZoomAction::In));
+        assert_eq!(registry.fonts.effective.size, 17.0);
+        assert_eq!(registry.fonts.runtime_size, Some(17.0));
+        assert_eq!(registry.fonts.effective_physical_size, 17.0);
+
+        assert!(registry.sync_scale_factor(2.0));
+        assert_eq!(registry.fonts.effective.size, 17.0);
+        assert_eq!(registry.fonts.runtime_size, Some(17.0));
+        assert_eq!(registry.fonts.effective_physical_size, 34.0);
+        assert!(registry.fonts.metrics().line_height > metrics_2x.line_height);
+
+        // Reset at 2.0x restores configured logical baseline at 2.0x physical size.
+        assert!(registry.apply_font_zoom(FontZoomAction::Reset));
+        assert_eq!(registry.fonts.effective.size, 16.0);
+        assert_eq!(registry.fonts.runtime_size, None);
+        assert_eq!(registry.fonts.effective_physical_size, 32.0);
+        assert_eq!(registry.fonts.metrics().line_height, metrics_2x.line_height);
+
+        // Live config reload at 2.0x applies new configured size at 2.0x scale and clears zoom.
+        assert!(registry.apply_font_zoom(FontZoomAction::Out));
+        assert_eq!(registry.fonts.effective.size, 15.0);
+        registry.apply_config(FontSettings {
+            family: None,
+            size: 18.0,
+            ..FontSettings::default()
+        });
+        assert_eq!(registry.fonts.effective.size, 18.0);
+        assert_eq!(registry.fonts.runtime_size, None);
+        assert_eq!(registry.fonts.scale_factor, 2.0);
+        assert_eq!(registry.fonts.effective_physical_size, 36.0);
     }
 
     mod gpu {
@@ -1360,6 +1556,7 @@ mod tests {
                     size: 14.0,
                     ..FontSettings::default()
                 },
+                1.0,
                 false,
                 Default::default(),
                 Default::default(),
@@ -1439,6 +1636,7 @@ mod tests {
                     size: 14.0,
                     ..FontSettings::default()
                 },
+                1.0,
                 false,
                 Default::default(),
                 Default::default(),
@@ -1545,6 +1743,7 @@ mod tests {
                     size: 14.0,
                     ..FontSettings::default()
                 },
+                1.0,
                 false,
                 Default::default(),
                 Default::default(),
