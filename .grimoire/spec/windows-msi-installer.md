@@ -20,7 +20,7 @@
 
 3. **Discoverable and clean uninstall experience:**
    - Register complete, verified Windows Add/Remove Programs (`Installed apps` / `Programs and Features`) metadata: `ARPPRODUCTICON`, `ARPINSTALLLOCATION`, `ARPHELPLINK`, `ARPURLINFOABOUT`, `ARPCOMMENTS`, and `ARPNOMODIFY=1` (since `HarborApplication` has a single non-optional feature).
-   - Add a Start Menu `Uninstall Harbor` shortcut in `ApplicationProgramsFolder` invoking `[System64Folder]msiexec.exe /x [ProductCode]`, authored as a non-advertised shortcut with valid per-component `HKMU` registry `KeyPath` (passing `wix msi validate` ICE38/ICE43/ICE57 checks).
+   - Add a Start Menu `Uninstall Harbor` shortcut in `ApplicationProgramsFolder` invoking `[System64Folder]msiexec.exe /x [ProductCode]`, authored as a non-advertised shortcut with valid per-component `HKCU` registry `KeyPath` (`HKCU\Software\Harbor\StartMenuShortcuts`, passing `wix msi validate` ICE38/ICE43/ICE57 checks).
    - Uninstall must remove installed files and Start Menu entries cleanly while preserving `~/.harbor/config.toml` and user data.
 
 4. **Graceful `harbor-server.exe` shutdown during MSI upgrade and uninstall ([ADR 0115](../adr/0115-client-server-architecture-and-resident-tray-daemon.md)):**
@@ -45,7 +45,7 @@
 - **Installer authoring ([Harbor.wxs](../../installer/windows/Harbor.wxs), [build_windows_msi.ps1](../../scripts/packaging/build_windows_msi.ps1)):**
   - Reorder `AppSearch` ahead of scope selection and `FindRelatedProducts`, read persisted `InstallDir` alongside `Installed` in both `HKCU` and `HKLM`, and restore matching scope (`ALLUSERS` / `MSIINSTALLPERUSER`) and `APPLICATIONFOLDER` before `CostFinalize` when upgrading interactively (preserving explicit CLI properties and opposite-scope blocking).
   - Add an upgrade confirmation UI flow that skips `HarborScopeDlg`, `LicenseAgreementDlg`, and `InstallDirDlg` when a single existing installation is detected.
-  - Persist `HKMU\Software\Harbor\Installations\InstallDir`, configure complete ARP properties (`ARPINSTALLLOCATION`, `ARPPRODUCTICON`, `ARPHELPLINK`, `ARPURLINFOABOUT`, `ARPCOMMENTS`, `ARPNOMODIFY=1`), switch Start Menu shortcuts to `Advertise="no"` with ICE-compliant `HKMU` registry `KeyPath`s, add the `Uninstall Harbor` shortcut, and apply `MSIFASTINSTALL`, tuned `<MediaTemplate CompressionLevel="..." />`, and Restart Manager / `util:CloseApplication` handling confirmed by `msiexec /L*v` profiling.
+  - Persist `HKMU\Software\Harbor\Installations\InstallDir`, configure complete ARP properties (`ARPINSTALLLOCATION`, `ARPPRODUCTICON`, `ARPHELPLINK`, `ARPURLINFOABOUT`, `ARPCOMMENTS`, `ARPNOMODIFY=1`), switch Start Menu shortcuts to `Advertise="no"` with ICE-compliant `HKCU` registry `KeyPath` (`HKCU\Software\Harbor\StartMenuShortcuts`), add the `Uninstall Harbor` shortcut, and apply `MSIFASTINSTALL`, tuned `<MediaTemplate CompressionLevel="..." />`, and Restart Manager / `util:CloseApplication` handling confirmed by `msiexec /L*v` profiling.
 - **Daemon shutdown handling ([tray.rs](../../crates/harbor-server/src/tray.rs)):**
   - Handle `WM_CLOSE`, `WM_QUERYENDSESSION`, and `WM_ENDSESSION` in `tray_wnd_proc` to dispatch `ServerControl::Shutdown`, cleanly removing the tray icon and terminating `harbor-server.exe` when signaled by Windows Installer Restart Manager or OS shutdown.
 - **Verification & documentation ([test_package_windows.ps1](../../scripts/tests/test_package_windows.ps1), [docs/app/releases.md](../../docs/app/releases.md), [docs/zh-CN/app/releases.md](../../docs/zh-CN/app/releases.md)):**

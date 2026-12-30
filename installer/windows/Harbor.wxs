@@ -176,7 +176,7 @@
                 Target="[System64Folder]msiexec.exe"
                 Arguments="/x [ProductCode]" Icon="HarborIcon.exe" />
       <RemoveFolder Id="RemoveApplicationProgramsFolder" Directory="ApplicationProgramsFolder" On="uninstall" />
-      <RegistryValue Root="HKMU" Key="Software\Harbor\Installations" Name="StartMenuShortcuts"
+      <RegistryValue Root="HKCU" Key="Software\Harbor" Name="StartMenuShortcuts"
                      Type="integer" Value="1" KeyPath="yes" />
     </Component>
     <Feature Id="HarborApplication" Title="Harbor" Level="1" AllowAbsent="no" AllowAdvertise="no">
