@@ -48,16 +48,41 @@ pub(crate) fn hit_test_sticky_header(
         && point.1 < bottom
 }
 
-/// Returns a clipped `RenderViewport` whose allocation height fits the sticky prompt header.
+/// Upward shift applied to sticky header content so the pane's top padding is
+/// split evenly above the prompt row and below it (above the bottom separator).
+#[cfg(any(feature = "render-pipeline", test))]
+pub(crate) fn sticky_content_vertical_shift(viewport: &RenderViewport) -> f32 {
+    if !viewport.padding.is_finite() || viewport.padding <= 0.0 {
+        return 0.0;
+    }
+    (viewport.padding * 0.5).round().min(viewport.padding)
+}
+
+/// Returns `[sep_top, sep_bottom]` in physical surface pixels for the 1px sticky
+/// header separator line along the bottom edge of `header_rect`.
+#[cfg(any(feature = "render-pipeline", test))]
+pub(crate) fn sticky_separator_y_bounds(
+    header_rect: [f32; 4],
+    _viewport: &RenderViewport,
+) -> [f32; 2] {
+    let sep_bottom = header_rect[3];
+    let sep_top = (sep_bottom - 1.0).max(header_rect[1]);
+    [sep_top, sep_bottom]
+}
+
+/// Returns a clipped `RenderViewport` shifted upward inside `header_rect` so
+/// sticky prompt cells and ANSI spans sit visually balanced
+/// above the inset bottom separator without changing `header_rect`.
 #[cfg(feature = "render-pipeline")]
 pub(crate) fn sticky_header_viewport(
     row_count: usize,
     viewport: &RenderViewport,
 ) -> Option<RenderViewport> {
-    let [_, top, _, bottom] = sticky_header_rect(row_count, viewport)?;
-    let height = (bottom - top).round().max(1.0) as u32;
+    let [_, _, _, bottom] = sticky_header_rect(row_count, viewport)?;
+    let shift = sticky_content_vertical_shift(viewport);
     let mut clipped = *viewport;
-    clipped.allocation_size.1 = height;
+    clipped.allocation_origin.1 = viewport.allocation_origin.1 - shift;
+    clipped.allocation_size.1 = (bottom - clipped.allocation_origin.1).round().max(1.0) as u32;
     Some(clipped)
 }
 
@@ -115,13 +140,48 @@ mod tests {
         assert!(!hit_test_sticky_header(2, &vp, (100.0, 54.0)));
         assert!(!hit_test_sticky_header(2, &vp, (f32::NAN, 10.0)));
 
+        let rect = sticky_header_rect(2, &vp).unwrap();
+        assert_eq!(rect, [12.0, 6.0, 412.0, 54.0]);
+        assert_eq!(sticky_content_vertical_shift(&vp), 4.0);
+        let [sep_top, sep_bottom] = sticky_separator_y_bounds(rect, &vp);
+        assert_eq!([sep_top, sep_bottom], [53.0, 54.0]);
+
         #[cfg(feature = "render-pipeline")]
         {
             let clipped = sticky_header_viewport(2, &vp).unwrap();
-            assert_eq!(clipped.allocation_size, (400, 48));
-            assert_eq!(clipped.allocation_origin, vp.allocation_origin);
+            assert_eq!(clipped.allocation_origin.0, vp.allocation_origin.0);
+            assert_eq!(clipped.allocation_origin.1, vp.allocation_origin.1 - 4.0);
+            assert_eq!(clipped.allocation_size, (400, 52));
             assert_eq!(clipped.surface_size, vp.surface_size);
+            let (_, _, _, row1_bottom) = clipped.cell_bounds(1, 0);
+            assert!(row1_bottom < sep_top);
         }
+
+        // Balanced 50/50 breathing room at default 16dp padding with flush bottom separator.
+        let mut default_pad = vp;
+        default_pad.padding = 16.0;
+        let dp_rect = sticky_header_rect(1, &default_pad).unwrap();
+        assert_eq!(sticky_content_vertical_shift(&default_pad), 8.0);
+        let [dp_sep_top, dp_sep_bottom] = sticky_separator_y_bounds(dp_rect, &default_pad);
+        assert_eq!([dp_sep_top, dp_sep_bottom], [dp_rect[3] - 1.0, dp_rect[3]]);
+        #[cfg(feature = "render-pipeline")]
+        {
+            let dp_vp = sticky_header_viewport(1, &default_pad).unwrap();
+            let (_, row0_top, _, row0_bottom) = dp_vp.cell_bounds(0, 0);
+            assert_eq!(row0_top - dp_rect[1], 8.0);
+            assert_eq!(dp_rect[3] - row0_bottom, 8.0);
+            assert_eq!(dp_sep_top - row0_bottom, 7.0);
+        }
+
+        // Zero padding degrades cleanly to zero shift and flush bottom separator.
+        let mut zero_pad = vp;
+        zero_pad.padding = 0.0;
+        let zp_rect = sticky_header_rect(1, &zero_pad).unwrap();
+        assert_eq!(sticky_content_vertical_shift(&zero_pad), 0.0);
+        assert_eq!(
+            sticky_separator_y_bounds(zp_rect, &zero_pad),
+            [zp_rect[3] - 1.0, zp_rect[3]]
+        );
 
         let mut tiny = vp;
         tiny.allocation_size.1 = 20;
