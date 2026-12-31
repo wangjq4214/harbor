@@ -21,6 +21,7 @@ use crate::model::{CursorShape, DirtyRange, TerminalSnapshot};
 use crate::snapshot::{MAX_STICKY_PROMPT_ROWS, SnapshotCells, StickyPromptHeader};
 use crate::sticky_geometry::{
     sticky_backing_tint, sticky_header_rect, sticky_header_viewport, sticky_separator_color,
+    sticky_separator_y_bounds,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,6 +38,7 @@ struct StickyUploadKey {
 }
 
 struct StickyHeaderLayers {
+    backing_buffer: wgpu::Buffer,
     background: Background,
     boxes: BoxDrawing,
     text: Text,
@@ -56,7 +58,7 @@ impl StickyHeaderLayers {
         raster_scale: f32,
         colored_quad_pipeline: Arc<wgpu::RenderPipeline>,
     ) -> anyhow::Result<Self> {
-        let tint = sticky_backing_tint(palette);
+        let transparent_tint = [0.0, 0.0, 0.0, 0.0];
         let (metrics, background) = {
             let mut state = shared.inner.borrow_mut();
             let colored_instance_pipeline = Arc::clone(&state.colored_instance_pipeline);
@@ -66,7 +68,7 @@ impl StickyHeaderLayers {
                 colored_instance_pipeline,
                 (&state.viewport_bind_group_layout, header_viewport),
                 snap,
-                tint,
+                transparent_tint,
                 palette,
                 &mut state.colored_instance_staging,
             );
@@ -92,10 +94,12 @@ impl StickyHeaderLayers {
         let mut boxes = BoxDrawing::new(colored_quad_pipeline, palette);
         boxes.prepare_with_dirty(gpu, snap, &[], header_viewport);
 
-        let initial_sep = [PackedColoredVertex::default(); 6];
-        let separator_buffer = gpu::create_packed_colored_vertex_buffer(gpu.device(), &initial_sep);
+        let empty_quad = [PackedColoredVertex::default(); 6];
+        let backing_buffer = gpu::create_packed_colored_vertex_buffer(gpu.device(), &empty_quad);
+        let separator_buffer = gpu::create_packed_colored_vertex_buffer(gpu.device(), &empty_quad);
 
         Ok(Self {
+            backing_buffer,
             background,
             boxes,
             text,
@@ -313,6 +317,7 @@ impl StickyHeader {
             })
             .collect();
         let tint = sticky_backing_tint(palette);
+        let transparent_tint = [0.0, 0.0, 0.0, 0.0];
         layers.background.set_palette(palette);
         layers.background.invalidate_projection();
         {
@@ -322,7 +327,7 @@ impl StickyHeader {
                 &snap,
                 &dirty_ranges,
                 &header_viewport,
-                tint,
+                transparent_tint,
                 &mut state.colored_instance_staging,
             );
         }
@@ -363,13 +368,27 @@ impl StickyHeader {
         );
 
         let (surf_w, surf_h) = viewport.surface_dimensions();
+        let backing_verts = PackedColoredVertex::from_pixel_rect(
+            header_rect[0],
+            header_rect[1],
+            header_rect[2],
+            header_rect[3],
+            tint,
+            surf_w,
+            surf_h,
+        );
+        gpu.write_buffer(
+            &layers.backing_buffer,
+            0,
+            bytemuck::cast_slice(&backing_verts),
+        );
         let sep_color = sticky_separator_color(palette);
-        let sep_top = (header_rect[3] - 1.0).max(header_rect[1]);
+        let [sep_top, sep_bottom] = sticky_separator_y_bounds(header_rect, viewport);
         let sep_verts = PackedColoredVertex::from_pixel_rect(
             header_rect[0],
             sep_top,
             header_rect[2],
-            header_rect[3],
+            sep_bottom,
             sep_color,
             surf_w,
             surf_h,
@@ -395,6 +414,10 @@ impl StickyHeader {
         let Some(layers) = self.layers.as_ref() else {
             return;
         };
+        pass.set_bind_group(0, clip_group, &[]);
+        pass.set_pipeline(&self.colored_quad_pipeline);
+        pass.set_vertex_buffer(0, layers.backing_buffer.slice(..));
+        pass.draw(0..6, 0..1);
         layers.background.draw(pass);
         pass.set_bind_group(0, clip_group, &[]);
         layers.boxes.draw(pass);
