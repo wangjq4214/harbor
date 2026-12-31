@@ -760,6 +760,16 @@ fn build_registry_entries() -> Vec<RegistryEntry> {
             AvailabilityPolicy::ActiveTerminal,
         ),
         spec(
+            "terminal.vi-copy-mode",
+            "Enter Vi / Copy mode",
+            AppCommand::CopyModeOpen,
+            cs('x'),
+            true,
+            AvailabilityPolicy::PrimaryScreen(
+                "Vi / Copy mode is unavailable in the alternate screen",
+            ),
+        ),
+        spec(
             "app.appearance-system",
             "Appearance: Use system",
             AppCommand::Appearance(AppearanceCommand::UseSystem),

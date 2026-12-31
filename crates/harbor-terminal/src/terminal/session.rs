@@ -24,6 +24,7 @@ impl Terminal {
     pub fn retire_session(&mut self) {
         self.cancel_resize();
         self.clear_preedit();
+        self.copy_mode.exit();
         self.io.retire_session(&mut self.screen);
         self.screen.reset_agent_status();
         self.screen.clear_graphics();
@@ -100,6 +101,7 @@ impl Terminal {
             io,
             launch_provenance: None,
             pointer: PointerInteraction::new(),
+            copy_mode: crate::copy_mode::CopyModeState::default(),
             backdrop_available: options.backdrop_available,
             preedit: None,
             focused: false,
@@ -146,6 +148,9 @@ impl Terminal {
             || self.screen.graphics_revisions() != before_graphics
             || self.screen.command_tracker_revision() != before_command_tracker
         {
+            self.presentation.mark_ordinary_present();
+        }
+        if self.screen.is_alt() && self.copy_mode.exit() {
             self.presentation.mark_ordinary_present();
         }
         result

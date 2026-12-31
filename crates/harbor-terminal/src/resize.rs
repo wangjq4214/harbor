@@ -165,6 +165,7 @@ impl Terminal {
         );
         drop(barrier);
         if matches!(result, Ok(true)) {
+            self.copy_mode.exit();
             // Geometry requires a full upload so IPC/client renderers do not patch old dimensions,
             // and requires presentation, though it is not child output/unread text.
             self.presentation.invalidate();

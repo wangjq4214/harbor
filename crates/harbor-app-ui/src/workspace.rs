@@ -600,6 +600,9 @@ fn render_popup_with_appearance(
         ActivePopupRef::QuickSelect(overlay) => crate::quick_select::render_with_appearance(
             cx, controller, overlay, generation, appearance,
         ),
+        ActivePopupRef::CopyMode(overlay) => crate::copy_mode::render_with_appearance(
+            cx, controller, overlay, generation, appearance,
+        ),
         ActivePopupRef::Custom(custom) => custom.build(cx, controller, bindings, generation),
     }
 }

@@ -1,4 +1,5 @@
 //! Owned cell projections and read-only grid DTOs, independent of renderer damage.
+pub use crate::copy_mode::{CopyModePendingOperator, CopyModeProjection, CopyModeVisualKind};
 pub use crate::model::{
     CellExtra, DirtyRange, HyperlinkId, TerminalSnapshot, TextUnitOverflow, UnderlineStyle,
 };

@@ -369,6 +369,7 @@ pub(super) fn cell_vertices(
     cell_vertices_with_selection(cell, view, palette, row, col, false)
 }
 
+#[cfg(test)]
 pub(super) fn cell_vertices_with_selection(
     cell: &Cell,
     view: &RenderViewport,
@@ -376,6 +377,18 @@ pub(super) fn cell_vertices_with_selection(
     row: usize,
     col: usize,
     selected: bool,
+) -> [ColoredVertex; BOX_VERTICES_PER_CELL] {
+    cell_vertices_with_selection_and_ink(cell, view, palette, row, col, selected, None)
+}
+
+pub(super) fn cell_vertices_with_selection_and_ink(
+    cell: &Cell,
+    view: &RenderViewport,
+    palette: &Palette,
+    row: usize,
+    col: usize,
+    selected: bool,
+    cursor_ink: Option<[f32; 4]>,
 ) -> [ColoredVertex; BOX_VERTICES_PER_CELL] {
     let empty = [ColoredVertex::default(); BOX_VERTICES_PER_CELL];
     if !view.is_drawable()
@@ -425,7 +438,9 @@ pub(super) fn cell_vertices_with_selection(
             f64::from(view.surface_size.0),
             f64::from(view.surface_size.1),
         ],
-        color: effective_glyph_color(palette, cell.fg, cell.bg, cell.attrs, selected),
+        color: cursor_ink.unwrap_or_else(|| {
+            effective_glyph_color(palette, cell.fg, cell.bg, cell.attrs, selected)
+        }),
     };
     if let Some(shape) = shape(cell.ch) {
         let cx = (l + r) / 2.0;
@@ -574,6 +589,7 @@ pub(super) struct BoxDrawing {
     viewport: Option<RenderViewport>,
     palette: Palette,
     selection: Option<VisibleSelection>,
+    block_cursor: Option<super::cursor::BlockCursorCover>,
     preedit_spans: Vec<crate::layout::PreeditSpan>,
     dirty: bool,
 }
@@ -587,6 +603,7 @@ impl BoxDrawing {
             viewport: None,
             palette,
             selection: None,
+            block_cursor: None,
             preedit_spans: Vec::new(),
             dirty: true,
         }
@@ -605,6 +622,13 @@ impl BoxDrawing {
 
     pub(super) fn set_selection(&mut self, selection: Option<VisibleSelection>) {
         self.selection = selection;
+    }
+
+    pub(super) fn set_block_cursor(
+        &mut self,
+        block_cursor: Option<super::cursor::BlockCursorCover>,
+    ) {
+        self.block_cursor = block_cursor;
     }
 
     pub(super) fn set_preedit_spans(&mut self, spans: &[crate::layout::PreeditSpan]) {
@@ -650,15 +674,20 @@ impl BoxDrawing {
                         let selected = self
                             .selection
                             .is_some_and(|selection| selection.contains(row, col));
+                        let cursor_ink = self
+                            .block_cursor
+                            .filter(|cover| cover.contains(row, col))
+                            .map(|cover| cover.fg_ink);
                         gpu::ColoredRows::append(
                             vertices,
-                            &cell_vertices_with_selection(
+                            &cell_vertices_with_selection_and_ink(
                                 cell,
                                 view,
                                 &self.palette,
                                 row,
                                 col,
                                 selected,
+                                cursor_ink,
                             ),
                         );
                     }

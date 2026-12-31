@@ -10,6 +10,7 @@ mod test_gpu;
 
 pub(crate) mod appearance;
 pub(crate) mod confirmation;
+pub(crate) mod copy_mode;
 pub(crate) mod disconnect;
 pub(crate) mod group_popup;
 pub(crate) mod notifications;

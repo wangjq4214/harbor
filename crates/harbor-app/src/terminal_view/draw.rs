@@ -134,6 +134,8 @@ pub(super) fn draw_remote_projection<'pass>(
         let prepared_had_overlay = projection.preedit.is_some()
             || !projection.image_placements.is_empty()
             || projection.sticky_prompt.is_some();
+        let effective_focused = state.focused || projection.copy_mode.is_some();
+        let effective_blink = blink_visible || projection.copy_mode.is_some();
         if !prepare_projection_and_images(
             renderer,
             gpu,
@@ -141,8 +143,8 @@ pub(super) fn draw_remote_projection<'pass>(
                 viewport,
                 grid_changed,
                 projection,
-                blink_visible,
-                focused: state.focused,
+                blink_visible: effective_blink,
+                focused: effective_focused,
                 err_message: "remote terminal projection preparation rejected",
             },
             |id, rev| {

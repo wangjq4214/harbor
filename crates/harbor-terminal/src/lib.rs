@@ -5,6 +5,7 @@ mod test_gpu;
 mod command_tracker;
 mod configuration;
 mod content_anchor;
+mod copy_mode;
 #[cfg(all(test, not(feature = "render-pipeline")))]
 #[path = "terminal/core_tests.rs"]
 mod core_tests;
@@ -64,6 +65,10 @@ pub mod host {
 
 /// Low-level engine, parser, and link-inspection helpers for advanced embedders.
 pub mod ext {
+    pub use crate::copy_mode::{
+        CopyModeKey, CopyModeOutcome, CopyModePendingOperator, CopyModeProjection,
+        CopyModeVisualKind, MAX_COPY_MODE_COUNT,
+    };
     pub use crate::implicit_link::{
         ImplicitUrlMatch, implicit_url_at, osc8_hyperlink_at, visible_cell_at_position,
     };

@@ -1,7 +1,7 @@
 //! Owned, read-only projection of one terminal engine state for a single renderer.
 use crate::graphics::ImagePlacementDescriptor;
 use crate::input::Preedit;
-use crate::snapshot::SelectionBounds;
+use crate::snapshot::{CopyModeProjection, SelectionBounds};
 use crate::{FrameDemand, TerminalAppearance, TerminalSnapshot, UpdateDamage};
 
 /// A coherent engine state at one instant. Reading it never acknowledges visual changes.
@@ -44,6 +44,7 @@ pub struct TerminalProjection {
     pub image_inventory_revision: u64,
     pub scrollbar_marks: std::sync::Arc<[crate::snapshot::ScrollbarCommandMark]>,
     pub sticky_prompt: Option<std::sync::Arc<crate::snapshot::StickyPromptHeader>>,
+    pub copy_mode: Option<CopyModeProjection>,
 }
 
 /// Engine-issued projections are read-only; clone the projection explicitly for
@@ -66,6 +67,7 @@ pub(crate) struct MutationRevisions {
     pub(crate) graphics: [crate::revision::Revision; 2],
     pub(crate) command_tracker: crate::revision::Revision,
     pub(crate) selection: crate::revision::Revision,
+    pub(crate) copy_mode: crate::revision::Revision,
     pub(crate) blink: crate::revision::Revision,
 }
 

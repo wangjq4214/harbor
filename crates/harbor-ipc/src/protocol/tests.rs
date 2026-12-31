@@ -6,7 +6,7 @@ use harbor_terminal::events::{CommandStatus, ProgramStatusKind, ProgressState};
 
 #[test]
 fn ipc_v18_resume_and_targeted_pane_messages_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 30);
+    assert_eq!(crate::PROTOCOL_VERSION, 31);
     let targeted = [
         ClientMessage::PaneAction(PaneActionDto::ApplyLayoutPreset {
             preset: PaneLayoutPresetDto::MainStack,
@@ -168,7 +168,7 @@ fn ipc_v18_resume_and_targeted_pane_messages_round_trip() {
 
 #[test]
 fn ipc_v17_scratchpad_messages_and_topology_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 30);
+    assert_eq!(crate::PROTOCOL_VERSION, 31);
     for action in [
         ScratchpadActionDto::EnsureOpen,
         ScratchpadActionDto::Close,
@@ -207,7 +207,7 @@ fn ipc_v17_scratchpad_messages_and_topology_round_trip() {
 
 #[test]
 fn ipc_v19_control_messages_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 30);
+    assert_eq!(crate::PROTOCOL_VERSION, 31);
     let hello = ClientHello {
         protocol_version: crate::PROTOCOL_VERSION,
         client_pid: 1234,
@@ -351,4 +351,43 @@ fn ipc_v19_control_messages_round_trip() {
             read_message(&mut buf.as_slice()).expect("decode control response");
         assert_eq!(decoded, resp);
     }
+}
+
+#[test]
+fn ipc_v31_copy_mode_actions_and_projection_round_trip() {
+    assert_eq!(crate::PROTOCOL_VERSION, 31);
+    for action in [
+        CopyModeActionDto::Enter,
+        CopyModeActionDto::Exit,
+        CopyModeActionDto::Key(CopyModeKeyDto::ToggleVisualBlock),
+        CopyModeActionDto::Key(CopyModeKeyDto::Digit(5)),
+        CopyModeActionDto::Key(CopyModeKeyDto::Yank),
+    ] {
+        let msg = ClientMessage::SessionAction {
+            session_id: SessionIdDto(42),
+            action: SessionActionDto::CopyMode(action),
+        };
+        let mut buf = Vec::new();
+        write_message(&mut buf, &msg).expect("encode copy mode action");
+        let decoded: ClientMessage =
+            read_message(&mut buf.as_slice()).expect("decode copy mode action");
+        assert_eq!(decoded, msg);
+    }
+
+    let dto =
+        CopyModeProjectionDto::from_projection(harbor_terminal::snapshot::CopyModeProjection {
+            visual: Some(harbor_terminal::snapshot::CopyModeVisualKind::Block),
+            cursor_col: 7,
+            cursor_row: 3,
+            pending_count: Some(12),
+            pending_operator: Some(harbor_terminal::snapshot::CopyModePendingOperator::G),
+            cursor_line_1based: 18,
+            total_lines: 40,
+        });
+    let mut buf = Vec::new();
+    write_message(&mut buf, &dto).expect("encode copy mode projection");
+    let decoded: CopyModeProjectionDto =
+        read_message(&mut buf.as_slice()).expect("decode copy mode projection");
+    assert_eq!(decoded, dto);
+    assert_eq!(decoded.into_projection(), dto.into_projection());
 }

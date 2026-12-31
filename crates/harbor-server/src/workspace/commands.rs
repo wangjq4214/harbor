@@ -4,7 +4,8 @@ use std::time::Instant;
 
 use anyhow::{Context as _, Result, anyhow};
 use harbor_ipc::protocol::{
-    HostEffectDto, ScrollActionDto, ServerMessage, SessionActionDto, SessionIdDto,
+    CopyModeActionDto, HostEffectDto, ScrollActionDto, ServerMessage, SessionActionDto,
+    SessionIdDto,
 };
 use harbor_terminal::input::TerminalEvent;
 
@@ -264,6 +265,27 @@ impl ServerWorkspace {
                 out.clear_search_session = Some(session_id);
                 self.cancel_search_for_session(session_id);
             }
+            SessionActionDto::CopyMode(copy_action) => match copy_action {
+                CopyModeActionDto::Enter => {
+                    if session.terminal.enter_copy_mode() {
+                        out.update = Some(session.capture_terminal_update(now, false));
+                    }
+                }
+                CopyModeActionDto::Exit => {
+                    if session.terminal.exit_copy_mode() {
+                        out.update = Some(session.capture_terminal_update(now, false));
+                    }
+                }
+                CopyModeActionDto::Key(key) => {
+                    let outcome = session.terminal.handle_copy_mode_key(key.into());
+                    if let Some(text) = outcome.clipboard_text {
+                        out.effects.push(HostEffectDto::SetClipboard(text));
+                    }
+                    if outcome.redraw || outcome.exited {
+                        out.update = Some(session.capture_terminal_update(now, false));
+                    }
+                }
+            },
         }
         out
     }
