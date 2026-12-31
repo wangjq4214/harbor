@@ -15,6 +15,7 @@ pub(crate) mod group_popup;
 pub(crate) mod notifications;
 pub(crate) mod palette;
 pub(crate) mod quick_save;
+pub(crate) mod quick_select;
 pub(crate) mod resume_overlay;
 pub(crate) mod scratchpad;
 pub(crate) mod search_bar;

@@ -8,6 +8,7 @@ mod font_state;
 mod ipc_slot;
 mod pane_registry;
 mod paste;
+mod quick_select;
 mod search;
 mod server_events;
 #[cfg(test)]
@@ -338,6 +339,7 @@ impl RemoteSessionCoordinator {
 
     pub(crate) fn detach_and_close(&mut self) {
         self.confirmation.clear(&self.workspace_ui);
+        self.clear_quick_select();
         self.panes.clear_all_images();
         self.ipc.detach_and_close();
     }
@@ -395,8 +397,19 @@ impl RemoteSessionCoordinator {
         self.panes.sync_scale_factor(host.viewport().scale_factor)
     }
 
-    pub(crate) fn sync_pane_allocations(&mut self, host: &WinitWindowHost) -> Option<Instant> {
+    pub(crate) fn sync_pane_allocations(&mut self, host: &mut WinitWindowHost) -> Option<Instant> {
         let sync = self.panes.sync_pane_allocations(&self.workspace_ui, host);
+        if let Some(open_sid) = self.workspace_ui.quick_select_session() {
+            let sid_dto = SessionIdDto(open_sid.0);
+            let geom_or_size_changed = sync.geometries.iter().any(|g| g.session_id == sid_dto)
+                || sync.resizes.iter().any(|r| r.session_id == sid_dto);
+            if geom_or_size_changed {
+                self.clear_quick_select();
+                let _ = host.request_focus(&self.workspace_ui.terminal_focus());
+                let _ =
+                    host.invalidate_external(harbor_widget::effects::ExternalInvalidation::new());
+            }
+        }
         if !sync.geometries.is_empty() {
             self.ipc
                 .send(&ClientMessage::SetPaneGeometry(sync.geometries));
@@ -443,6 +456,7 @@ impl RemoteSessionCoordinator {
             return None;
         }
         self.confirmation.clear(&self.workspace_ui);
+        self.clear_quick_select();
         self.workspace_ui.set_disconnected(Some(reason));
         let mut wait = None;
         HostEffects::focus_and_frame(self.workspace_ui.disconnect_focus()).apply(host, &mut wait);

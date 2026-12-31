@@ -487,3 +487,166 @@ impl ImeOverlay {
         self.underline.vertices.len() as u32
     }
 }
+
+/// Render-time terminal cell replacement for Quick Select hint labels.
+#[derive(Default)]
+pub(super) struct QuickSelectCellOverlay {
+    bg_quads: Batch<PackedColoredVertex>,
+    bg_scratch: Vec<PackedColoredVertex>,
+    glyphs: Batch<TexturedVertex>,
+    glyph_scratch: Vec<TexturedVertex>,
+    cells: Vec<crate::quick_select::QuickSelectHintCell>,
+    viewport: Option<RenderViewport>,
+    palette: Option<Palette>,
+    glyph_deps: Vec<GlyphDependency>,
+}
+
+impl QuickSelectCellOverlay {
+    pub fn prepare(
+        &mut self,
+        gpu: TerminalGpuAccess<'_>,
+        cells: &[crate::quick_select::QuickSelectHintCell],
+        view: OverlayView<'_>,
+    ) {
+        if cells.is_empty() {
+            if !self.cells.is_empty() {
+                self.cells.clear();
+                self.viewport = None;
+                self.palette = None;
+                self.glyph_deps.clear();
+                self.bg_scratch.clear();
+                self.bg_quads.update(gpu, &mut self.bg_scratch);
+                self.glyph_scratch.clear();
+                self.glyphs.update(gpu, &mut self.glyph_scratch);
+            }
+            return;
+        }
+        if self.cells == cells
+            && self.viewport == Some(*view.viewport)
+            && self.palette == Some(*view.palette)
+            && !self.glyph_deps.iter().any(|g| g.changed(view.atlas))
+        {
+            return;
+        }
+
+        self.cells.clear();
+        self.cells.extend_from_slice(cells);
+        self.viewport = Some(*view.viewport);
+        self.palette = Some(*view.palette);
+        self.glyph_deps.clear();
+        self.bg_scratch.clear();
+        self.glyph_scratch.clear();
+
+        let (unmatched_bg, unmatched_fg, matched_bg, matched_fg) =
+            quick_select_cell_colors(view.palette);
+        let (surf_w, surf_h) = view.viewport.surface_dimensions();
+
+        for &cell in cells {
+            let (left, top, right, bottom) = view.viewport.cell_bounds(cell.row, cell.col);
+            let (cell_bg, cell_fg) = if cell.matched {
+                (matched_bg, matched_fg)
+            } else {
+                (unmatched_bg, unmatched_fg)
+            };
+            self.bg_scratch
+                .extend_from_slice(&PackedColoredVertex::from_pixel_rect(
+                    left, top, right, bottom, cell_bg, surf_w, surf_h,
+                ));
+            self.glyph_deps
+                .push(GlyphDependency::new(view.atlas, cell.ch));
+            let Some(glyph) = view.atlas.glyph_by_char(cell.ch) else {
+                continue;
+            };
+            if glyph.width == 0 || glyph.height == 0 {
+                continue;
+            }
+            let baseline = top + view.metrics.ascent.ceil();
+            let gx = left + glyph.bearing_x as f32;
+            let gy_bottom = baseline - glyph.bearing_y as f32;
+            self.glyph_scratch
+                .extend_from_slice(&TexturedVertex::from_pixel_rect(
+                    [
+                        gx,
+                        gy_bottom - glyph.height as f32,
+                        gx + glyph.width as f32,
+                        gy_bottom,
+                    ],
+                    [glyph.uv.left, glyph.uv.top, glyph.uv.right, glyph.uv.bottom],
+                    cell_fg,
+                    (surf_w, surf_h),
+                ));
+        }
+
+        self.bg_quads.update(gpu, &mut self.bg_scratch);
+        self.glyphs.update(gpu, &mut self.glyph_scratch);
+    }
+
+    pub fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        colored_pipeline: &wgpu::RenderPipeline,
+        clip_group: &wgpu::BindGroup,
+        text_pipeline: &wgpu::RenderPipeline,
+        atlas_group: &wgpu::BindGroup,
+    ) {
+        if self.cells.is_empty() {
+            return;
+        }
+        pass.set_bind_group(0, clip_group, &[]);
+        self.bg_quads.draw(pass, colored_pipeline, None);
+        pass.set_bind_group(1, clip_group, &[]);
+        self.glyphs.draw(pass, text_pipeline, Some(atlas_group));
+    }
+}
+
+fn quick_select_cell_colors(palette: &Palette) -> ([f32; 4], [f32; 4], [f32; 4], [f32; 4]) {
+    let accent = palette.normal[3].components();
+    let bg = palette.background.components();
+    let fg = palette.foreground.components();
+
+    let accent_lum = relative_luminance(accent);
+    let bg_lum = relative_luminance(bg);
+    let fg_lum = relative_luminance(fg);
+    let bg_contrast = contrast_ratio(accent_lum, bg_lum);
+    let fg_contrast = contrast_ratio(accent_lum, fg_lum);
+
+    let ink = if bg_contrast >= fg_contrast && bg_contrast >= 4.5 {
+        bg
+    } else if fg_contrast >= 4.5 {
+        fg
+    } else if accent_lum > 0.35 {
+        [0.067, 0.075, 0.094, 1.0]
+    } else {
+        [1.0, 1.0, 1.0, 1.0]
+    };
+
+    let unmatched_bg = [accent[0], accent[1], accent[2], 1.0];
+    let unmatched_fg = [ink[0], ink[1], ink[2], 1.0];
+    let matched_bg = [
+        accent[0] * 0.45 + bg[0] * 0.55,
+        accent[1] * 0.45 + bg[1] * 0.55,
+        accent[2] * 0.45 + bg[2] * 0.55,
+        1.0,
+    ];
+    let matched_fg = [ink[0], ink[1], ink[2], 0.65];
+    (unmatched_bg, unmatched_fg, matched_bg, matched_fg)
+}
+
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn relative_luminance(rgba: [f32; 4]) -> f32 {
+    0.2126 * srgb_to_linear(rgba[0])
+        + 0.7152 * srgb_to_linear(rgba[1])
+        + 0.0722 * srgb_to_linear(rgba[2])
+}
+
+fn contrast_ratio(l1: f32, l2: f32) -> f32 {
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
+}

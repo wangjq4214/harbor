@@ -752,6 +752,14 @@ fn build_registry_entries() -> Vec<RegistryEntry> {
             AvailabilityPolicy::SearchOpen,
         ),
         spec(
+            "terminal.quick-select",
+            "Quick Select hints",
+            AppCommand::QuickSelectOpen,
+            Some(chord(Key::Space, true, true)),
+            true,
+            AvailabilityPolicy::ActiveTerminal,
+        ),
+        spec(
             "app.appearance-system",
             "Appearance: Use system",
             AppCommand::Appearance(AppearanceCommand::UseSystem),

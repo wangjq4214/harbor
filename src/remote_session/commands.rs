@@ -98,6 +98,9 @@ impl RemoteSessionCoordinator {
         }
         if !self.workspace_ui.is_disconnected() {
             self.flush_split_ratios();
+            if !self.workspace_ui.quick_select_is_open() {
+                self.panes.clear_all_quick_select_overlays();
+            }
         }
         result
     }
@@ -343,6 +346,12 @@ impl RemoteSessionCoordinator {
             | AppCommand::SearchPrevious => {
                 self.dispatch_search_command(request.command, from_palette)
             }
+            AppCommand::QuickSelectOpen => self.handle_quick_select_open(from_palette),
+            AppCommand::QuickSelectKey { ch, paste } => {
+                self.handle_quick_select_key(request.source, ch, paste)
+            }
+            AppCommand::QuickSelectBackspace => self.handle_quick_select_backspace(request.source),
+            AppCommand::QuickSelectCancel => self.handle_quick_select_cancel(request.source),
             AppCommand::ReloadConfiguration => {
                 self.ipc.send(&ClientMessage::ReloadConfiguration);
                 CommandEffect::default()

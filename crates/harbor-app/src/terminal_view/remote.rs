@@ -32,6 +32,8 @@ pub(super) struct RemoteTerminalState {
     pub(super) blink: CursorBlinkState,
     pub(super) last_blink_visible: Option<bool>,
     pub(super) highlight_spans: Vec<harbor_terminal::read_model::CellSpan>,
+    pub(super) quick_select_spans: Vec<harbor_terminal::read_model::CellSpan>,
+    pub(super) quick_select_cells: Vec<harbor_terminal::ext::QuickSelectHintCell>,
     pub(super) images: HashMap<u32, (u64, Arc<DecodedImage>)>,
     requested_images: HashSet<(u32, u64)>,
 }
@@ -81,6 +83,8 @@ impl RemoteTerminalHandle {
                 blink: CursorBlinkState::new(Instant::now()),
                 last_blink_visible: None,
                 highlight_spans: Vec::new(),
+                quick_select_spans: Vec::new(),
+                quick_select_cells: Vec::new(),
                 images: HashMap::new(),
                 requested_images: HashSet::new(),
             })),
@@ -173,6 +177,11 @@ impl RemoteTerminalHandle {
         })
     }
 
+    /// Returns the latest prepared `(RenderViewport, scale_factor)` for this pane, if any.
+    pub fn latest_viewport(&self) -> Option<(RenderViewport, f32)> {
+        self.state.lock().ok().and_then(|s| s.last_viewport)
+    }
+
     /// Returns a cloned copy of the latest projection, if any.
     pub fn latest_projection(&self) -> Option<harbor_terminal::TerminalProjection> {
         self.state
@@ -196,6 +205,23 @@ impl RemoteTerminalHandle {
     pub fn set_highlight_spans(&self, spans: Vec<harbor_terminal::read_model::CellSpan>) {
         if let Ok(mut state) = self.state.lock() {
             state.highlight_spans = spans;
+            state.dirty = true;
+            state.aux_dirty = true;
+        }
+    }
+
+    /// Updates transient client-only Quick Select highlight spans and in-grid hint cells.
+    pub fn set_quick_select_overlay(
+        &self,
+        spans: Vec<harbor_terminal::read_model::CellSpan>,
+        cells: Vec<harbor_terminal::ext::QuickSelectHintCell>,
+    ) {
+        if let Ok(mut state) = self.state.lock() {
+            if state.quick_select_spans == spans && state.quick_select_cells == cells {
+                return;
+            }
+            state.quick_select_spans = spans;
+            state.quick_select_cells = cells;
             state.dirty = true;
             state.aux_dirty = true;
         }

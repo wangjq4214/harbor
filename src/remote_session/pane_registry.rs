@@ -324,6 +324,36 @@ impl RemotePaneRegistry {
         }
     }
 
+    pub(super) fn quick_select_capture(
+        &self,
+        session_id: SessionIdDto,
+    ) -> Option<(Arc<harbor_terminal::TerminalSnapshot>, Rect, usize)> {
+        let entry = self.panes.get(&session_id)?;
+        let proj = entry.remote.latest_projection()?;
+        let sticky_rows = proj.sticky_prompt.as_ref().map_or(0, |h| h.row_count());
+        let (_, _, pane_rect) = entry.last_sent_geom?;
+        Some((proj.snapshot, pane_rect, sticky_rows))
+    }
+
+    pub(super) fn set_quick_select_overlay(
+        &self,
+        session_id: SessionIdDto,
+        spans: Vec<CellSpan>,
+        cells: Vec<harbor_terminal::ext::QuickSelectHintCell>,
+    ) {
+        if let Some(entry) = self.panes.get(&session_id) {
+            entry.remote.set_quick_select_overlay(spans, cells);
+        }
+    }
+
+    pub(super) fn clear_all_quick_select_overlays(&self) {
+        for entry in self.panes.values() {
+            entry
+                .remote
+                .set_quick_select_overlay(Vec::new(), Vec::new());
+        }
+    }
+
     pub(super) fn apply_image_data(
         &self,
         session_id: SessionIdDto,

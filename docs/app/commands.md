@@ -87,6 +87,7 @@ other layouts.
 | `terminal.search-toggle-regex` | None globally | Toggle bounded linear-time single-line regex matching (`.*`) in the open search bar |
 | `terminal.search-cycle-scope` | None globally | Cycle search scope (`Current pane` → `Current tab` → `All tabs`) in the open search bar |
 | `terminal.search-close` | None globally | Close/cancel search, restore terminal focus |
+| `terminal.quick-select` | Ctrl+Shift+Space | Overlay keyboard hint badges over visible URLs, paths, UUIDs, IPs, and Git SHAs in the focused terminal (lowercase copies; Shift/uppercase pastes) |
 | `shell.previous-prompt` | Ctrl+Shift+Up | Scroll primary buffer to previous tracked OSC 133 prompt; alternate screen passes through |
 | `shell.next-prompt` | Ctrl+Shift+Down | Scroll primary buffer to next tracked OSC 133 prompt; alternate screen passes through |
 | `shell.previous-failed-command` | Unbound | Scroll primary buffer to previous failed OSC 133 command (`D;<nonzero>`); alternate screen passes through |
@@ -127,7 +128,7 @@ Accepted reloads update choices; rejected candidates retain them. A removed sele
 
 ## Where shortcuts apply
 
-Ctrl+C without selection reaches the shell. PageUp/PageDown/Home/End, `terminal.clear-scrollback` (when bound), and the shell workflow shortcuts (`shell.previous-prompt`, `shell.next-prompt`, `shell.previous-failed-command`, `shell.next-failed-command`, `shell.copy-command-output`) operate on the primary buffer and pass through in alternate-screen applications. `terminal.reset` and font zoom shortcuts remain available in both primary and alternate screens. `shell.open-output-in-editor` is also available in both screens, opening tracked OSC 133 command output on the primary buffer and falling back to the visible viewport when absent, empty, evicted, or in the alternate screen.
+Ctrl+C without selection reaches the shell. PageUp/PageDown/Home/End, `terminal.clear-scrollback` (when bound), and the shell workflow shortcuts (`shell.previous-prompt`, `shell.next-prompt`, `shell.previous-failed-command`, `shell.next-failed-command`, `shell.copy-command-output`) operate on the primary buffer and pass through in alternate-screen applications. `terminal.reset` and font zoom shortcuts remain available in both primary and alternate screens. `terminal.quick-select` (**Ctrl+Shift+Space**) also works in both primary and alternate screens on the currently focused terminal (including an expanded floating scratchpad): it freezes visible matches on entry, narrows candidates as you type prefix characters (`Backspace` steps back, `Esc`/`Ctrl+C` or clicking outside cancels), copies the matched token when the final key is lowercase, and pastes directly into the terminal when the final key uses Shift/uppercase. `shell.open-output-in-editor` is also available in both screens, opening tracked OSC 133 command output on the primary buffer and falling back to the visible viewport when absent, empty, evicted, or in the alternate screen.
 
 The focused search or palette field handles its own editing shortcuts, including Ctrl+A/C/X/V/Z/Y. These modify the query, not terminal selection or input. While a confirmation window is open, terminal input is blocked.
 

@@ -390,6 +390,26 @@ impl TerminalRenderPipeline {
         self.highlights.prepare(gpu, spans, self.viewport);
     }
 
+    /// Prepares highlight quads with an explicit RGBA color (used by Quick Select).
+    pub fn prepare_highlights_with_color(
+        &mut self,
+        gpu: TerminalGpuAccess<'_>,
+        spans: &[crate::read_model::CellSpan],
+        color: [f32; 4],
+    ) {
+        self.highlights
+            .prepare_with_color(gpu, spans, self.viewport, color);
+    }
+
+    /// Prepares transient Quick Select hint cells directly in the terminal grid.
+    pub fn prepare_quick_select_cells(
+        &mut self,
+        gpu: TerminalGpuAccess<'_>,
+        cells: &[crate::quick_select::QuickSelectHintCell],
+    ) {
+        self.text.prepare_quick_select(gpu, cells, &self.viewport);
+    }
+
     /// Sets transient hover-underline spans (for implicit Ctrl+hover URLs).
     /// Marks the decoration layer dirty only when the ranges change.
     pub fn set_hover_underline(&mut self, ranges: &[DirtyRange]) {
@@ -667,6 +687,7 @@ impl TerminalRenderPipeline {
         pass.set_bind_group(1, clip, &[]);
         self.images.draw_above_text(pass);
         self.text.draw_ime(pass);
+        self.text.draw_quick_select(pass);
         pass.set_bind_group(0, clip, &[]);
         self.cursor.draw(pass);
         self.sticky_header.draw_with_clip(pass, clip);
