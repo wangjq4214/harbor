@@ -1388,7 +1388,7 @@ fn focus_loss_cancels_button_capture_before_later_mouse_up() {
 }
 
 #[test]
-fn pointer_leave_and_surface_suspend_cancel_button_capture() {
+fn pointer_leave_preserves_button_capture_while_surface_suspend_cancels_it() {
     fn press(runtime: &mut Runtime, adapter: &mut WinitAdapter) {
         adapter.handle_event(
             runtime,
@@ -1408,8 +1408,12 @@ fn pointer_leave_and_surface_suspend_cancel_button_capture() {
         assert!(runtime.input().captor(0).is_some());
     }
 
+    let clicked = Arc::new(AtomicBool::new(false));
+    let clicked_clone = Arc::clone(&clicked);
     let mut runtime = Runtime::new();
-    runtime.set_root(Button::text("OK"));
+    runtime.set_root(Button::text("OK").on_click(move |_| {
+        clicked_clone.store(true, Ordering::SeqCst);
+    }));
     runtime.update(Instant::now());
     let mut adapter = WinitAdapter::with_scale(1.0);
     press(&mut runtime, &mut adapter);
@@ -1419,7 +1423,27 @@ fn pointer_leave_and_surface_suspend_cancel_button_capture() {
             device_id: winit::event::DeviceId::dummy(),
         },
     );
+    assert!(runtime.input().hovered().is_none());
+    assert!(runtime.input().captor(0).is_some());
+
+    // Releasing outside the button ends capture without activating it.
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::CursorMoved {
+            device_id: winit::event::DeviceId::dummy(),
+            position: PhysicalPosition::new(500.0, 500.0),
+        },
+    );
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::MouseInput {
+            device_id: winit::event::DeviceId::dummy(),
+            state: ElementState::Released,
+            button: MouseButton::Left,
+        },
+    );
     assert!(runtime.input().captor(0).is_none());
+    assert!(!clicked.load(Ordering::SeqCst));
 
     adapter.handle_event(
         &mut runtime,
@@ -1435,6 +1459,194 @@ fn pointer_leave_and_surface_suspend_cancel_button_capture() {
         &WindowEvent::Resized(winit::dpi::PhysicalSize::new(0, 0)),
     );
     assert!(runtime.input().captor(0).is_none());
+}
+
+#[test]
+fn cursor_left_preserves_captured_drag_until_release_or_focus_loss() {
+    use crate::effects::{CursorEffect, CursorShape};
+    use crate::input::event::PointerBoundaryKind;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let recorded = Rc::new(RefCell::new(Vec::<(PointerPhase, Point)>::new()));
+    let hovered = Rc::new(std::cell::Cell::new(false));
+    let recorded_cb = Rc::clone(&recorded);
+    let hovered_in = Rc::clone(&hovered);
+    let hovered_cursor = Rc::clone(&hovered);
+
+    #[allow(clippy::arc_with_non_send_sync)]
+    let surface = ExternalSurface::new(42)
+        .on_input(Arc::new(move |event, ctx| {
+            match event {
+                UiEvent::PointerBoundary(b) => {
+                    hovered_in.set(b.kind == PointerBoundaryKind::Enter);
+                }
+                UiEvent::Pointer(p) => {
+                    recorded_cb.borrow_mut().push((p.phase, p.position));
+                    match p.phase {
+                        PointerPhase::Down => ctx.capture_pointer(p.pointer_id),
+                        PointerPhase::Up | PointerPhase::Cancel => {
+                            ctx.release_pointer(p.pointer_id)
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+            crate::input::event_ctx::EventHandled::Handled
+        }))
+        .cursor_with(Arc::new(move || {
+            hovered_cursor.get().then_some(CursorShape::Pointer)
+        }));
+
+    let mut runtime = Runtime::new();
+    runtime.set_viewport(crate::renderer::Viewport::new(200, 100, 1.0));
+    runtime.set_root(surface);
+    runtime.update(Instant::now());
+    let mut adapter = WinitAdapter::with_scale(1.0);
+    let dev = winit::event::DeviceId::dummy();
+
+    // 1. Leave and re-enter window while left button stays held.
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::CursorMoved {
+            device_id: dev,
+            position: PhysicalPosition::new(10.0, 10.0),
+        },
+    );
+    assert!(hovered.get());
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::MouseInput {
+            device_id: dev,
+            state: ElementState::Pressed,
+            button: MouseButton::Left,
+        },
+    );
+    assert!(runtime.input().captor(0).is_some());
+
+    let leave_fx = adapter.handle_event(&mut runtime, &WindowEvent::CursorLeft { device_id: dev });
+    assert!(!hovered.get());
+    assert!(runtime.input().hovered().is_none());
+    assert_eq!(leave_fx.effects.cursor, Some(CursorEffect::Reset));
+    assert!(runtime.input().captor(0).is_some());
+
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::CursorMoved {
+            device_id: dev,
+            position: PhysicalPosition::new(-50.0, 10.0),
+        },
+    );
+    adapter.handle_event(&mut runtime, &WindowEvent::CursorEntered { device_id: dev });
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::CursorMoved {
+            device_id: dev,
+            position: PhysicalPosition::new(80.0, 10.0),
+        },
+    );
+    assert!(hovered.get());
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::MouseInput {
+            device_id: dev,
+            state: ElementState::Released,
+            button: MouseButton::Left,
+        },
+    );
+    assert!(runtime.input().captor(0).is_none());
+    assert_eq!(
+        *recorded.borrow(),
+        vec![
+            (PointerPhase::Move, Point::new(10.0, 10.0)),
+            (PointerPhase::Down, Point::new(10.0, 10.0)),
+            (PointerPhase::Move, Point::new(-50.0, 10.0)),
+            (PointerPhase::Move, Point::new(80.0, 10.0)),
+            (PointerPhase::Up, Point::new(80.0, 10.0)),
+        ]
+    );
+    recorded.borrow_mut().clear();
+
+    // 2. Releasing outside the window ends the drag cleanly without quarantining Up.
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::CursorMoved {
+            device_id: dev,
+            position: PhysicalPosition::new(20.0, 20.0),
+        },
+    );
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::MouseInput {
+            device_id: dev,
+            state: ElementState::Pressed,
+            button: MouseButton::Left,
+        },
+    );
+    adapter.handle_event(&mut runtime, &WindowEvent::CursorLeft { device_id: dev });
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::CursorMoved {
+            device_id: dev,
+            position: PhysicalPosition::new(-20.0, 20.0),
+        },
+    );
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::MouseInput {
+            device_id: dev,
+            state: ElementState::Released,
+            button: MouseButton::Left,
+        },
+    );
+    assert!(runtime.input().captor(0).is_none());
+    assert_eq!(
+        *recorded.borrow(),
+        vec![
+            (PointerPhase::Move, Point::new(20.0, 20.0)),
+            (PointerPhase::Down, Point::new(20.0, 20.0)),
+            (PointerPhase::Move, Point::new(-20.0, 20.0)),
+            (PointerPhase::Up, Point::new(-20.0, 20.0)),
+        ]
+    );
+    recorded.borrow_mut().clear();
+
+    // 3. Focus loss while dragged outside cancels capture and quarantines the stray release.
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::CursorMoved {
+            device_id: dev,
+            position: PhysicalPosition::new(30.0, 30.0),
+        },
+    );
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::MouseInput {
+            device_id: dev,
+            state: ElementState::Pressed,
+            button: MouseButton::Left,
+        },
+    );
+    adapter.handle_event(&mut runtime, &WindowEvent::CursorLeft { device_id: dev });
+    adapter.handle_event(&mut runtime, &WindowEvent::Focused(false));
+    assert!(runtime.input().captor(0).is_none());
+    adapter.handle_event(
+        &mut runtime,
+        &WindowEvent::MouseInput {
+            device_id: dev,
+            state: ElementState::Released,
+            button: MouseButton::Left,
+        },
+    );
+    assert_eq!(
+        *recorded.borrow(),
+        vec![
+            (PointerPhase::Move, Point::new(30.0, 30.0)),
+            (PointerPhase::Down, Point::new(30.0, 30.0)),
+            (PointerPhase::Cancel, Point::new(30.0, 30.0)),
+        ]
+    );
 }
 
 #[test]
