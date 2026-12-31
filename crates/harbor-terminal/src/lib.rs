@@ -25,6 +25,7 @@ mod normal_buf;
 mod parser;
 mod pointer;
 mod primary_reflow;
+mod quick_select;
 pub mod read_model;
 pub mod render;
 mod resize;
@@ -73,6 +74,10 @@ pub mod ext {
         KITTY_KEYBOARD_FLAGS_MASK, safe_preview_line,
     };
     pub use crate::parser::TerminalParser;
+    pub use crate::quick_select::{
+        DEFAULT_QUICK_SELECT_ALPHABET, QuickSelectHintCell, QuickSelectKind, QuickSelectMatch,
+        assign_hint_labels, extract_quick_select_matches, hint_cells_for_match,
+    };
     pub use crate::screen::{AltScreenAction, CharacterProtection, CursorStyleArg, Screen};
     pub use crate::scrollbar_geometry::is_scrollbar_thumb_hit;
 }

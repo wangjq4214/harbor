@@ -597,6 +597,9 @@ fn render_popup_with_appearance(
         ActivePopupRef::Resume(overlay) => crate::resume_overlay::render_with_appearance(
             cx, controller, overlay, generation, appearance,
         ),
+        ActivePopupRef::QuickSelect(overlay) => crate::quick_select::render_with_appearance(
+            cx, controller, overlay, generation, appearance,
+        ),
         ActivePopupRef::Custom(custom) => custom.build(cx, controller, bindings, generation),
     }
 }

@@ -91,6 +91,7 @@ pub(super) fn draw_remote_projection<'pass>(
     let Some((update_id, ref projection, _)) = state.projection else {
         return;
     };
+    let quick_select_accent = projection.appearance.palette().normal[3].components();
     let now = std::time::Instant::now();
     let blink_visible = state.blink_visible_at(now);
     if renderer.raster_scale() != target.scale_factor {
@@ -187,7 +188,21 @@ pub(super) fn draw_remote_projection<'pass>(
         }
         None
     };
-    renderer.prepare_highlights(gpu, &state.highlight_spans);
+    if !state.quick_select_spans.is_empty() {
+        renderer.prepare_highlights_with_color(
+            gpu,
+            &state.quick_select_spans,
+            [
+                quick_select_accent[0],
+                quick_select_accent[1],
+                quick_select_accent[2],
+                0.14,
+            ],
+        );
+    } else {
+        renderer.prepare_highlights(gpu, &state.highlight_spans);
+    }
+    renderer.prepare_quick_select_cells(gpu, &state.quick_select_cells);
     renderer.draw(pass);
     if let Some(ack_id) = prepared_update_id {
         on_ack(ack_id);

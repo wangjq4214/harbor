@@ -101,6 +101,13 @@ pub enum AppCommand {
     SearchCycleScope,
     /// Internal coalesced query edit, absent from the configurable registry.
     SearchChanged,
+    QuickSelectOpen,
+    QuickSelectKey {
+        ch: char,
+        paste: bool,
+    },
+    QuickSelectBackspace,
+    QuickSelectCancel,
     ReloadConfiguration,
     ExportDiagnostics,
     /// Internal presentation intent, deliberately absent from the command registry.
@@ -515,7 +522,16 @@ mod tests {
     #[test]
     fn registry_ids_and_defaults_are_unique_and_complete() {
         let registry = command_registry();
-        assert_eq!(registry.len(), 86);
+        assert_eq!(registry.len(), 87);
+        let quick_select_entry = registry
+            .iter()
+            .find(|entry| entry.id == "terminal.quick-select")
+            .expect("terminal.quick-select registered");
+        assert!(quick_select_entry.palette_visible);
+        assert_eq!(
+            quick_select_entry.default_chords,
+            vec![chord(Key::Space, true, true)]
+        );
         let resume_entry = registry
             .iter()
             .find(|entry| entry.id == "app.resume-sessions")

@@ -28,6 +28,7 @@ impl RemoteSessionCoordinator {
         harbor_app::command::ResolvedKeybindings,
     ) {
         self.confirmation.clear(&self.workspace_ui);
+        self.clear_quick_select();
         self.clear_file_drop_highlight();
         let resolved_keys = self.apply_config_dto(&config, false);
         let sync_outcome = self.panes.apply_workspace_snapshot(
@@ -124,6 +125,7 @@ impl RemoteSessionCoordinator {
                 if sp_sync.closed_or_lost {
                     self.clear_search_highlights(SearchTarget::Scratchpad);
                 }
+                let quick_select_closed = self.reconcile_quick_select_state();
                 if preserve_search && let Some(active) = self.panes.active_session_id() {
                     self.workspace_ui
                         .retarget_search_source(SessionId(active.0));
@@ -131,7 +133,7 @@ impl RemoteSessionCoordinator {
                 host.window().set_title(&self.active_window_title());
                 let focus = if sp_sync.became_expanded {
                     Some(self.workspace_ui.scratchpad().focus_handle())
-                } else if sp_sync.closed_or_lost {
+                } else if sp_sync.closed_or_lost || quick_select_closed {
                     Some(self.workspace_ui.terminal_focus())
                 } else if self.workspace_ui.scratchpad().is_expanded() || preserve_search {
                     None

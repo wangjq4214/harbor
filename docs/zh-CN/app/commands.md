@@ -82,6 +82,7 @@
 | `terminal.search-toggle-regex` | 无全局绑定 | 在已打开的搜索栏中切换有界线性时间单行正则表达式匹配（`.*`） |
 | `terminal.search-cycle-scope` | 无全局绑定 | 在已打开的搜索栏中循环切换搜索范围（`Current pane` → `Current tab` → `All tabs`） |
 | `terminal.search-close` | 无全局绑定 | 关闭并取消搜索，恢复终端焦点 |
+| `terminal.quick-select` | Ctrl+Shift+Space | 在当前聚焦终端的可见区域中为 URL、路径、UUID、IP 与 Git SHA 叠加键盘提示标签（小写复制，Shift/大写直接粘贴） |
 | `shell.previous-prompt` | Ctrl+Shift+Up | 滚动主缓冲区至上一条已追踪的 OSC 133 提示符；备用屏幕透传 |
 | `shell.next-prompt` | Ctrl+Shift+Down | 滚动主缓冲区至下一条已追踪的 OSC 133 提示符；备用屏幕透传 |
 | `shell.previous-failed-command` | 无默认绑定 | 滚动主缓冲区至上一条失败的 OSC 133 命令（`D;<nonzero>`）；备用屏幕透传 |
@@ -122,7 +123,7 @@
 
 ## 快捷键作用域
 
-- 无选区时 `Ctrl+C` 直达 Shell。`PageUp`/`PageDown`/`Home`/`End`、`terminal.clear-scrollback`（若绑定快捷键）与 Shell 工作流快捷键（`shell.previous-prompt`、`shell.next-prompt`、`shell.previous-failed-command`、`shell.next-failed-command`、`shell.copy-command-output`）作用于主缓冲区，在备用屏幕应用中透传给子程序；`terminal.reset` 与字体缩放快捷键在主屏和备用屏幕下均可用；`shell.open-output-in-editor` 在主屏和备用屏幕下均可用，在主屏优先提取 OSC 133 命令输出，在无可用输出、输出为空/被淘汰或处于备用屏幕时回退为当前可见视口。
+- 无选区时 `Ctrl+C` 直达 Shell。`PageUp`/`PageDown`/`Home`/`End`、`terminal.clear-scrollback`（若绑定快捷键）与 Shell 工作流快捷键（`shell.previous-prompt`、`shell.next-prompt`、`shell.previous-failed-command`、`shell.next-failed-command`、`shell.copy-command-output`）作用于主缓冲区，在备用屏幕应用中透传给子程序；`terminal.reset` 与字体缩放快捷键在主屏和备用屏幕下均可用；`terminal.quick-select`（**Ctrl+Shift+Space**）同样在主屏和备用屏幕下作用于当前聚焦终端（含展开的浮动临时终端）：进入时冻结当前可见匹配，按提示字符逐级过滤（`Backspace` 回退前缀，`Esc`/`Ctrl+C` 或点击外部取消），末位输入小写字母时复制到剪贴板，末位按 Shift/输入大写字母时直接粘贴到终端；`shell.open-output-in-editor` 在主屏和备用屏幕下均可用，在主屏优先提取 OSC 133 命令输出，在无可用输出、输出为空/被淘汰或处于备用屏幕时回退为当前可见视口。
 - 聚焦的搜索框或命令面板会接管自身的编辑快捷键（如 Ctrl+A/C/X/V/Z/Y），只修改查询文本。确认浮层打开期间，所有终端输入均会被门控阻塞。
 
 ## 自定义绑定语法

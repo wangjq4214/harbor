@@ -24,7 +24,7 @@ pub(super) use color::effective_glyph_color;
 #[cfg(test)]
 pub use color::glyph_color;
 pub use color::glyph_color_with_palette;
-use overlay::{CellOverlays, ImeOverlay, OverlayDamage, OverlayView};
+use overlay::{CellOverlays, ImeOverlay, OverlayDamage, OverlayView, QuickSelectCellOverlay};
 #[cfg(test)]
 use upload::{
     AtlasGpuSync, atlas_gpu_sync, instance_to_quad, ordinary_glyph_instance, paint_chars,
@@ -113,6 +113,7 @@ pub struct Text {
     last_cell_metrics: (u32, u32, u32),
     cell_overlays: CellOverlays,
     ime_overlay: ImeOverlay,
+    quick_select_overlay: QuickSelectCellOverlay,
     preedit_spans: Vec<crate::layout::PreeditSpan>,
     combined_damage: Vec<DirtyRange>,
     dirty: bool,
@@ -261,6 +262,7 @@ impl Text {
             last_font_revision,
             cell_overlays: CellOverlays::default(),
             ime_overlay: ImeOverlay::default(),
+            quick_select_overlay: QuickSelectCellOverlay::default(),
             preedit_spans: Vec::new(),
             instance_buffer,
             viewport_uniform,
@@ -412,6 +414,49 @@ impl Text {
             wgpu::BlendState::ALPHA_BLENDING,
             "terminal textured pipeline",
         )
+    }
+
+    /// Prepares transient Quick Select hint cells directly in the terminal grid.
+    pub(super) fn prepare_quick_select(
+        &mut self,
+        gpu: TerminalGpuAccess<'_>,
+        cells: &[crate::quick_select::QuickSelectHintCell],
+        viewport: &RenderViewport,
+    ) {
+        if !cells.is_empty() {
+            let mut state_ref = self.shared.inner.borrow_mut();
+            let state = &mut *state_ref;
+            let mut missing = Vec::new();
+            for cell in cells {
+                if state.scalar_atlas.glyph_by_char(cell.ch).is_none()
+                    && !missing.contains(&cell.ch)
+                {
+                    missing.push(cell.ch);
+                }
+            }
+            if !missing.is_empty() {
+                let result = state.scalar_atlas.rasterize_new(&state.fonts, &missing);
+                Self::apply_rasterize_result_with(
+                    &mut self.dirty,
+                    gpu,
+                    &state.scalar_atlas,
+                    &mut state.scalar_gpu,
+                    result,
+                );
+                self.last_scalar_revision = state.scalar_atlas.revision();
+            }
+        }
+        let state = self.shared.inner.borrow();
+        self.quick_select_overlay.prepare(
+            gpu,
+            cells,
+            OverlayView {
+                atlas: &state.scalar_atlas,
+                metrics: &self.metrics,
+                palette: &self.palette,
+                viewport,
+            },
+        );
     }
 
     /// Prepares only transient IME geometry, sharing the base glyph atlas.
@@ -811,6 +856,17 @@ impl Text {
         let state = self.shared.inner.borrow();
         // IME remains above scalar, sequence, cell-overlay, decoration, and above-text image paint.
         self.ime_overlay.draw(
+            pass,
+            &state.colored_quad_pipeline,
+            self.viewport_uniform.bind_group(),
+            &state.text_pipeline,
+            state.scalar_gpu.bind_group(),
+        );
+    }
+
+    pub(super) fn draw_quick_select(&self, pass: &mut wgpu::RenderPass) {
+        let state = self.shared.inner.borrow();
+        self.quick_select_overlay.draw(
             pass,
             &state.colored_quad_pipeline,
             self.viewport_uniform.bind_group(),

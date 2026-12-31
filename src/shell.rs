@@ -374,7 +374,7 @@ impl ActiveSession {
                 if self.sync_ui_fonts_if_changed(true) {
                     merge_wait(&mut wait, self.main_host.request_frame().wait);
                 }
-                if let Some(deadline) = self.remote.sync_pane_allocations(&self.main_host) {
+                if let Some(deadline) = self.remote.sync_pane_allocations(&mut self.main_host) {
                     merge_wait(&mut wait, Some(ControlFlowEffect::WaitUntil(deadline)));
                 }
             }
@@ -389,7 +389,7 @@ impl ActiveSession {
                 merge_wait(&mut wait, self.main_host.handle_hmr_work(work).wait);
                 let focus = self.remote.workspace_ui.terminal_focus();
                 merge_wait(&mut wait, self.main_host.request_focus(&focus).wait);
-                if let Some(deadline) = self.remote.sync_pane_allocations(&self.main_host) {
+                if let Some(deadline) = self.remote.sync_pane_allocations(&mut self.main_host) {
                     merge_wait(&mut wait, Some(ControlFlowEffect::WaitUntil(deadline)));
                 }
             }
@@ -410,7 +410,7 @@ impl ActiveSession {
             return;
         }
         let mut combined_flow = idle.wait.unwrap_or(ControlFlowEffect::Wait);
-        if let Some(deadline) = self.remote.sync_pane_allocations(&self.main_host) {
+        if let Some(deadline) = self.remote.sync_pane_allocations(&mut self.main_host) {
             combined_flow = combined_flow.arbitrate(ControlFlowEffect::WaitUntil(deadline));
         }
 
@@ -607,7 +607,7 @@ impl ActiveSession {
                 | WindowEvent::MouseWheel { .. }
                 | WindowEvent::CursorEntered { .. }
                 | WindowEvent::CursorLeft { .. }
-        ) && let Some(deadline) = self.remote.sync_pane_allocations(&self.main_host)
+        ) && let Some(deadline) = self.remote.sync_pane_allocations(&mut self.main_host)
         {
             merge_wait(&mut wait, Some(ControlFlowEffect::WaitUntil(deadline)));
         }
@@ -867,7 +867,7 @@ impl Shell {
         let mut wait = None;
         let focus = session.remote.workspace_ui.terminal_focus();
         merge_wait(&mut wait, session.main_host.request_focus(&focus).wait);
-        session.remote.sync_pane_allocations(&session.main_host);
+        session.remote.sync_pane_allocations(&mut session.main_host);
         let frame_outcome = session.main_host.present_now();
         merge_wait(&mut wait, frame_outcome.wait());
         session.handle_frame_outcome(event_loop, &mut self.frame, &frame_outcome);

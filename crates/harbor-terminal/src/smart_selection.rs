@@ -336,7 +336,7 @@ fn find_url_byte_range(text: &str, target_byte: usize) -> Option<(usize, usize)>
     None
 }
 
-fn find_next_url_scheme(bytes: &[u8], from: usize) -> Option<(usize, usize)> {
+pub(crate) fn find_next_url_scheme(bytes: &[u8], from: usize) -> Option<(usize, usize)> {
     let mut i = from;
     while i < bytes.len() {
         let preceded_by_alnum = i > 0 && bytes[i - 1].is_ascii_alphanumeric();
@@ -354,7 +354,7 @@ fn find_next_url_scheme(bytes: &[u8], from: usize) -> Option<(usize, usize)> {
     None
 }
 
-fn find_url_candidate_end(text: &str, start: usize) -> usize {
+pub(crate) fn find_url_candidate_end(text: &str, start: usize) -> usize {
     for (offset, ch) in text[start..].char_indices() {
         if is_url_stopper(ch) {
             return start + offset;
@@ -372,7 +372,7 @@ fn is_url_stopper(ch: char) -> bool {
         )
 }
 
-fn trim_url_trailing_boundaries(text: &str, start: usize, mut end: usize) -> usize {
+pub(crate) fn trim_url_trailing_boundaries(text: &str, start: usize, mut end: usize) -> usize {
     loop {
         let slice = &text[start..end];
         let Some(last) = slice.chars().next_back() else {
@@ -400,7 +400,7 @@ fn trim_url_trailing_boundaries(text: &str, start: usize, mut end: usize) -> usi
     end
 }
 
-fn has_non_empty_host(after_scheme: &str) -> bool {
+pub(crate) fn has_non_empty_host(after_scheme: &str) -> bool {
     let authority = after_scheme
         .split(['/', '?', '#'])
         .next()
@@ -410,7 +410,7 @@ fn has_non_empty_host(after_scheme: &str) -> bool {
 
 // ── Tier 3: Local file & directory paths ─────────────────────────────────────
 
-fn is_path_stopper(ch: char) -> bool {
+pub(crate) fn is_path_stopper(ch: char) -> bool {
     ch.is_whitespace()
         || ch.is_ascii_control()
         || matches!(
@@ -449,7 +449,7 @@ fn extract_chunk_bounds(
     Some((start, end))
 }
 
-fn trim_path_trailing(text: &str, start: usize, mut end: usize) -> usize {
+pub(crate) fn trim_path_trailing(text: &str, start: usize, mut end: usize) -> usize {
     while end > start {
         let slice = &text[start..end];
         let Some(last) = slice.chars().next_back() else {
@@ -555,7 +555,7 @@ fn isolate_colon_separated_path(
     (seg_start, end)
 }
 
-fn line_col_suffix_len(s: &str) -> usize {
+pub(crate) fn line_col_suffix_len(s: &str) -> usize {
     let bytes = s.as_bytes();
     let Some(last_colon) = s.rfind(':') else {
         return 0;
@@ -574,7 +574,7 @@ fn line_col_suffix_len(s: &str) -> usize {
     s.len() - last_colon
 }
 
-fn is_path_candidate(s: &str) -> bool {
+pub(crate) fn is_path_candidate(s: &str) -> bool {
     if s.contains("://") {
         return false;
     }
@@ -660,7 +660,7 @@ fn find_structured_token_byte_range(text: &str, target_byte: usize) -> Option<(u
     }
 }
 
-fn is_valid_email(s: &str) -> bool {
+pub(crate) fn is_valid_email(s: &str) -> bool {
     let Some((local, domain)) = s.split_once('@') else {
         return false;
     };
@@ -694,7 +694,7 @@ fn is_valid_email(s: &str) -> bool {
     valid_labels && tld_valid
 }
 
-fn is_valid_uuid(s: &str) -> bool {
+pub(crate) fn is_valid_uuid(s: &str) -> bool {
     let b = s.as_bytes();
     if b.len() != 36 {
         return false;
@@ -711,13 +711,13 @@ fn is_valid_uuid(s: &str) -> bool {
     true
 }
 
-fn is_valid_port(s: &str) -> bool {
+pub(crate) fn is_valid_port(s: &str) -> bool {
     !s.is_empty()
         && s.bytes().all(|b| b.is_ascii_digit())
         && s.parse::<u16>().is_ok_and(|port| port > 0)
 }
 
-fn is_valid_ipv4_with_optional_port(s: &str) -> bool {
+pub(crate) fn is_valid_ipv4_with_optional_port(s: &str) -> bool {
     let ip_part = match s.split_once(':') {
         Some((ip, port)) => {
             if !is_valid_port(port) {
