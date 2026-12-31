@@ -1,6 +1,7 @@
 //! Primary-buffer bounded OSC 133 command-anchor tracking and navigation.
 
 use std::collections::VecDeque;
+use std::time::Instant;
 
 use crate::content_anchor::{
     AnchorMutation, AnchorMutationBatch, ContentAnchor, ContentProjection,
@@ -8,7 +9,9 @@ use crate::content_anchor::{
 use crate::events::{CommandStatus, ShellIntegrationMarker};
 use crate::model::SelectionBounds;
 use crate::selection_model::GenPos;
-use crate::types::{CommandMarkKind, ScrollbarCommandMark};
+use crate::types::{
+    CommandDurationStatus, CommandMarkKind, ScrollbarCommandMark, VisibleCommandDuration,
+};
 
 /// Maximum number of retained primary-buffer command records per session.
 pub(crate) const MAX_COMMAND_RECORDS: usize = 256;
@@ -104,6 +107,8 @@ struct CommandRecord {
     output_end: Option<TrackedAnchor>,
     output_evicted: bool,
     state: CommandLifecycle,
+    started_at: Option<Instant>,
+    duration_ms: Option<u64>,
 }
 
 impl CommandRecord {
@@ -116,6 +121,8 @@ impl CommandRecord {
             output_end: None,
             output_evicted: false,
             state: CommandLifecycle::Prompting,
+            started_at: None,
+            duration_ms: None,
         }
     }
 
@@ -199,6 +206,16 @@ pub(crate) struct StickyPromptMatch {
     pub(crate) command_id: u64,
     pub(crate) prompt_start_gen: u64,
     pub(crate) command_last_gen: u64,
+    pub(crate) duration_ms: Option<u64>,
+    pub(crate) duration_status: Option<CommandDurationStatus>,
+}
+
+fn duration_status_for_code(code: Option<i32>) -> CommandDurationStatus {
+    match code {
+        Some(0) => CommandDurationStatus::Pass,
+        Some(_) => CommandDurationStatus::Fail,
+        None => CommandDurationStatus::Neutral,
+    }
 }
 
 /// Bounded per-session primary-buffer OSC 133 command tracker.
@@ -207,6 +224,7 @@ pub(crate) struct CommandTracker {
     records: VecDeque<CommandRecord>,
     focused_command_id: Option<u64>,
     latest_status: Option<CommandStatus>,
+    latest_duration_ms: Option<u64>,
     next_id: u64,
 }
 
@@ -229,10 +247,15 @@ impl CommandTracker {
         self.latest_status
     }
 
+    pub(crate) fn latest_duration_ms(&self) -> Option<u64> {
+        self.latest_duration_ms
+    }
+
     pub(crate) fn reset(&mut self) {
         self.records.clear();
         self.focused_command_id = None;
         self.latest_status = None;
+        self.latest_duration_ms = None;
     }
 
     pub(crate) fn clear_records_preserving_status(&mut self) {
@@ -253,11 +276,22 @@ impl CommandTracker {
         self.records.back_mut().expect("just pushed record")
     }
 
+    #[cfg(test)]
     pub(crate) fn record_marker(
         &mut self,
         marker: ShellIntegrationMarker,
         cursor_anchor: Option<ContentAnchor>,
         mutation_len: usize,
+    ) {
+        self.record_marker_at(marker, cursor_anchor, mutation_len, Instant::now());
+    }
+
+    pub(crate) fn record_marker_at(
+        &mut self,
+        marker: ShellIntegrationMarker,
+        cursor_anchor: Option<ContentAnchor>,
+        mutation_len: usize,
+        now: Instant,
     ) {
         let tracked = cursor_anchor.map(|anchor| TrackedAnchor::new(anchor, mutation_len));
         match marker {
@@ -275,6 +309,7 @@ impl CommandTracker {
             ShellIntegrationMarker::CommandExecuted => {
                 self.focused_command_id = None;
                 self.latest_status = Some(CommandStatus::Running);
+                self.latest_duration_ms = None;
                 let record = match self.records.back_mut() {
                     Some(last) if last.state == CommandLifecycle::Prompting => last,
                     _ => self.push_record(),
@@ -282,14 +317,25 @@ impl CommandTracker {
                 record.output_start = tracked;
                 record.output_evicted = false;
                 record.state = CommandLifecycle::Running;
+                record.started_at = Some(now);
+                record.duration_ms = None;
             }
             ShellIntegrationMarker::CommandFinished(code) => {
                 self.latest_status = Some(CommandStatus::Finished(code));
                 if let Some(last) = self.records.back_mut()
                     && !matches!(last.state, CommandLifecycle::Finished(_))
                 {
+                    let duration_ms = last.started_at.map(|started| {
+                        now.saturating_duration_since(started)
+                            .as_millis()
+                            .min(u128::from(u64::MAX)) as u64
+                    });
                     last.output_end = tracked;
                     last.state = CommandLifecycle::Finished(code);
+                    last.duration_ms = duration_ms;
+                    self.latest_duration_ms = duration_ms;
+                } else {
+                    self.latest_duration_ms = None;
                 }
             }
         }
@@ -626,14 +672,77 @@ impl CommandTracker {
             }
 
             if output_first_gen <= output_end_gen && view_top_gen <= output_end_gen {
+                let (duration_ms, duration_status) = match (record.state, record.duration_ms) {
+                    (CommandLifecycle::Finished(code), Some(ms)) => {
+                        (Some(ms), Some(duration_status_for_code(code)))
+                    }
+                    _ => (None, None),
+                };
                 return Some(StickyPromptMatch {
                     command_id: record.id,
                     prompt_start_gen,
                     command_last_gen,
+                    duration_ms,
+                    duration_status,
                 });
             }
         }
         None
+    }
+
+    pub(crate) fn visible_command_durations(
+        &self,
+        projection: &ContentProjection,
+        view_start_gen: u64,
+        rows: usize,
+        is_blank_row: impl Fn(u64) -> bool,
+    ) -> Vec<VisibleCommandDuration> {
+        if rows == 0 || self.records.is_empty() {
+            return Vec::new();
+        }
+        let view_end_gen = view_start_gen.saturating_add(rows as u64);
+        let mut by_row = std::collections::BTreeMap::<usize, VisibleCommandDuration>::new();
+        for record in &self.records {
+            let CommandLifecycle::Finished(code) = record.state else {
+                continue;
+            };
+            let Some(duration_ms) = record.duration_ms else {
+                continue;
+            };
+            let Some(prompt_anchor) = record.prompt_anchor() else {
+                continue;
+            };
+            let Some(prompt_start_proj) = projection.resolve_cursor(prompt_anchor) else {
+                continue;
+            };
+            let prompt_start_gen = prompt_start_proj.pos.generation;
+            let mut target_gen = prompt_start_gen;
+            if let Some(pe_gen) = record
+                .prompt_end
+                .and_then(|tracked| projection.resolve_cursor(tracked.anchor))
+                .map(|proj| proj.pos.generation)
+                && pe_gen > prompt_start_gen
+                && let Some(first_non_blank) =
+                    (prompt_start_gen..=pe_gen).find(|&generation| !is_blank_row(generation))
+            {
+                target_gen = first_non_blank;
+            }
+            if target_gen < view_start_gen || target_gen >= view_end_gen {
+                continue;
+            }
+            let row = (target_gen - view_start_gen) as usize;
+            if row < rows {
+                by_row.insert(
+                    row,
+                    VisibleCommandDuration {
+                        row,
+                        duration_ms,
+                        status: duration_status_for_code(code),
+                    },
+                );
+            }
+        }
+        by_row.into_values().collect()
     }
 
     pub(crate) fn resolve_output_range(
@@ -1009,5 +1118,117 @@ mod tests {
         }
         plain.scroll_up(5);
         assert!(plain.sticky_prompt_header().is_none());
+    }
+
+    #[test]
+    fn command_duration_tracks_c_to_d_eviction_reset_alt_screen_and_sticky_header() {
+        use std::time::Duration;
+        let t0 = Instant::now();
+        let mut screen = Screen::new(6, 30);
+        let write_text = |screen: &mut Screen, s: &str| {
+            for ch in s.chars() {
+                screen.write_char(ch);
+            }
+        };
+
+        // Missing C before D yields no duration.
+        screen.record_shell_integration_marker_at(ShellIntegrationMarker::PromptStart, t0);
+        write_text(&mut screen, "noc");
+        screen.record_shell_integration_marker_at(
+            ShellIntegrationMarker::CommandFinished(Some(0)),
+            t0 + Duration::from_millis(500),
+        );
+        assert_eq!(screen.latest_command_duration_ms(), None);
+        assert!(screen.visible_command_durations().is_empty());
+
+        // Completed pass command records exact ms duration.
+        screen.newline();
+        screen.carriage_return();
+        screen.record_shell_integration_marker_at(ShellIntegrationMarker::PromptStart, t0);
+        write_text(&mut screen, "ok");
+        screen.newline();
+        screen.carriage_return();
+        screen.record_shell_integration_marker_at(ShellIntegrationMarker::CommandExecuted, t0);
+        assert_eq!(screen.latest_command_duration_ms(), None);
+        screen.record_shell_integration_marker_at(
+            ShellIntegrationMarker::CommandFinished(Some(0)),
+            t0 + Duration::from_millis(42),
+        );
+        assert_eq!(screen.latest_command_duration_ms(), Some(42));
+        let vis = screen.visible_command_durations();
+        assert_eq!(vis.len(), 1);
+        assert_eq!(vis[0].duration_ms, 42);
+        assert_eq!(vis[0].status, CommandDurationStatus::Pass);
+
+        // Duplicate stray D without a running command clears latest_duration_ms.
+        screen.record_shell_integration_marker_at(
+            ShellIntegrationMarker::CommandFinished(Some(1)),
+            t0 + Duration::from_millis(100),
+        );
+        assert_eq!(screen.latest_command_duration_ms(), None);
+
+        // Completed fail command with scrollback carries duration into StickyPromptHeader.
+        screen.newline();
+        screen.carriage_return();
+        screen.record_shell_integration_marker_at(ShellIntegrationMarker::PromptStart, t0);
+        write_text(&mut screen, "longfail");
+        screen.newline();
+        screen.carriage_return();
+        screen.record_shell_integration_marker_at(ShellIntegrationMarker::CommandExecuted, t0);
+        for i in 0..10 {
+            write_text(&mut screen, &format!("line-{i}"));
+            screen.newline();
+            screen.carriage_return();
+        }
+        // While running, sticky header omits duration.
+        screen.scroll_up(4);
+        let running_sticky = screen.sticky_prompt_header().expect("running sticky");
+        assert_eq!(running_sticky.duration_ms, None);
+        assert_eq!(running_sticky.duration_status, None);
+        screen.scroll_to_bottom();
+        screen.record_shell_integration_marker_at(
+            ShellIntegrationMarker::CommandFinished(Some(2)),
+            t0 + Duration::from_millis(1_250),
+        );
+        screen.scroll_up(4);
+        let done_sticky = screen.sticky_prompt_header().expect("done sticky");
+        assert_eq!(done_sticky.duration_ms, Some(1_250));
+        assert_eq!(
+            done_sticky.duration_status,
+            Some(CommandDurationStatus::Fail)
+        );
+
+        // Reset clears tracked durations.
+        screen.reset_shell_integration();
+        assert_eq!(screen.latest_command_duration_ms(), None);
+        assert!(screen.visible_command_durations().is_empty());
+        assert!(screen.sticky_prompt_header().is_none());
+
+        // 256-record eviction drops oldest record duration cleanly.
+        let mut tracker = CommandTracker::default();
+        let proj = screen.content_projection().unwrap();
+        let anchor = proj.cursor_anchor(GenPos::new(0, 0), false);
+        for i in 0..260u64 {
+            tracker.record_marker_at(
+                ShellIntegrationMarker::PromptStart,
+                anchor,
+                0,
+                t0 + Duration::from_secs(i),
+            );
+            tracker.record_marker_at(
+                ShellIntegrationMarker::CommandExecuted,
+                anchor,
+                0,
+                t0 + Duration::from_secs(i),
+            );
+            tracker.record_marker_at(
+                ShellIntegrationMarker::CommandFinished(Some(0)),
+                anchor,
+                0,
+                t0 + Duration::from_secs(i) + Duration::from_millis(i + 1),
+            );
+        }
+        assert_eq!(tracker.record_count(), MAX_COMMAND_RECORDS);
+        assert_eq!(tracker.latest_duration_ms(), Some(260));
     }
 }

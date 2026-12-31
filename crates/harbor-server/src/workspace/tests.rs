@@ -35,6 +35,7 @@ fn test_workspace_with_headless_session() -> (ServerWorkspace, SessionIdDto) {
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
+            command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
@@ -860,6 +861,7 @@ fn add_headless_tab(
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
+            command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
@@ -1926,6 +1928,7 @@ fn workspace_with_tree(tree: PaneTree, focused: PaneIdDto) -> ServerWorkspace {
                 shell_fallback: "pwsh".to_owned(),
                 working_directory: None,
                 command_status: None,
+                command_duration_ms: None,
                 progress: harbor_terminal::events::ProgressState::Hidden,
                 program_status: None,
                 needs_attention: false,
@@ -2505,6 +2508,7 @@ fn insert_io_session(ws: &mut ServerWorkspace, sid: SessionIdDto, writer: Shared
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
+            command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
@@ -2768,6 +2772,7 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
                 shell_fallback: "pwsh".to_owned(),
                 working_directory: None,
                 command_status: None,
+                command_duration_ms: None,
                 progress: harbor_terminal::events::ProgressState::Hidden,
                 program_status: None,
                 needs_attention: false,
@@ -3215,6 +3220,7 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
+            command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
@@ -3252,6 +3258,7 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
+            command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
@@ -3441,6 +3448,7 @@ fn multi_pane_severity_rollup_and_next_attention_pane_expands_collapsed_groups()
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
+            command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: Some(ProgramStatusKind::Error),
             needs_attention: true,
@@ -3544,6 +3552,7 @@ fn cooperative_multi_pane_search_orders_wraps_scrolls_and_expands_collapsed_grou
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
+            command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
@@ -5156,6 +5165,7 @@ fn control_ls_excludes_scratchpad_and_reports_preorder_panes_and_focus_expands_g
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
+            command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
             needs_attention: true,
@@ -5198,6 +5208,7 @@ fn control_ls_excludes_scratchpad_and_reports_preorder_panes_and_focus_expands_g
             shell_fallback: "scratchpad".to_owned(),
             working_directory: None,
             command_status: None,
+            command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
@@ -5313,6 +5324,7 @@ fn project_metadata_tracks_osc777_extensions_per_session_and_respects_reset_sema
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
+            command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
@@ -5420,6 +5432,7 @@ fn insert_host_driven_headless_session(
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
+            command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
@@ -5949,6 +5962,7 @@ fn apply_layout_preset_topology_invariants_and_gating() {
                 shell_fallback: "pwsh".to_owned(),
                 working_directory: None,
                 command_status: None,
+                command_duration_ms: None,
                 progress: harbor_terminal::events::ProgressState::Hidden,
                 program_status: None,
                 needs_attention: false,
@@ -6111,6 +6125,7 @@ fn apply_settings_propagates_cursor_baseline_while_preserving_decscusr_override(
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
+            command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
@@ -6349,6 +6364,7 @@ fn broadcast_input_isolates_backpressured_pane_and_keeps_session_alive() {
             shell_fallback: "pwsh".to_owned(),
             working_directory: None,
             command_status: None,
+            command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
             needs_attention: false,
@@ -6578,4 +6594,79 @@ fn newer_resize_panes_supersedes_pending_retry_and_resets_backoff() {
         TerminalSize { rows: 28, cols: 96 }
     );
     assert!(ws.earliest_deadline().is_none());
+}
+
+#[test]
+fn osc133_command_duration_syncs_across_snapshot_delta_scratchpad_and_ris() {
+    let (mut ws, sid) = test_workspace_with_headless_session();
+    let t0 = Instant::now();
+
+    {
+        let session = ws.sessions.get_mut(&sid).unwrap();
+        session
+            .terminal
+            .put_str_at("\x1b]133;A\x07$ \x1b]133;B\x07build\x1b]133;C\x07\r\n", t0);
+        for i in 0..28 {
+            session.terminal.put_str(&format!("out-{i:02}\r\n"));
+        }
+        session
+            .terminal
+            .put_str_at("\x1b]133;D;0\x07", t0 + Duration::from_millis(1_400));
+        session.command_status = session.terminal.latest_command_status();
+        session.command_duration_ms = session.terminal.latest_command_duration_ms();
+        session.terminal.command_scroll_up(6);
+    }
+
+    let ServerMessage::WorkspaceSnapshot {
+        topology, sessions, ..
+    } = ws.build_workspace_snapshot(t0 + Duration::from_millis(1_400))
+    else {
+        panic!("expected WorkspaceSnapshot");
+    };
+    assert_eq!(topology.tabs[0].command_duration_ms, Some(1_400));
+    let sticky = sessions[0]
+        .projection
+        .sticky_prompt
+        .as_ref()
+        .expect("sticky prompt");
+    assert_eq!(sticky.duration_ms, Some(1_400));
+
+    // Scroll back to bottom so inline prompt duration is synced.
+    {
+        let session = ws.sessions.get_mut(&sid).unwrap();
+        session.terminal.command_scroll_to_bottom();
+        let update = session
+            .terminal
+            .read_update(t0 + Duration::from_millis(1_500));
+        assert!(
+            update
+                .command_durations
+                .iter()
+                .all(|d| d.duration_ms == 1_400)
+        );
+    }
+
+    // Scratchpad shares identical command_duration_ms propagation and RIS clears it.
+    let sp_sid = SessionIdDto(901);
+    insert_host_driven_headless_session(&mut ws, sp_sid, 12, 40);
+    ws.topology.scratchpad_session = Some(sp_sid);
+    {
+        let sp = ws.sessions.get_mut(&sp_sid).unwrap();
+        sp.terminal
+            .put_str_at("\x1b]133;A\x07$ \x1b]133;B\x07ping\x1b]133;C\x07\r\n", t0);
+        sp.terminal
+            .put_str_at("\x1b]133;D;2\x07", t0 + Duration::from_millis(85));
+        sp.command_status = sp.terminal.latest_command_status();
+        sp.command_duration_ms = sp.terminal.latest_command_duration_ms();
+    }
+    let topo = ws.topology();
+    assert_eq!(
+        topo.scratchpad.as_ref().and_then(|s| s.command_duration_ms),
+        Some(85)
+    );
+
+    let sp = ws.sessions.get_mut(&sp_sid).unwrap();
+    sp.terminal.put_str("\x1bc");
+    assert!(sp.reset_metadata());
+    assert_eq!(ws.topology().scratchpad.unwrap().command_duration_ms, None);
 }

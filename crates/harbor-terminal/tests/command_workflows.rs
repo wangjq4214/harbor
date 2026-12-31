@@ -406,3 +406,46 @@ fn capture_command_output_or_screen_is_read_only_and_falls_back_cleanly() {
         .expect("fallback on empty command output");
     assert!(fallback.contains("noop"));
 }
+
+#[test]
+fn osc133_duration_projection_respects_alt_screen_reset_and_never_alters_text() {
+    use std::time::{Duration, Instant};
+    let t0 = Instant::now();
+    let mut term = Terminal::new_headless(8, 40);
+
+    term.put_str_at(
+        "\x1b]133;A\x07$ \x1b]133;B\x07echo hi\x1b]133;C\x07\r\n",
+        t0,
+    );
+    assert_eq!(term.latest_command_duration_ms(), None);
+    let running = term.read_update(t0 + Duration::from_secs(5));
+    assert!(running.command_durations.is_empty());
+    // Running command never schedules periodic timer wakeups for duration.
+    assert!(running.frame_demand.deadline.is_none());
+
+    term.put_str_at("hi\r\n\x1b]133;D;0\x07", t0 + Duration::from_millis(250));
+    assert_eq!(term.latest_command_duration_ms(), Some(250));
+    let done = term.read_update(t0 + Duration::from_millis(250));
+    assert_eq!(done.command_durations.len(), 1);
+    assert_eq!(done.command_durations[0].row, 0);
+    assert_eq!(done.command_durations[0].duration_ms, 250);
+    assert_eq!(done.snapshot.rows, 8);
+    assert_eq!(done.snapshot.cols, 40);
+    assert_eq!(term.row_text(0).trim_end(), "$ echo hi");
+
+    // Alternate screen hides duration projections while preserving primary metadata.
+    term.put_str("\x1b[?1049hALT");
+    let alt = term.read_update(t0 + Duration::from_millis(300));
+    assert!(alt.command_durations.is_empty());
+    assert_eq!(term.latest_command_duration_ms(), Some(250));
+    term.put_str("\x1b[?1049l");
+
+    let restored = term.read_update(t0 + Duration::from_millis(300));
+    assert_eq!(restored.command_durations.len(), 1);
+
+    // ClearScrollback keeps live primary row durations; RIS clears everything.
+    term.put_str("\x1bc");
+    let reset = term.read_update(t0 + Duration::from_millis(400));
+    assert_eq!(term.latest_command_duration_ms(), None);
+    assert!(reset.command_durations.is_empty());
+}

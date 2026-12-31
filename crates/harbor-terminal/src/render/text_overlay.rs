@@ -669,3 +669,340 @@ fn contrast_ratio(l1: f32, l2: f32) -> f32 {
     let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
     (hi + 0.05) / (lo + 0.05)
 }
+
+#[cfg(test)]
+mod duration_overlay_tests {
+    use super::*;
+    use crate::input::InputModes;
+    use crate::model::CursorShape;
+    use crate::snapshot::SnapshotCells;
+    use crate::types::{CommandDurationStatus, VisibleCommandDuration};
+
+    fn snapshot_with_rows(rows: &[&str], cols: usize) -> TerminalSnapshot {
+        let mut cells = Vec::with_capacity(rows.len() * cols);
+        for line in rows {
+            let mut row = vec![crate::model::Cell::default(); cols];
+            for (i, ch) in line.chars().take(cols).enumerate() {
+                row[i].ch = ch;
+            }
+            cells.extend(row);
+        }
+        TerminalSnapshot {
+            rows: rows.len(),
+            cols,
+            cells: SnapshotCells::from_grid(cells, cols),
+            cursor_x: 0,
+            cursor_y: 0,
+            cursor_visible: false,
+            cursor_blink: false,
+            cursor_shape: CursorShape::Block,
+            scroll_count: 10,
+            view_offset: 0,
+            history_start: 0,
+            wrapped: vec![false; rows.len()],
+            is_alt: false,
+            input_modes: InputModes::default(),
+            dirty_ranges: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn resolve_duration_pills_enforces_scrollbar_clearance_and_non_overlap() {
+        let vp = RenderViewport {
+            cell_width: 10.0,
+            line_height: 20.0,
+            padding: 8.0,
+            scale_factor: 1.0,
+            allocation_origin: (0.0, 0.0),
+            allocation_size: (320, 120),
+            surface_size: (320, 120),
+            rounded_clip: None,
+            rounded_clip_hard_edge: false,
+        };
+        // Row 0 short prompt fits; Row 1 long prompt collides and must hide.
+        let snap = snapshot_with_rows(&["$ ok", "very-long-command-line-filling-row"], 30);
+        let durations = [
+            VisibleCommandDuration {
+                row: 0,
+                duration_ms: 42,
+                status: CommandDurationStatus::Pass,
+            },
+            VisibleCommandDuration {
+                row: 1,
+                duration_ms: 1_250,
+                status: CommandDurationStatus::Fail,
+            },
+        ];
+
+        let with_sb = resolve_duration_pills(&snap, &durations, &vp, true);
+        assert_eq!(with_sb.len(), 1);
+        assert_eq!(with_sb[0].row, 0);
+        assert_eq!(with_sb[0].label, "42ms");
+        let sb_right_edge = crate::scrollbar_geometry::content_right_edge_for_overlays(true, &vp);
+        let no_sb_right_edge =
+            crate::scrollbar_geometry::content_right_edge_for_overlays(false, &vp);
+        assert!(sb_right_edge < no_sb_right_edge);
+        assert_eq!(with_sb[0].right, sb_right_edge);
+
+        let without_sb = resolve_duration_pills(&snap, &durations, &vp, false);
+        assert_eq!(without_sb.len(), 1);
+        assert_eq!(without_sb[0].right, no_sb_right_edge);
+    }
+
+    #[test]
+    fn duration_pill_colors_follow_palette_with_readable_contrast() {
+        let palette = Palette::default();
+        for status in [
+            CommandDurationStatus::Pass,
+            CommandDurationStatus::Fail,
+            CommandDurationStatus::Neutral,
+        ] {
+            let (bg, fg) = command_duration_pill_colors(&palette, status);
+            assert_eq!(bg[3], 1.0);
+            assert_eq!(fg[3], 1.0);
+            assert!(
+                contrast_ratio(relative_luminance(bg), relative_luminance(fg)) >= 4.5,
+                "low contrast for {status:?}"
+            );
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ResolvedDurationPill {
+    pub row: usize,
+    pub label: String,
+    pub status: crate::types::CommandDurationStatus,
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub text_left: f32,
+    pub row_top: f32,
+}
+
+fn cell_has_visible_content(cell: &crate::model::Cell) -> bool {
+    cell.ch != ' '
+        || !cell.suffix().is_empty()
+        || cell.isolated_mark
+        || cell.wide_continuation
+        || cell.bg != Color::Default
+        || cell.attrs.contains(CellAttrs::INVERSE)
+        || cell.attrs.contains(CellAttrs::STRIKETHROUGH)
+        || cell.attrs.contains(CellAttrs::OVERLINE)
+        || cell.attrs.underline_style() != crate::model::UnderlineStyle::Off
+        || cell.hyperlink().is_some()
+}
+
+pub(super) fn resolve_duration_pills(
+    snap: &TerminalSnapshot,
+    durations: &[crate::types::VisibleCommandDuration],
+    viewport: &RenderViewport,
+    scrollbar_visible: bool,
+) -> Vec<ResolvedDurationPill> {
+    if durations.is_empty()
+        || snap.rows == 0
+        || snap.cols == 0
+        || !viewport.cell_width.is_finite()
+        || viewport.cell_width <= 0.0
+        || !viewport.line_height.is_finite()
+        || viewport.line_height <= 0.0
+        || !viewport.padding.is_finite()
+    {
+        return Vec::new();
+    }
+    let right_edge =
+        crate::scrollbar_geometry::content_right_edge_for_overlays(scrollbar_visible, viewport);
+    let left_margin = viewport.allocation_origin.0 + viewport.padding;
+    let scale = viewport.effective_scale_factor();
+    let pad_x = (viewport.cell_width * 0.5).round().max(3.0 * scale);
+    let mut out = Vec::with_capacity(durations.len());
+    for &entry in durations {
+        if entry.row >= snap.rows {
+            continue;
+        }
+        let label = crate::types::format_command_duration(entry.duration_ms);
+        let pill_w = label.len() as f32 * viewport.cell_width + 2.0 * pad_x;
+        let pill_right = right_edge;
+        let pill_left = pill_right - pill_w;
+        if !pill_left.is_finite() || !pill_right.is_finite() || pill_left < left_margin {
+            continue;
+        }
+        let row_cells = snap.row(entry.row);
+        let last_used_col = row_cells.iter().rposition(cell_has_visible_content);
+        let content_end_x = last_used_col.map_or(left_margin, |c| {
+            left_margin + (c + 1) as f32 * viewport.cell_width
+        });
+        // Leave at least one full cell gap so prompt text and right prompts never collide.
+        if content_end_x + viewport.cell_width > pill_left {
+            continue;
+        }
+        let (_, row_top, _, row_bottom) = viewport.cell_bounds(entry.row, 0);
+        let inset_y = (1.0 * scale).round().min((row_bottom - row_top) * 0.15);
+        out.push(ResolvedDurationPill {
+            row: entry.row,
+            label,
+            status: entry.status,
+            left: pill_left,
+            top: row_top + inset_y,
+            right: pill_right,
+            bottom: row_bottom - inset_y,
+            text_left: pill_left + pad_x,
+            row_top,
+        });
+    }
+    out
+}
+
+pub(super) fn command_duration_pill_colors(
+    palette: &Palette,
+    status: crate::types::CommandDurationStatus,
+) -> ([f32; 4], [f32; 4]) {
+    let bg = palette.background.components();
+    let fg = palette.foreground.components();
+    let accent = match status {
+        crate::types::CommandDurationStatus::Pass => palette.normal[2],
+        crate::types::CommandDurationStatus::Fail => palette.normal[1],
+        crate::types::CommandDurationStatus::Neutral => palette.foreground,
+    }
+    .components();
+
+    let pill_bg = [
+        bg[0] * 0.84 + accent[0] * 0.16,
+        bg[1] * 0.84 + accent[1] * 0.16,
+        bg[2] * 0.84 + accent[2] * 0.16,
+        1.0,
+    ];
+    let candidate_fg = [
+        accent[0] * 0.68 + fg[0] * 0.32,
+        accent[1] * 0.68 + fg[1] * 0.32,
+        accent[2] * 0.68 + fg[2] * 0.32,
+        1.0,
+    ];
+    let bg_lum = relative_luminance(pill_bg);
+    let pill_fg = if contrast_ratio(bg_lum, relative_luminance(candidate_fg)) >= 4.5 {
+        candidate_fg
+    } else if contrast_ratio(bg_lum, relative_luminance(fg)) >= 4.5 {
+        [fg[0], fg[1], fg[2], 1.0]
+    } else if bg_lum > 0.35 {
+        [0.067, 0.075, 0.094, 1.0]
+    } else {
+        [1.0, 1.0, 1.0, 1.0]
+    };
+    (pill_bg, pill_fg)
+}
+
+/// Non-mutating right-aligned OSC 133 completed command duration pill overlay.
+#[derive(Default)]
+pub(super) struct CommandDurationOverlay {
+    bg_quads: Batch<PackedColoredVertex>,
+    bg_scratch: Vec<PackedColoredVertex>,
+    glyphs: Batch<TexturedVertex>,
+    glyph_scratch: Vec<TexturedVertex>,
+    pills: Vec<ResolvedDurationPill>,
+    viewport: Option<RenderViewport>,
+    palette: Option<Palette>,
+    glyph_deps: Vec<GlyphDependency>,
+}
+
+impl CommandDurationOverlay {
+    #[cfg(test)]
+    pub fn active_pill_count(&self) -> usize {
+        self.pills.len()
+    }
+
+    pub fn prepare(
+        &mut self,
+        gpu: TerminalGpuAccess<'_>,
+        pills: Vec<ResolvedDurationPill>,
+        view: OverlayView<'_>,
+    ) {
+        if pills.is_empty() {
+            if !self.pills.is_empty() {
+                self.pills.clear();
+                self.viewport = None;
+                self.palette = None;
+                self.glyph_deps.clear();
+                self.bg_scratch.clear();
+                self.bg_quads.update(gpu, &mut self.bg_scratch);
+                self.glyph_scratch.clear();
+                self.glyphs.update(gpu, &mut self.glyph_scratch);
+            }
+            return;
+        }
+        if self.pills == pills
+            && self.viewport == Some(*view.viewport)
+            && self.palette == Some(*view.palette)
+            && !self.glyph_deps.iter().any(|g| g.changed(view.atlas))
+        {
+            return;
+        }
+
+        self.pills = pills;
+        self.viewport = Some(*view.viewport);
+        self.palette = Some(*view.palette);
+        self.glyph_deps.clear();
+        self.bg_scratch.clear();
+        self.glyph_scratch.clear();
+
+        let (surf_w, surf_h) = view.viewport.surface_dimensions();
+        for pill in &self.pills {
+            let (pill_bg, pill_fg) = command_duration_pill_colors(view.palette, pill.status);
+            self.bg_scratch
+                .extend_from_slice(&PackedColoredVertex::from_pixel_rect(
+                    pill.left,
+                    pill.top,
+                    pill.right,
+                    pill.bottom,
+                    pill_bg,
+                    surf_w,
+                    surf_h,
+                ));
+            let baseline = pill.row_top + view.metrics.ascent.ceil();
+            for (idx, ch) in pill.label.chars().enumerate() {
+                self.glyph_deps.push(GlyphDependency::new(view.atlas, ch));
+                let Some(glyph) = view.atlas.glyph_by_char(ch) else {
+                    continue;
+                };
+                if glyph.width == 0 || glyph.height == 0 {
+                    continue;
+                }
+                let cell_left = pill.text_left + idx as f32 * view.viewport.cell_width;
+                let gx = cell_left + glyph.bearing_x as f32;
+                let gy_bottom = baseline - glyph.bearing_y as f32;
+                self.glyph_scratch
+                    .extend_from_slice(&TexturedVertex::from_pixel_rect(
+                        [
+                            gx,
+                            gy_bottom - glyph.height as f32,
+                            gx + glyph.width as f32,
+                            gy_bottom,
+                        ],
+                        [glyph.uv.left, glyph.uv.top, glyph.uv.right, glyph.uv.bottom],
+                        pill_fg,
+                        (surf_w, surf_h),
+                    ));
+            }
+        }
+
+        self.bg_quads.update(gpu, &mut self.bg_scratch);
+        self.glyphs.update(gpu, &mut self.glyph_scratch);
+    }
+
+    pub fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        colored_pipeline: &wgpu::RenderPipeline,
+        clip_group: &wgpu::BindGroup,
+        text_pipeline: &wgpu::RenderPipeline,
+        atlas_group: &wgpu::BindGroup,
+    ) {
+        if self.pills.is_empty() {
+            return;
+        }
+        pass.set_bind_group(0, clip_group, &[]);
+        self.bg_quads.draw(pass, colored_pipeline, None);
+        pass.set_bind_group(1, clip_group, &[]);
+        self.glyphs.draw(pass, text_pipeline, Some(atlas_group));
+    }
+}

@@ -290,6 +290,7 @@ impl Fixture {
             working_directory: None,
             shell_integration: None,
             command_status: None,
+            command_duration_ms: None,
             progress: ProgressState::Hidden,
             program_status: None,
             needs_attention: false,

@@ -28,6 +28,7 @@ struct StickyUploadKey {
     row_count: usize,
     cols: usize,
     header_viewport: RenderViewport,
+    scrollbar_visible: bool,
     palette: Palette,
     raster_scale_bits: u32,
     font_revision: u64,
@@ -140,6 +141,16 @@ impl StickyHeader {
         self.active
     }
 
+    #[cfg(test)]
+    pub(super) fn duration_pill_count(&self) -> usize {
+        if !self.active {
+            return 0;
+        }
+        self.layers
+            .as_ref()
+            .map_or(0, |layers| layers.text.command_duration_pill_count())
+    }
+
     pub(crate) fn sync_shared_fonts(&mut self) {
         if let Some(layers) = self.layers.as_mut() {
             let metrics = self.shared.metrics();
@@ -197,6 +208,7 @@ impl StickyHeader {
         expected_cols: usize,
         palette: Palette,
         viewport: &RenderViewport,
+        scrollbar_visible: bool,
     ) {
         self.sync_palette(palette);
         let Some(header) = header else {
@@ -226,6 +238,7 @@ impl StickyHeader {
             row_count,
             cols: expected_cols,
             header_viewport,
+            scrollbar_visible,
             palette,
             raster_scale_bits: self.raster_scale.to_bits(),
             font_revision,
@@ -330,6 +343,25 @@ impl StickyHeader {
             .decoration
             .prepare_with_dirty(gpu, &snap, &dirty_ranges, &header_viewport);
 
+        let sticky_duration =
+            header
+                .duration_ms
+                .map(|duration_ms| crate::types::VisibleCommandDuration {
+                    row: 0,
+                    duration_ms,
+                    status: header
+                        .duration_status
+                        .unwrap_or(crate::types::CommandDurationStatus::Neutral),
+                });
+        let sticky_durations = sticky_duration.as_slice();
+        layers.text.prepare_command_durations(
+            gpu,
+            &snap,
+            sticky_durations,
+            &header_viewport,
+            scrollbar_visible,
+        );
+
         let (surf_w, surf_h) = viewport.surface_dimensions();
         let sep_color = sticky_separator_color(palette);
         let sep_top = (header_rect[3] - 1.0).max(header_rect[1]);
@@ -370,6 +402,8 @@ impl StickyHeader {
         layers.text.draw_cells(pass);
         pass.set_bind_group(0, clip_group, &[]);
         layers.decoration.draw(pass);
+        layers.text.draw_command_durations(pass);
+        pass.set_bind_group(0, clip_group, &[]);
         pass.set_pipeline(&self.colored_quad_pipeline);
         pass.set_vertex_buffer(0, layers.separator_buffer.slice(..));
         pass.draw(0..6, 0..1);

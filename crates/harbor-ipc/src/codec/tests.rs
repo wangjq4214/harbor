@@ -222,6 +222,7 @@ fn client_and_server_messages_round_trip_all_variants() {
             maximized_pane: None,
             unread: true,
             command_status: Some(CommandStatus::Finished(Some(0))),
+            command_duration_ms: Some(1_250),
             progress: ProgressState::Paused(Some(60)),
             program_status: Some(ProgramStatusKind::Error),
             needs_attention: true,
@@ -572,7 +573,7 @@ fn client_and_server_messages_round_trip_all_variants() {
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::input::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 31);
+    assert_eq!(crate::PROTOCOL_VERSION, 32);
 
     for progress in [
         ProgressState::Hidden,
@@ -775,7 +776,14 @@ fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() 
         start_generation: 1,
         cols,
         rows: vec![row_a.clone(), row_b.clone()],
+        duration_ms: Some(42),
+        duration_status: Some(harbor_terminal::snapshot::CommandDurationStatus::Pass),
     });
+    sticky_dto.command_durations = vec![harbor_terminal::snapshot::VisibleCommandDuration {
+        row: 0,
+        duration_ms: 42,
+        status: harbor_terminal::snapshot::CommandDurationStatus::Pass,
+    }];
     let mut sbuf = Vec::new();
     write_message(&mut sbuf, &sticky_dto).unwrap();
     let decoded_sticky: TerminalProjectionDto = read_message(&mut &sbuf[..]).unwrap();
@@ -785,6 +793,45 @@ fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() 
     assert_eq!(sticky.row_count(), 2);
     assert_eq!(sticky.rows[0][0].ch, '$');
     assert_eq!(sticky.rows[1][0].ch, '>');
+    assert_eq!(sticky.duration_ms, Some(42));
+    assert_eq!(
+        sticky.duration_status,
+        Some(harbor_terminal::snapshot::CommandDurationStatus::Pass)
+    );
+    assert_eq!(sticky_proj.command_durations.len(), 1);
+    assert_eq!(sticky_proj.command_durations[0].row, 0);
+    assert_eq!(sticky_proj.command_durations[0].duration_ms, 42);
+
+    // Reject inconsistent sticky header duration_status without duration_ms.
+    let mut bad_status_dto = TerminalProjectionDto::from_projection(update.projection(), true, now);
+    bad_status_dto.sticky_prompt = Some(StickyPromptHeaderDto {
+        command_id: 7,
+        start_generation: 1,
+        cols,
+        rows: vec![row_a.clone()],
+        duration_ms: None,
+        duration_status: Some(harbor_terminal::snapshot::CommandDurationStatus::Fail),
+    });
+    assert!(bad_status_dto.into_projection(None, now).is_err());
+
+    // Reject out-of-range row and >256 visible duration entries.
+    let mut bad_row_dto = TerminalProjectionDto::from_projection(update.projection(), true, now);
+    bad_row_dto.command_durations = vec![harbor_terminal::snapshot::VisibleCommandDuration {
+        row: bad_row_dto.rows,
+        duration_ms: 10,
+        status: harbor_terminal::snapshot::CommandDurationStatus::Neutral,
+    }];
+    assert!(bad_row_dto.into_projection(None, now).is_err());
+
+    let mut too_many_dto = TerminalProjectionDto::from_projection(update.projection(), true, now);
+    too_many_dto.command_durations = (0..257)
+        .map(|_| harbor_terminal::snapshot::VisibleCommandDuration {
+            row: 0,
+            duration_ms: 10,
+            status: harbor_terminal::snapshot::CommandDurationStatus::Pass,
+        })
+        .collect();
+    assert!(too_many_dto.into_projection(None, now).is_err());
 
     for bad_rows in [
         Vec::new(),
@@ -797,6 +844,8 @@ fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() 
             start_generation: 1,
             cols,
             rows: bad_rows,
+            duration_ms: None,
+            duration_status: None,
         });
         assert!(bad_dto.into_projection(None, now).is_err());
     }
@@ -806,6 +855,8 @@ fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() 
         start_generation: 1,
         cols: cols + 1,
         rows: vec![row_a],
+        duration_ms: None,
+        duration_status: None,
     });
     assert!(bad_cols_dto.into_projection(None, now).is_err());
 

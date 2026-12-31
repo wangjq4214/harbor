@@ -314,6 +314,7 @@ impl RemotePaneRegistry {
                 working_directory: None,
                 shell_integration: None,
                 command_status: tab.command_status,
+                command_duration_ms: tab.command_duration_ms,
                 progress: tab.progress,
                 program_status: tab.program_status,
                 needs_attention: tab.needs_attention,

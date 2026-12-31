@@ -37,6 +37,11 @@ impl Terminal {
         self.screen.latest_command_status()
     }
 
+    /// Returns the latest primary-buffer completed command duration in milliseconds.
+    pub fn latest_command_duration_ms(&self) -> Option<u64> {
+        self.screen.latest_command_duration_ms()
+    }
+
     /// Returns the current `OSC 9;4` progress state.
     pub fn progress_state(&self) -> ProgressState {
         self.screen.progress_state()

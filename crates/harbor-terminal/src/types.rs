@@ -67,6 +67,42 @@ pub const MAX_STICKY_PROMPT_ROWS: usize = 2;
 /// Minimum visible viewport rows required before showing the sticky prompt header.
 pub const MIN_STICKY_PROMPT_VIEWPORT_ROWS: usize = 5;
 
+/// Completion status tone for a tracked OSC 133 command duration badge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum CommandDurationStatus {
+    Pass,
+    Fail,
+    Neutral,
+}
+
+/// Primary-buffer OSC 133 completed command duration projected for a visible prompt row.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct VisibleCommandDuration {
+    pub row: usize,
+    pub duration_ms: u64,
+    pub status: CommandDurationStatus,
+}
+
+/// Formats a millisecond command duration compactly (`<1ms`, `42ms`, `1.2s`, `2m 05s`, `1h 05m`).
+pub fn format_command_duration(duration_ms: u64) -> String {
+    if duration_ms == 0 {
+        return "<1ms".to_owned();
+    }
+    if duration_ms < 1_000 {
+        return format!("{duration_ms}ms");
+    }
+    let tenths = duration_ms.saturating_add(50) / 100;
+    if tenths < 600 {
+        return format!("{}.{}s", tenths / 10, tenths % 10);
+    }
+    let total_secs = duration_ms.saturating_add(500) / 1_000;
+    if total_secs < 3_600 {
+        return format!("{}m {:02}s", total_secs / 60, total_secs % 60);
+    }
+    let total_mins = total_secs / 60;
+    format!("{}h {:02}m", total_mins / 60, total_mins % 60)
+}
+
 /// Primary-buffer OSC 133 prompt rows pinned at the top of the viewport while reviewing scrollback.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StickyPromptHeader {
@@ -74,6 +110,8 @@ pub struct StickyPromptHeader {
     pub start_generation: u64,
     pub cols: usize,
     pub rows: Vec<Vec<crate::model::Cell>>,
+    pub duration_ms: Option<u64>,
+    pub duration_status: Option<CommandDurationStatus>,
 }
 
 impl StickyPromptHeader {
@@ -673,5 +711,24 @@ mod tests {
         assert!(!empty.redraw_now);
         assert!(empty.deadline.is_none());
         assert!(empty.ordinary_present_eligible);
+    }
+
+    #[test]
+    fn format_command_duration_covers_rounding_boundaries() {
+        use super::format_command_duration;
+        assert_eq!(format_command_duration(0), "<1ms");
+        assert_eq!(format_command_duration(1), "1ms");
+        assert_eq!(format_command_duration(42), "42ms");
+        assert_eq!(format_command_duration(999), "999ms");
+        assert_eq!(format_command_duration(1_000), "1.0s");
+        assert_eq!(format_command_duration(1_240), "1.2s");
+        assert_eq!(format_command_duration(1_250), "1.3s");
+        assert_eq!(format_command_duration(59_949), "59.9s");
+        assert_eq!(format_command_duration(59_950), "1m 00s");
+        assert_eq!(format_command_duration(60_000), "1m 00s");
+        assert_eq!(format_command_duration(135_000), "2m 15s");
+        assert_eq!(format_command_duration(3_599_499), "59m 59s");
+        assert_eq!(format_command_duration(3_599_500), "1h 00m");
+        assert_eq!(format_command_duration(3_900_000), "1h 05m");
     }
 }

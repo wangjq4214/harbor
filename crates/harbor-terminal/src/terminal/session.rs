@@ -196,6 +196,18 @@ impl Terminal {
         self.ingest_and_blink(|io, screen, pointer| io.feed_pty_output(screen, pointer, bytes));
     }
 
+    /// Feeds UTF-8 text through the parser using a deterministic monotonic timestamp for OSC 133 timing.
+    pub fn put_str_at(&mut self, text: &str, now: Instant) {
+        self.put_bytes_at(text.as_bytes(), now);
+    }
+
+    /// Feeds raw PTY bytes through the parser using a deterministic monotonic timestamp for OSC 133 timing.
+    pub fn put_bytes_at(&mut self, bytes: &[u8], now: Instant) {
+        let prev = self.screen.command_timestamp_override.replace(now);
+        self.put_bytes(bytes);
+        self.screen.command_timestamp_override = prev;
+    }
+
     /// Feeds raw PTY bytes into the terminal parser, snapping to bottom first.
     pub fn process_output(&mut self, output: &[u8]) {
         self.ingest_and_blink(|io, screen, pointer| {

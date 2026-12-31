@@ -1251,6 +1251,96 @@ fn gpu_sticky_prompt_header_renders_updates_palette_and_hides_properly() {
 }
 
 #[test]
+#[ignore = "gpu: OSC 133 duration pills render inline, in sticky header, hide on overlap/alt, and follow palette"]
+fn gpu_osc133_duration_pills_render_inline_sticky_and_follow_palette() {
+    use std::time::Duration;
+    let (device, queue) = crate::test_gpu::device();
+    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let gpu = TerminalGpuAccess::new(&device, &queue, format);
+    let fonts = crate::render::load_system_fonts(&harbor_config::FontSettings::default()).unwrap();
+    let metrics = TextMetrics::from_font_metrics(fonts.font_metrics());
+    let t0 = Instant::now();
+    let mut terminal = crate::Terminal::new_headless(10, 40);
+
+    // Completed short command emits inline pill.
+    terminal.put_str_at("\x1b]133;A\x07$ \x1b]133;B\x07ok\x1b]133;C\x07\r\n", t0);
+    terminal.put_str_at("done\r\n\x1b]133;D;0\x07", t0 + Duration::from_millis(42));
+    let inline = terminal.read_update(t0 + Duration::from_millis(42));
+    let mut pipeline =
+        TerminalRenderPipeline::new(gpu, (420, 240), fonts, metrics, &inline).unwrap();
+    assert!(pipeline.prepare(gpu, &inline, false));
+    assert_eq!(pipeline.text_for_test().command_duration_pill_count(), 1);
+    assert_eq!(pipeline.sticky_header_for_test().duration_pill_count(), 0);
+
+    let render_pass = |pipeline: &TerminalRenderPipeline| {
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("duration pill test target"),
+            size: wgpu::Extent3d {
+                width: 420,
+                height: 240,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("duration pill pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            pipeline.draw(&mut pass);
+        }
+        queue.submit(Some(encoder.finish()));
+    };
+    render_pass(&pipeline);
+
+    // Long completed command scrolled up displays duration pill inside StickyPromptHeader.
+    terminal.put_str_at("\x1b]133;A\x07$ \x1b]133;B\x07big\x1b]133;C\x07\r\n", t0);
+    for i in 0..20 {
+        terminal.put_str(&format!("out-{i:02}\r\n"));
+    }
+    terminal.put_str_at("\x1b]133;D;2\x07", t0 + Duration::from_millis(1_250));
+    terminal.command_scroll_up(8);
+    let scrolled = terminal.read_update(t0 + Duration::from_millis(1_250));
+    assert!(pipeline.prepare(gpu, &scrolled, false));
+    assert!(pipeline.sticky_header_for_test().is_active());
+    assert_eq!(pipeline.sticky_header_for_test().duration_pill_count(), 1);
+    render_pass(&pipeline);
+
+    // Live terminal theme change re-prepares cleanly.
+    terminal.put_bytes(b"\x1b]11;#142030\x07");
+    let rethemed = terminal.read_update(t0 + Duration::from_millis(1_300));
+    assert!(pipeline.prepare(gpu, &rethemed, false));
+    assert_eq!(pipeline.sticky_header_for_test().duration_pill_count(), 1);
+    render_pass(&pipeline);
+
+    // Alternate screen hides both inline and sticky duration pills.
+    terminal.put_bytes(b"\x1b[?1049h");
+    let alt = terminal.read_update(t0 + Duration::from_millis(1_400));
+    assert!(pipeline.prepare(gpu, &alt, false));
+    assert_eq!(pipeline.text_for_test().command_duration_pill_count(), 0);
+    assert_eq!(pipeline.sticky_header_for_test().duration_pill_count(), 0);
+}
+
+#[test]
 #[ignore = "gpu: scroll-ring fast path must match fresh pipeline pixel-for-pixel"]
 fn gpu_scroll_ring_matches_fresh_pipeline_pixel_for_pixel() {
     let (device, queue) = crate::test_gpu::device();

@@ -126,6 +126,7 @@ fn named_pipe_full_duplex_roundtrip_for_all_protocol_categories() {
                 maximized_pane: None,
                 unread: false,
                 command_status: None,
+                command_duration_ms: None,
                 progress: harbor_terminal::events::ProgressState::Normal(Some(42)),
                 program_status: Some(harbor_terminal::events::ProgramStatusKind::WaitingInput),
                 needs_attention: true,

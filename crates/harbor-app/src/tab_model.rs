@@ -97,6 +97,8 @@ pub struct PaneBinding {
     pub session: SessionId,
 }
 
+pub use harbor_terminal::events::format_command_duration;
+
 /// Read-only product state for a tab rail or Host test.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TabSnapshot {
@@ -107,6 +109,7 @@ pub struct TabSnapshot {
     pub working_directory: Option<WorkingDirectoryMetadata>,
     pub shell_integration: Option<ShellIntegrationMarker>,
     pub command_status: Option<CommandStatus>,
+    pub command_duration_ms: Option<u64>,
     pub progress: ProgressState,
     pub program_status: Option<ProgramStatusKind>,
     pub needs_attention: bool,
@@ -132,5 +135,10 @@ impl TabSnapshot {
     /// Returns the latest primary-buffer OSC 133 command status retained for this tab.
     pub const fn command_status(&self) -> Option<CommandStatus> {
         self.command_status
+    }
+
+    /// Returns the latest primary-buffer OSC 133 completed command duration in milliseconds.
+    pub const fn command_duration_ms(&self) -> Option<u64> {
+        self.command_duration_ms
     }
 }

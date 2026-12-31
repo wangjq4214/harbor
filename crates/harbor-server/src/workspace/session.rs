@@ -179,6 +179,14 @@ impl ServerSession {
             .or(self.command_status)
     }
 
+    pub(super) fn effective_command_duration_ms(&self) -> Option<u64> {
+        if self.terminal.latest_command_status().is_some() {
+            self.terminal.latest_command_duration_ms()
+        } else {
+            self.command_duration_ms
+        }
+    }
+
     fn capture_snapshot_dto(&mut self, now: Instant) -> SessionSnapshotDto {
         self.terminal.invalidate_update();
         let update = self.terminal.read_update(now);
@@ -243,6 +251,7 @@ impl ServerWorkspace {
                 shell_fallback: shell_name,
                 working_directory: None,
                 command_status: None,
+                command_duration_ms: None,
                 progress: ProgressState::Hidden,
                 program_status: None,
                 needs_attention: false,
@@ -592,8 +601,12 @@ impl ServerWorkspace {
         }
 
         let next_command_status = session.terminal.latest_command_status();
-        if session.command_status != next_command_status {
+        let next_command_duration_ms = session.terminal.latest_command_duration_ms();
+        if session.command_status != next_command_status
+            || session.command_duration_ms != next_command_duration_ms
+        {
             session.command_status = next_command_status;
+            session.command_duration_ms = next_command_duration_ms;
             topology_changed = true;
         }
 

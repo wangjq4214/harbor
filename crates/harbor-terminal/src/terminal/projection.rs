@@ -186,6 +186,8 @@ impl Terminal {
         let image_inventory_revision = self.screen.image_inventory_revision();
         let scrollbar_marks: Arc<[snapshot::ScrollbarCommandMark]> =
             self.screen.scrollbar_marks().into();
+        let command_durations: Arc<[snapshot::VisibleCommandDuration]> =
+            self.screen.visible_command_durations().into();
         let sticky_prompt = self.screen.sticky_prompt_header().map(Arc::new);
         TerminalUpdate {
             acknowledgement: update::Acknowledgement {
@@ -206,6 +208,7 @@ impl Terminal {
                 image_placements,
                 image_inventory_revision,
                 scrollbar_marks,
+                command_durations,
                 sticky_prompt,
                 copy_mode,
             },
