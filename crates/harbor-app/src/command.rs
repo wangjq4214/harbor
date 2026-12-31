@@ -108,6 +108,9 @@ pub enum AppCommand {
     },
     QuickSelectBackspace,
     QuickSelectCancel,
+    CopyModeOpen,
+    CopyModeKey(harbor_terminal::ext::CopyModeKey),
+    CopyModeExit,
     ReloadConfiguration,
     ExportDiagnostics,
     /// Internal presentation intent, deliberately absent from the command registry.
@@ -522,7 +525,16 @@ mod tests {
     #[test]
     fn registry_ids_and_defaults_are_unique_and_complete() {
         let registry = command_registry();
-        assert_eq!(registry.len(), 87);
+        assert_eq!(registry.len(), 88);
+        let copy_mode_entry = registry
+            .iter()
+            .find(|entry| entry.id == "terminal.vi-copy-mode")
+            .expect("terminal.vi-copy-mode registered");
+        assert!(copy_mode_entry.palette_visible);
+        assert_eq!(
+            copy_mode_entry.default_chords,
+            vec![chord(Key::Character('x'), true, true)]
+        );
         let quick_select_entry = registry
             .iter()
             .find(|entry| entry.id == "terminal.quick-select")

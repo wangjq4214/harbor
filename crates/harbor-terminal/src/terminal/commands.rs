@@ -209,6 +209,7 @@ impl Terminal {
             "clear_scrollback",
             |screen| screen.erase_display(3),
         );
+        self.copy_mode.exit();
         self.io.set_suppress_scroll_snap(false);
         true
     }
@@ -221,8 +222,56 @@ impl Terminal {
         self.io.reset_parser();
         self.io.set_suppress_scroll_snap(false);
         self.pointer.clear();
+        self.copy_mode.exit();
         let _ = self.clear_preedit();
         self.presentation.invalidate();
+    }
+
+    // ── Vi / Copy mode ────────────────────────────────────────────────
+
+    /// Enters server-owned Vi / Copy mode on the primary screen.
+    pub fn enter_copy_mode(&mut self) -> bool {
+        self.drain_pty();
+        if !self.copy_mode.enter(&self.screen) {
+            return false;
+        }
+        let _ = self.pointer.clear_selection_outcome();
+        self.io.set_suppress_scroll_snap(true);
+        self.presentation.mark_ordinary_present();
+        true
+    }
+
+    /// Exits Vi / Copy mode and restores scroll-snap tracking to `view_offset > 0`.
+    pub fn exit_copy_mode(&mut self) -> bool {
+        if !self.copy_mode.exit() {
+            return false;
+        }
+        self.io
+            .set_suppress_scroll_snap(self.screen.view_offset() > 0);
+        self.presentation.mark_ordinary_present();
+        true
+    }
+
+    /// Whether Vi / Copy mode is currently active on this terminal.
+    pub fn is_copy_mode_active(&self) -> bool {
+        self.copy_mode.is_active()
+    }
+
+    /// Dispatches one typed modal key into Vi / Copy mode.
+    pub fn handle_copy_mode_key(
+        &mut self,
+        key: crate::copy_mode::CopyModeKey,
+    ) -> crate::copy_mode::CopyModeOutcome {
+        self.drain_pty();
+        let outcome = self.copy_mode.handle_key(&mut self.screen, key);
+        if outcome.exited {
+            self.io
+                .set_suppress_scroll_snap(self.screen.view_offset() > 0);
+        }
+        if outcome.redraw || outcome.exited {
+            self.presentation.mark_ordinary_present();
+        }
+        outcome
     }
 
     fn command_scroll(&mut self, operation: impl FnOnce(&mut Screen)) -> TerminalEventOutcome {

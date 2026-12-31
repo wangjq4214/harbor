@@ -335,6 +335,20 @@ impl RemotePaneRegistry {
         Some((proj.snapshot, pane_rect, sticky_rows))
     }
 
+    pub(super) fn copy_mode_capture(
+        &self,
+        session_id: SessionIdDto,
+    ) -> Option<(
+        Arc<harbor_terminal::TerminalSnapshot>,
+        Rect,
+        Option<harbor_terminal::snapshot::CopyModeProjection>,
+    )> {
+        let entry = self.panes.get(&session_id)?;
+        let proj = entry.remote.latest_projection()?;
+        let (_, _, pane_rect) = entry.last_sent_geom?;
+        Some((proj.snapshot, pane_rect, proj.copy_mode))
+    }
+
     pub(super) fn set_quick_select_overlay(
         &self,
         session_id: SessionIdDto,

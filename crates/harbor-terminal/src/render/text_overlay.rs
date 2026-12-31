@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashSet};
 use super::gpu::PackedColoredVertex;
 use super::*;
 use crate::layout::{PreeditSpan, preedit_spans_cover_cell};
+use crate::render::cursor::BlockCursorCover;
 use crate::render::selection::VisibleSelection;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -118,6 +119,8 @@ pub(super) struct CellOverlays {
     preedit_spans: Vec<PreeditSpan>,
     selection: Option<VisibleSelection>,
     applied_selection: Option<VisibleSelection>,
+    block_cursor: Option<BlockCursorCover>,
+    applied_block_cursor: Option<BlockCursorCover>,
     scratch: Vec<TexturedVertex>,
 }
 
@@ -131,6 +134,10 @@ pub(super) struct OverlayDamage<'a> {
 impl CellOverlays {
     pub(super) fn set_selection(&mut self, selection: Option<VisibleSelection>) {
         self.selection = selection;
+    }
+
+    pub(super) fn set_block_cursor(&mut self, block_cursor: Option<BlockCursorCover>) {
+        self.block_cursor = block_cursor;
     }
 
     pub fn prepare(
@@ -194,6 +201,17 @@ impl CellOverlays {
                 );
                 touched.extend(sel_delta.into_iter().map(|r| r.row));
             }
+            if self.applied_block_cursor != self.block_cursor {
+                let mut cursor_delta = Vec::new();
+                BlockCursorCover::push_delta_dirty_ranges(
+                    self.applied_block_cursor,
+                    self.block_cursor,
+                    snap.rows,
+                    snap.cols,
+                    &mut cursor_delta,
+                );
+                touched.extend(cursor_delta.into_iter().map(|r| r.row));
+            }
             if self.preedit_spans.as_slice() != preedit_spans {
                 for span in self.preedit_spans.iter().chain(preedit_spans.iter()) {
                     if span.row >= snap.rows {
@@ -238,16 +256,16 @@ impl CellOverlays {
                 let selected = self
                     .selection
                     .is_some_and(|selection| selection.contains(row, col));
+                let cursor_ink = self
+                    .block_cursor
+                    .filter(|cover| cover.contains(row, col))
+                    .map(|cover| cover.fg_ink);
                 let cell_view = OverlayCell {
                     x,
                     baseline: y + view.metrics.ascent.ceil(),
-                    color: effective_glyph_color(
-                        view.palette,
-                        cell.fg,
-                        cell.bg,
-                        cell.attrs,
-                        selected,
-                    ),
+                    color: cursor_ink.unwrap_or_else(|| {
+                        effective_glyph_color(view.palette, cell.fg, cell.bg, cell.attrs, selected)
+                    }),
                     surface: view.viewport.surface_dimensions(),
                     width: cell.grid_width(),
                 };
@@ -290,6 +308,7 @@ impl CellOverlays {
         self.key = Some(key);
         self.cells = Some(snap.cells.clone());
         self.applied_selection = self.selection;
+        self.applied_block_cursor = self.block_cursor;
         if &self.suppressed != suppressed {
             self.suppressed.clone_from(suppressed);
         }

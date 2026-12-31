@@ -124,8 +124,10 @@ pub struct Text {
     prev_view_start: u64,
     prev_is_alt: bool,
     prev_selection: Option<super::selection::VisibleSelection>,
+    prev_block_cursor: Option<super::cursor::BlockCursorCover>,
     palette: Palette,
     selection: Option<super::selection::VisibleSelection>,
+    block_cursor: Option<super::cursor::BlockCursorCover>,
     pub(super) sequences: super::sequence::SequenceLayer,
     pub(super) raster_scale: f32,
 }
@@ -282,8 +284,10 @@ impl Text {
             prev_view_start: snap.view_start_generation(),
             prev_is_alt: snap.is_alt,
             prev_selection: None,
+            prev_block_cursor: None,
             palette,
             selection: None,
+            block_cursor: None,
             sequences,
             raster_scale,
         };
@@ -327,6 +331,7 @@ impl Text {
             metrics: &layer.metrics,
             palette: &layer.palette,
             selection: layer.selection,
+            block_cursor: layer.block_cursor,
             sequences: &layer.sequences,
             preedit_spans: &[],
             atlas: &state.scalar_atlas,
@@ -380,6 +385,14 @@ impl Text {
         self.selection = selection;
         self.cell_overlays.set_selection(selection);
         self.sequences.set_selection(selection);
+    }
+
+    pub(super) fn set_block_cursor(
+        &mut self,
+        block_cursor: Option<super::cursor::BlockCursorCover>,
+    ) {
+        self.block_cursor = block_cursor;
+        self.cell_overlays.set_block_cursor(block_cursor);
     }
 
     /// DPI affects sequence request identity, not the scalar physical font size.
@@ -534,6 +547,8 @@ impl Text {
             && !self.prev_is_alt
             && self.selection.is_none()
             && self.prev_selection.is_none()
+            && self.block_cursor.is_none()
+            && self.prev_block_cursor.is_none()
             && preedit.is_none()
             && self.preedit_spans.is_empty()
             && self.sequences.is_empty()
@@ -627,6 +642,7 @@ impl Text {
                             metrics: &self.metrics,
                             palette: &self.palette,
                             selection: None,
+                            block_cursor: None,
                             sequences: &self.sequences,
                             preedit_spans: &[],
                             atlas: &state.scalar_atlas,
@@ -767,6 +783,7 @@ impl Text {
             self.prev_view_start = snap.view_start_generation();
             self.prev_is_alt = snap.is_alt;
             self.prev_selection = self.selection;
+            self.prev_block_cursor = self.block_cursor;
             return;
         }
         if resized || plan.mode == UploadMode::Full {
@@ -790,6 +807,7 @@ impl Text {
             metrics: &self.metrics,
             palette: &self.palette,
             selection: self.selection,
+            block_cursor: self.block_cursor,
             sequences: &self.sequences,
             preedit_spans: self.preedit_spans.as_slice(),
             atlas: &state.scalar_atlas,
@@ -816,6 +834,7 @@ impl Text {
         self.prev_view_start = snap.view_start_generation();
         self.prev_is_alt = snap.is_alt;
         self.prev_selection = self.selection;
+        self.prev_block_cursor = self.block_cursor;
         self.dirty = false;
     }
 

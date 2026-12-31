@@ -352,6 +352,9 @@ impl RemoteSessionCoordinator {
             }
             AppCommand::QuickSelectBackspace => self.handle_quick_select_backspace(request.source),
             AppCommand::QuickSelectCancel => self.handle_quick_select_cancel(request.source),
+            AppCommand::CopyModeOpen => self.handle_copy_mode_open(from_palette),
+            AppCommand::CopyModeKey(key) => self.handle_copy_mode_key(request.source, key),
+            AppCommand::CopyModeExit => self.handle_copy_mode_exit(request.source),
             AppCommand::ReloadConfiguration => {
                 self.ipc.send(&ClientMessage::ReloadConfiguration);
                 CommandEffect::default()

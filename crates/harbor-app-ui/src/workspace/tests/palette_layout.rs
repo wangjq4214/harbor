@@ -63,7 +63,7 @@ fn palette_row_height_is_uniform_across_navigation_and_filtered_result_counts() 
                 ("terminal.page-", 2, "Page up", 1),
                 ("app.new-tab", 1, "New tab", 1),
                 ("terminal.search-close", 1, "Close search", 1),
-                ("terminal.copy", 1, "Copy", 1),
+                ("terminal.copy", 2, "Copy", 1),
                 ("", 5, "Reload configuration", 1),
             ] {
                 replace(&mut runtime, query);

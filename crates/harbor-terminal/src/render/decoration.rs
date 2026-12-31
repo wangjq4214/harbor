@@ -148,9 +148,19 @@ fn underline_cell_vertices_with_selection(
         viewport,
         palette,
         (row, col),
-        selected,
-        false,
+        DecorationCellPaint {
+            selected,
+            hovered: false,
+            cursor_ink: None,
+        },
     )
+}
+
+#[derive(Clone, Copy)]
+struct DecorationCellPaint {
+    selected: bool,
+    hovered: bool,
+    cursor_ink: Option<[f32; 4]>,
 }
 
 fn underline_cell_vertices_with_selection_and_hover(
@@ -159,20 +169,23 @@ fn underline_cell_vertices_with_selection_and_hover(
     viewport: &RenderViewport,
     palette: &Palette,
     (row, col): (usize, usize),
-    selected: bool,
-    hovered: bool,
+    paint: DecorationCellPaint,
 ) -> [ColoredVertex; UNDERLINE_VERTICES_PER_CELL] {
     let mut out = [ColoredVertex::default(); UNDERLINE_VERTICES_PER_CELL];
     let cell = snap.cell(row, col);
-    let style = effective_underline_with_hover(cell, hovered);
+    let style = effective_underline_with_hover(cell, paint.hovered);
     if style == UnderlineStyle::Off {
         return out;
     }
     let underline_color = cell.underline_color();
-    let color = if selected && let Some(sel_fg) = palette.selection_foreground {
+    let color = if let Some(ink) = paint.cursor_ink {
+        ink
+    } else if paint.selected
+        && let Some(sel_fg) = palette.selection_foreground
+    {
         sel_fg.components()
     } else if underline_color == Color::Default {
-        effective_glyph_color(palette, cell.fg, cell.bg, cell.attrs, selected)
+        effective_glyph_color(palette, cell.fg, cell.bg, cell.attrs, paint.selected)
     } else {
         palette.resolve(underline_color)
     };
@@ -261,7 +274,18 @@ fn strikethrough_cell_vertices(
     row: usize,
     col: usize,
 ) -> [ColoredVertex; 6] {
-    strikethrough_cell_vertices_with_selection(metrics, snap, viewport, palette, row, col, false)
+    strikethrough_cell_vertices_with_selection(
+        metrics,
+        snap,
+        viewport,
+        palette,
+        (row, col),
+        DecorationCellPaint {
+            selected: false,
+            hovered: false,
+            cursor_ink: None,
+        },
+    )
 }
 
 fn strikethrough_cell_vertices_with_selection(
@@ -269,9 +293,8 @@ fn strikethrough_cell_vertices_with_selection(
     snap: &TerminalSnapshot,
     viewport: &RenderViewport,
     palette: &Palette,
-    row: usize,
-    col: usize,
-    selected: bool,
+    (row, col): (usize, usize),
+    paint: DecorationCellPaint,
 ) -> [ColoredVertex; 6] {
     let cell = snap.cell(row, col);
     if is_strikethrough_active(cell)
@@ -283,7 +306,9 @@ fn strikethrough_cell_vertices_with_selection(
             f64::from(metrics.strikethrough_position) * projection.scale - thickness / 2.0,
             thickness,
         );
-        let color = effective_glyph_color(palette, cell.fg, cell.bg, cell.attrs, selected);
+        let color = paint.cursor_ink.unwrap_or_else(|| {
+            effective_glyph_color(palette, cell.fg, cell.bg, cell.attrs, paint.selected)
+        });
         return projection.rect([left, top, right, top + thickness], color);
     }
     [ColoredVertex::default(); 6]
@@ -337,7 +362,18 @@ fn overline_cell_vertices(
     row: usize,
     col: usize,
 ) -> [ColoredVertex; 6] {
-    overline_cell_vertices_with_selection(metrics, snap, viewport, palette, row, col, false)
+    overline_cell_vertices_with_selection(
+        metrics,
+        snap,
+        viewport,
+        palette,
+        (row, col),
+        DecorationCellPaint {
+            selected: false,
+            hovered: false,
+            cursor_ink: None,
+        },
+    )
 }
 
 fn overline_cell_vertices_with_selection(
@@ -345,9 +381,8 @@ fn overline_cell_vertices_with_selection(
     snap: &TerminalSnapshot,
     viewport: &RenderViewport,
     palette: &Palette,
-    row: usize,
-    col: usize,
-    selected: bool,
+    (row, col): (usize, usize),
+    paint: DecorationCellPaint,
 ) -> [ColoredVertex; 6] {
     let cell = snap.cell(row, col);
     if !cell.attrs.contains(CellAttrs::OVERLINE) || cell.attrs.contains(CellAttrs::CONCEAL) {
@@ -358,7 +393,9 @@ fn overline_cell_vertices_with_selection(
     };
     let [left, top, right, _] = projection.bounds;
     let thickness = projection.thickness(metrics.underline_thickness);
-    let color = effective_glyph_color(palette, cell.fg, cell.bg, cell.attrs, selected);
+    let color = paint.cursor_ink.unwrap_or_else(|| {
+        effective_glyph_color(palette, cell.fg, cell.bg, cell.attrs, paint.selected)
+    });
     projection.rect([left, top, right, top + thickness], color)
 }
 
@@ -439,6 +476,7 @@ pub struct Decoration {
     metrics: TextMetrics,
     palette: Palette,
     selection: Option<VisibleSelection>,
+    block_cursor: Option<super::cursor::BlockCursorCover>,
     preedit_spans: Vec<crate::layout::PreeditSpan>,
     hover_underline: Vec<DirtyRange>,
     dirty: bool,
@@ -486,6 +524,7 @@ impl Decoration {
             metrics,
             palette,
             selection: None,
+            block_cursor: None,
             preedit_spans: Vec::new(),
             hover_underline: Vec::new(),
             dirty: true,
@@ -511,6 +550,13 @@ impl Decoration {
 
     pub(super) fn set_selection(&mut self, selection: Option<VisibleSelection>) {
         self.selection = selection;
+    }
+
+    pub(super) fn set_block_cursor(
+        &mut self,
+        block_cursor: Option<super::cursor::BlockCursorCover>,
+    ) {
+        self.block_cursor = block_cursor;
     }
 
     pub(super) fn set_preedit_spans(&mut self, spans: &[crate::layout::PreeditSpan]) {
@@ -551,6 +597,7 @@ impl Decoration {
                 .any(|r| r.row >= snap.rows || r.start_col > r.end_col || r.end_col > snap.cols);
         let hover_underline = &self.hover_underline;
         let selection = self.selection;
+        let block_cursor = self.block_cursor;
         let preedit_spans = &self.preedit_spans;
         let metrics = &self.metrics;
         let palette = &self.palette;
@@ -568,6 +615,9 @@ impl Decoration {
                     {
                         let selected =
                             selection.is_some_and(|selection| selection.contains(row, col));
+                        let cursor_ink = block_cursor
+                            .filter(|cover| cover.contains(row, col))
+                            .map(|cover| cover.fg_ink);
                         gpu::ColoredRows::append(
                             vertices,
                             &underline_cell_vertices_with_selection_and_hover(
@@ -576,8 +626,11 @@ impl Decoration {
                                 viewport,
                                 palette,
                                 (row, col),
-                                selected,
-                                hovered,
+                                DecorationCellPaint {
+                                    selected,
+                                    hovered,
+                                    cursor_ink,
+                                },
                             ),
                         );
                     }
@@ -593,6 +646,9 @@ impl Decoration {
                         let selected = self
                             .selection
                             .is_some_and(|selection| selection.contains(row, col));
+                        let cursor_ink = block_cursor
+                            .filter(|cover| cover.contains(row, col))
+                            .map(|cover| cover.fg_ink);
                         gpu::ColoredRows::append(
                             vertices,
                             &strikethrough_cell_vertices_with_selection(
@@ -600,9 +656,12 @@ impl Decoration {
                                 snap,
                                 viewport,
                                 &self.palette,
-                                row,
-                                col,
-                                selected,
+                                (row, col),
+                                DecorationCellPaint {
+                                    selected,
+                                    hovered: false,
+                                    cursor_ink,
+                                },
                             ),
                         );
                     }
@@ -621,6 +680,9 @@ impl Decoration {
                         let selected = self
                             .selection
                             .is_some_and(|selection| selection.contains(row, col));
+                        let cursor_ink = block_cursor
+                            .filter(|cover| cover.contains(row, col))
+                            .map(|cover| cover.fg_ink);
                         gpu::ColoredRows::append(
                             vertices,
                             &overline_cell_vertices_with_selection(
@@ -628,9 +690,12 @@ impl Decoration {
                                 snap,
                                 viewport,
                                 &self.palette,
-                                row,
-                                col,
-                                selected,
+                                (row, col),
+                                DecorationCellPaint {
+                                    selected,
+                                    hovered: false,
+                                    cursor_ink,
+                                },
                             ),
                         );
                     }
@@ -813,8 +878,11 @@ mod tests {
             &viewport,
             &palette,
             (0, 0),
-            false,
-            true,
+            DecorationCellPaint {
+                selected: false,
+                hovered: true,
+                cursor_ink: None,
+            },
         );
         assert_ne!(hovered_verts[0].position, [0.0, 0.0]);
         assert_eq!(hovered_verts[6].position, [0.0, 0.0]);

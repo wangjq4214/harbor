@@ -29,6 +29,8 @@ pub struct Terminal {
     launch_provenance: Option<harbor_pty::LaunchProvenance>,
     /// Terminal-owned pointer and selection state.
     pub(crate) pointer: PointerInteraction,
+    /// Server/engine-owned Vi / Copy mode state.
+    pub(crate) copy_mode: crate::copy_mode::CopyModeState,
     /// Host compositor fact: true when an acrylic backdrop is available.
     /// Drives the default-background tint alpha via `clear_rgba`.
     pub(crate) backdrop_available: bool,

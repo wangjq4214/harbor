@@ -8,8 +8,9 @@ use harbor_ipc_macros::{Decode, Encode};
 use harbor_terminal::graphics::ImagePlacementDescriptor;
 use harbor_terminal::input::{InputModes, Preedit};
 use harbor_terminal::snapshot::{
-    Cell, CellAttrs, CursorShape, DirtyRange, HyperlinkId, MAX_STICKY_PROMPT_ROWS,
-    ScrollbarCommandMark, SelectionBounds, SnapshotCells, StickyPromptHeader, TextUnitOverflow,
+    Cell, CellAttrs, CopyModePendingOperator, CopyModeProjection, CopyModeVisualKind, CursorShape,
+    DirtyRange, HyperlinkId, MAX_STICKY_PROMPT_ROWS, ScrollbarCommandMark, SelectionBounds,
+    SnapshotCells, StickyPromptHeader, TextUnitOverflow,
 };
 use harbor_terminal::{
     FrameDemand, TerminalAppearance, TerminalProjection, TerminalSnapshot, UpdateDamage,
@@ -145,6 +146,73 @@ impl StickyPromptHeaderDto {
     }
 }
 
+/// Wire representation of active Vi / Copy mode visual selection sub-mode.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum CopyModeVisualKindDto {
+    Character,
+    Line,
+    Block,
+}
+
+/// Wire representation of pending multi-key operator inside Vi / Copy mode.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum CopyModePendingOperatorDto {
+    G,
+    Y,
+}
+
+/// Wire representation of projected Vi / Copy mode state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+pub struct CopyModeProjectionDto {
+    pub visual: Option<CopyModeVisualKindDto>,
+    pub cursor_col: usize,
+    pub cursor_row: usize,
+    pub pending_count: Option<u32>,
+    pub pending_operator: Option<CopyModePendingOperatorDto>,
+    pub cursor_line_1based: usize,
+    pub total_lines: usize,
+}
+
+impl CopyModeProjectionDto {
+    pub fn from_projection(cm: CopyModeProjection) -> Self {
+        Self {
+            visual: cm.visual.map(|v| match v {
+                CopyModeVisualKind::Character => CopyModeVisualKindDto::Character,
+                CopyModeVisualKind::Line => CopyModeVisualKindDto::Line,
+                CopyModeVisualKind::Block => CopyModeVisualKindDto::Block,
+            }),
+            cursor_col: cm.cursor_col,
+            cursor_row: cm.cursor_row,
+            pending_count: cm.pending_count,
+            pending_operator: cm.pending_operator.map(|op| match op {
+                CopyModePendingOperator::G => CopyModePendingOperatorDto::G,
+                CopyModePendingOperator::Y => CopyModePendingOperatorDto::Y,
+            }),
+            cursor_line_1based: cm.cursor_line_1based,
+            total_lines: cm.total_lines,
+        }
+    }
+
+    pub fn into_projection(self) -> CopyModeProjection {
+        CopyModeProjection {
+            visual: self.visual.map(|v| match v {
+                CopyModeVisualKindDto::Character => CopyModeVisualKind::Character,
+                CopyModeVisualKindDto::Line => CopyModeVisualKind::Line,
+                CopyModeVisualKindDto::Block => CopyModeVisualKind::Block,
+            }),
+            cursor_col: self.cursor_col,
+            cursor_row: self.cursor_row,
+            pending_count: self.pending_count,
+            pending_operator: self.pending_operator.map(|op| match op {
+                CopyModePendingOperatorDto::G => CopyModePendingOperator::G,
+                CopyModePendingOperatorDto::Y => CopyModePendingOperator::Y,
+            }),
+            cursor_line_1based: self.cursor_line_1based,
+            total_lines: self.total_lines,
+        }
+    }
+}
+
 /// Serializable snapshot or incremental delta of a `TerminalProjection`.
 #[derive(Clone, Debug, PartialEq, Encode, Decode)]
 pub struct TerminalProjectionDto {
@@ -175,6 +243,7 @@ pub struct TerminalProjectionDto {
     pub image_inventory_revision: u64,
     pub scrollbar_marks: Vec<ScrollbarCommandMark>,
     pub sticky_prompt: Option<StickyPromptHeaderDto>,
+    pub copy_mode: Option<CopyModeProjectionDto>,
 }
 
 /// Maximum number of primary-buffer OSC 133 scrollbar marks permitted on the wire.
@@ -255,6 +324,9 @@ impl TerminalProjectionDto {
                 .sticky_prompt
                 .as_deref()
                 .map(StickyPromptHeaderDto::from_header),
+            copy_mode: projection
+                .copy_mode
+                .map(CopyModeProjectionDto::from_projection),
         }
     }
 
@@ -357,6 +429,7 @@ impl TerminalProjectionDto {
             image_inventory_revision: self.image_inventory_revision,
             scrollbar_marks: self.scrollbar_marks.into(),
             sticky_prompt,
+            copy_mode: self.copy_mode.map(CopyModeProjectionDto::into_projection),
         };
         Ok((projection, self.blink_visible))
     }

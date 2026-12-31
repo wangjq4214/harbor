@@ -16,6 +16,7 @@ pub enum ActivePopupRef<'a> {
     GroupEditor(&'a crate::workspace::GroupEditorState),
     Resume(&'a crate::overlay::resume::ResumeOverlayState),
     QuickSelect(&'a crate::overlay::quick_select::QuickSelectOverlayState),
+    CopyMode(&'a crate::overlay::copy_mode::CopyModeOverlayState),
     Custom(&'a dyn Popup),
 }
 

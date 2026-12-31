@@ -34,6 +34,7 @@ pub struct TerminalRenderPipeline {
     images: ImageLayer,
     selection: Selection,
     last_visible_selection: Option<VisibleSelection>,
+    last_block_cursor_cover: Option<super::cursor::BlockCursorCover>,
     last_preedit_spans: Vec<crate::layout::PreeditSpan>,
     cursor: Cursor,
     sticky_header: StickyHeader,
@@ -198,6 +199,7 @@ impl TerminalRenderPipeline {
             images,
             selection,
             last_visible_selection: None,
+            last_block_cursor_cover: None,
             last_preedit_spans: Vec::new(),
             cursor,
             sticky_header,
@@ -488,6 +490,19 @@ impl TerminalRenderPipeline {
             ),
         );
         let dirty_ranges = update_dirty_ranges(update);
+        let cursor_color = super::cursor::resolve_cursor_color(
+            &update.appearance.palette(),
+            update.copy_mode.as_ref(),
+        );
+        self.cursor.set_color(cursor_color);
+        let block_cover = Cursor::compute_block_cover(
+            snap,
+            update.preedit.is_some(),
+            blink_visible,
+            focused,
+            cursor_color,
+            &update.appearance.palette(),
+        );
         let visible_selection = update
             .selection
             .and_then(|bounds| VisibleSelection::from_snapshot(snap, bounds));
@@ -499,35 +514,47 @@ impl TerminalRenderPipeline {
             .map(|layout| layout.spans.as_slice())
             .unwrap_or(&[]);
         let selection_changed = visible_selection != self.last_visible_selection;
+        let block_cursor_changed = block_cover != self.last_block_cursor_cover;
         let preedit_changed = next_preedit_spans != self.last_preedit_spans.as_slice();
-        let foreground_dirty_ranges = if (selection_changed || preedit_changed)
-            && matches!(update.damage, UpdateDamage::Ranges(_))
-        {
-            let mut merged = dirty_ranges.to_vec();
-            if selection_changed {
-                VisibleSelection::push_delta_dirty_ranges(
-                    self.last_visible_selection,
-                    visible_selection,
-                    snap.rows,
-                    snap.cols,
-                    &mut merged,
-                );
-            }
-            if preedit_changed {
-                crate::layout::push_preedit_delta_dirty_ranges(
-                    &self.last_preedit_spans,
-                    next_preedit_spans,
-                    snap.rows,
-                    snap.cols,
-                    &mut merged,
-                );
-            }
-            std::borrow::Cow::Owned(merged)
-        } else {
-            std::borrow::Cow::Borrowed(dirty_ranges.as_ref())
-        };
+        let foreground_dirty_ranges =
+            if (selection_changed || block_cursor_changed || preedit_changed)
+                && matches!(update.damage, UpdateDamage::Ranges(_))
+            {
+                let mut merged = dirty_ranges.to_vec();
+                if selection_changed {
+                    VisibleSelection::push_delta_dirty_ranges(
+                        self.last_visible_selection,
+                        visible_selection,
+                        snap.rows,
+                        snap.cols,
+                        &mut merged,
+                    );
+                }
+                if block_cursor_changed {
+                    super::cursor::BlockCursorCover::push_delta_dirty_ranges(
+                        self.last_block_cursor_cover,
+                        block_cover,
+                        snap.rows,
+                        snap.cols,
+                        &mut merged,
+                    );
+                }
+                if preedit_changed {
+                    crate::layout::push_preedit_delta_dirty_ranges(
+                        &self.last_preedit_spans,
+                        next_preedit_spans,
+                        snap.rows,
+                        snap.cols,
+                        &mut merged,
+                    );
+                }
+                std::borrow::Cow::Owned(merged)
+            } else {
+                std::borrow::Cow::Borrowed(dirty_ranges.as_ref())
+            };
         let tint = update.appearance.clear_rgba(update.backdrop_available);
         let scroll_fast = if !selection_changed
+            && !block_cursor_changed
             && !preedit_changed
             && !snap.is_alt
             && !self.prev_is_alt
@@ -597,6 +624,7 @@ impl TerminalRenderPipeline {
         self.selection
             .prepare_with_visible(gpu, Some(snap), visible_selection, &viewport);
         self.boxes.set_selection(visible_selection);
+        self.boxes.set_block_cursor(block_cover);
         self.boxes.set_preedit_spans(next_preedit_spans);
         let box_ranges = match (&scroll_fg_ranges, self.boxes.is_empty()) {
             (Some(r), true) => r.as_slice(),
@@ -616,6 +644,7 @@ impl TerminalRenderPipeline {
         let after_sticky_scalar_rev = self.shared.scalar_atlas_revision();
         let after_sticky_color_rev = self.shared.color_atlas_revision();
         self.text.set_selection(visible_selection);
+        self.text.set_block_cursor(block_cover);
         self.text.prepare_with_preedit_layout(
             gpu,
             snap,
@@ -625,6 +654,7 @@ impl TerminalRenderPipeline {
             preedit_layout.as_ref(),
         );
         self.decoration.set_selection(visible_selection);
+        self.decoration.set_block_cursor(block_cover);
         self.decoration.set_preedit_spans(next_preedit_spans);
         let dec_ranges = match (&scroll_fg_ranges, self.decoration.is_empty()) {
             (Some(r), true) => r.as_slice(),
@@ -637,6 +667,7 @@ impl TerminalRenderPipeline {
         self.prev_is_alt = snap.is_alt;
         self.prev_palette = update.appearance.palette();
         self.last_visible_selection = visible_selection;
+        self.last_block_cursor_cover = block_cover;
         if let Some(layout) = preedit_layout {
             self.last_preedit_spans = layout.spans;
         } else {
@@ -679,6 +710,7 @@ impl TerminalRenderPipeline {
         pass.set_bind_group(0, clip, &[]);
         self.highlights.draw(pass);
         self.selection.draw(pass);
+        self.cursor.draw_below_text(pass);
         self.boxes.draw(pass);
         pass.set_bind_group(1, clip, &[]);
         self.text.draw_cells(pass);
@@ -689,7 +721,7 @@ impl TerminalRenderPipeline {
         self.text.draw_ime(pass);
         self.text.draw_quick_select(pass);
         pass.set_bind_group(0, clip, &[]);
-        self.cursor.draw(pass);
+        self.cursor.draw_above_text(pass);
         self.sticky_header.draw_with_clip(pass, clip);
         self.scrollbar.draw_with_clip(pass, clip);
     }

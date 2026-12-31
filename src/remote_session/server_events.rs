@@ -29,6 +29,7 @@ impl RemoteSessionCoordinator {
     ) {
         self.confirmation.clear(&self.workspace_ui);
         self.clear_quick_select();
+        self.clear_copy_mode();
         self.clear_file_drop_highlight();
         let resolved_keys = self.apply_config_dto(&config, false);
         let sync_outcome = self.panes.apply_workspace_snapshot(
@@ -126,6 +127,7 @@ impl RemoteSessionCoordinator {
                     self.clear_search_highlights(SearchTarget::Scratchpad);
                 }
                 let quick_select_closed = self.reconcile_quick_select_state();
+                let copy_mode_closed = self.reconcile_copy_mode_state();
                 if preserve_search && let Some(active) = self.panes.active_session_id() {
                     self.workspace_ui
                         .retarget_search_source(SessionId(active.0));
@@ -133,7 +135,7 @@ impl RemoteSessionCoordinator {
                 host.window().set_title(&self.active_window_title());
                 let focus = if sp_sync.became_expanded {
                     Some(self.workspace_ui.scratchpad().focus_handle())
-                } else if sp_sync.closed_or_lost || quick_select_closed {
+                } else if sp_sync.closed_or_lost || quick_select_closed || copy_mode_closed {
                     Some(self.workspace_ui.terminal_focus())
                 } else if self.workspace_ui.scratchpad().is_expanded() || preserve_search {
                     None
@@ -165,7 +167,22 @@ impl RemoteSessionCoordinator {
                                 image_revision,
                             });
                         }
-                        effects = HostEffects::external_surface();
+                        effects = match self.sync_copy_mode_after_update(session_id) {
+                            super::copy_mode::CopyModeSync::Closed => HostEffects {
+                                focus: Some(self.workspace_ui.terminal_focus()),
+                                invalidate_external: true,
+                                request_frame: true,
+                                ..HostEffects::default()
+                            },
+                            super::copy_mode::CopyModeSync::Updated => HostEffects {
+                                notify_external_surface: true,
+                                request_frame: true,
+                                ..HostEffects::default()
+                            },
+                            super::copy_mode::CopyModeSync::Unchanged => {
+                                HostEffects::external_surface()
+                            }
+                        };
                     }
                     super::pane_registry::TerminalUpdateOutcome::NeedsFullSync(err) => {
                         tracing::debug!(%err, "delta apply failed; requesting full sync");

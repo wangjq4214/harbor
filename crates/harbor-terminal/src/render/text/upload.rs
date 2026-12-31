@@ -111,6 +111,7 @@ impl Text {
             metrics: &self.metrics,
             palette: &self.palette,
             selection: self.selection,
+            block_cursor: self.block_cursor,
             sequences: &self.sequences,
             preedit_spans: &self.preedit_spans,
             atlas: &state.scalar_atlas,
@@ -144,6 +145,7 @@ impl Text {
             metrics,
             palette,
             selection,
+            block_cursor,
             sequences,
             preedit_spans,
             atlas,
@@ -173,6 +175,9 @@ impl Text {
             let col = range.start_col + offset;
             let idx = display_row_base + col;
             let selected = selection.is_some_and(|selection| selection.contains(range.row, col));
+            let cursor_ink = block_cursor
+                .filter(|cover| cover.contains(range.row, col))
+                .map(|cover| cover.fg_ink);
             if (has_tiles && sequences.is_suppressed(idx))
                 || crate::layout::preedit_spans_cover_cell(
                     preedit_spans,
@@ -218,8 +223,9 @@ impl Text {
                         height: glyph.height,
                     };
                     let uv = [glyph.uv.left, glyph.uv.top, glyph.uv.right, glyph.uv.bottom];
-                    let color =
-                        effective_glyph_color(palette, cell.fg, cell.bg, cell.attrs, selected);
+                    let color = cursor_ink.unwrap_or_else(|| {
+                        effective_glyph_color(palette, cell.fg, cell.bg, cell.attrs, selected)
+                    });
                     let inst = if is_icon {
                         let left = local_x + bounds.left as f32;
                         let top = local_y + bounds.top as f32;
@@ -254,7 +260,9 @@ impl Text {
                     }
                     continue;
                 }
-                let color = effective_glyph_color(palette, cell.fg, cell.bg, cell.attrs, selected);
+                let color = cursor_ink.unwrap_or_else(|| {
+                    effective_glyph_color(palette, cell.fg, cell.bg, cell.attrs, selected)
+                });
                 instances.push(ordinary_glyph_instance(glyph, local_x, baseline, color));
                 update_occupancy(col, true);
                 continue;
@@ -298,6 +306,7 @@ impl Text {
             metrics: &self.metrics,
             palette: &self.palette,
             selection: self.selection,
+            block_cursor: self.block_cursor,
             sequences: &self.sequences,
             preedit_spans: &self.preedit_spans,
             atlas: &state.scalar_atlas,
@@ -728,6 +737,7 @@ pub(super) struct TextPassContext<'a> {
     pub(super) metrics: &'a TextMetrics,
     pub(super) palette: &'a Palette,
     pub(super) selection: Option<crate::render::selection::VisibleSelection>,
+    pub(super) block_cursor: Option<crate::render::cursor::BlockCursorCover>,
     pub(super) sequences: &'a crate::render::sequence::SequenceLayer,
     pub(super) preedit_spans: &'a [crate::layout::PreeditSpan],
     pub(super) atlas: &'a GlyphAtlas,

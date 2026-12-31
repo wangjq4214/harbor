@@ -135,6 +135,7 @@ impl ConfigurationResize<'_> {
             update.snapshot = screen.snapshot(&self.terminal.screen).into();
             update.selection = pointer.bounds();
             update.sticky_prompt = None;
+            update.copy_mode = None;
         }
         update.appearance =
             TerminalAppearance::from_palette(self.terminal.screen.configuration_palette(baseline));
@@ -192,6 +193,7 @@ impl ConfigurationResize<'_> {
         if let Some((screen, pointer)) = self.prepared.take() {
             self.terminal.screen.commit_resize(screen);
             self.terminal.pointer.commit_resize(pointer);
+            self.terminal.copy_mode.exit();
             self.terminal.io.set_suppress_scroll_snap(false);
         }
         self.terminal.invalidate_update();

@@ -3,6 +3,7 @@
 mod admission;
 mod commands;
 mod convert;
+mod copy_mode;
 mod file_drop;
 mod font_state;
 mod ipc_slot;

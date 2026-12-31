@@ -112,8 +112,11 @@ impl Terminal {
         let mut demand = FrameDemand {
             redraw_now: ordinary_present_eligible
                 && (self.blink.pending_redraw() || self.presentation.has_pending_redraw()),
-            deadline: (self.focused && self.screen.cursor_visible() && self.screen.cursor_blink())
-                .then(|| self.blink.next_deadline(now)),
+            deadline: (!self.copy_mode.is_active()
+                && self.focused
+                && self.screen.cursor_visible()
+                && self.screen.cursor_blink())
+            .then(|| self.blink.next_deadline(now)),
             ordinary_present_eligible,
         };
         if let Some(deadline) = self.pointer.auto_scroll_deadline() {
@@ -157,7 +160,21 @@ impl Terminal {
     /// The first projection and projections after `invalidate_update` require a full upload.
     /// Call `acknowledge_update` only once the renderer has prepared this exact state.
     pub fn read_update(&self, now: Instant) -> TerminalUpdate {
-        let snapshot = self.presentation.project_snapshot(&self.screen);
+        let mut snapshot = self.presentation.project_snapshot(&self.screen);
+        let mut copy_mode = None;
+        let mut selection = self.pointer.bounds();
+        if !self.screen.is_alt()
+            && let Some(cm) = self.copy_mode.projection(&self.screen)
+        {
+            let snap = Arc::make_mut(&mut snapshot);
+            snap.cursor_x = cm.cursor_col;
+            snap.cursor_y = cm.cursor_row;
+            snap.cursor_visible = true;
+            snap.cursor_blink = false;
+            snap.cursor_shape = snapshot::CursorShape::Block;
+            selection = self.copy_mode.selection_bounds(&self.screen);
+            copy_mode = Some(cm);
+        }
         let full_upload = self.presentation.requires_full_update();
         let damage = if full_upload {
             UpdateDamage::FullUpload
@@ -181,7 +198,7 @@ impl Terminal {
             projection: TerminalProjection {
                 snapshot,
                 damage,
-                selection: self.pointer.bounds(),
+                selection,
                 preedit: self.preedit.clone(),
                 appearance: TerminalAppearance::from_palette(self.screen.active_palette()),
                 backdrop_available: self.backdrop_available,
@@ -190,6 +207,7 @@ impl Terminal {
                 image_inventory_revision,
                 scrollbar_marks,
                 sticky_prompt,
+                copy_mode,
             },
             projection_epoch: self.presentation.projection_epoch(),
         }
@@ -202,12 +220,23 @@ impl Terminal {
         if self.presentation.projection_epoch() != update.projection_epoch {
             return false;
         }
+        let current_copy_mode = if self.screen.is_alt() {
+            None
+        } else {
+            self.copy_mode.projection(&self.screen)
+        };
+        let current_selection = if current_copy_mode.is_some() {
+            self.copy_mode.selection_bounds(&self.screen)
+        } else {
+            self.pointer.bounds()
+        };
         if update.acknowledgement.session != self.read_session
             || update.acknowledgement.revisions != self.mutation_revisions()
             || update.acknowledgement.presentation != self.presentation.presentation_revision()
             || !Arc::ptr_eq(&update.acknowledgement.snapshot, &update.snapshot)
             || !update.acknowledgement.matches_damage(&update.damage)
-            || self.pointer.bounds() != update.selection
+            || current_selection != update.selection
+            || current_copy_mode != update.copy_mode
             || self.preedit != update.preedit
             || TerminalAppearance::from_palette(self.screen.active_palette()) != update.appearance
             || self.backdrop_available != update.backdrop_available
@@ -226,6 +255,7 @@ impl Terminal {
             graphics: self.screen.graphics_revisions(),
             command_tracker: self.screen.command_tracker_revision(),
             selection: self.pointer.mutation_revision(),
+            copy_mode: self.copy_mode.stamp(),
             blink: self.blink.stamp(),
         }
     }

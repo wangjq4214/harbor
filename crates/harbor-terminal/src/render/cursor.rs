@@ -1,5 +1,5 @@
-use crate::model::TerminalSnapshot;
-use harbor_config::Rgba;
+use crate::model::{DirtyRange, TerminalSnapshot};
+use harbor_config::{Palette, Rgba};
 use harbor_text::TextMetrics;
 
 use std::sync::Arc;
@@ -7,7 +7,107 @@ use std::sync::Arc;
 use super::gpu::{self, PackedColoredVertex, TerminalGpuAccess};
 use crate::model::UnfocusedCursorStyle;
 use crate::render::RenderViewport;
-use crate::snapshot::CursorShape;
+use crate::snapshot::{CopyModeProjection, CopyModeVisualKind, CursorShape};
+
+// ── Reverse-video block cursor metadata ────────────────────────
+
+/// Active solid block cursor span and its computed high-contrast foreground ink.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct BlockCursorCover {
+    pub(super) row: usize,
+    pub(super) start_col: usize,
+    pub(super) end_col: usize,
+    pub(super) fg_ink: [f32; 4],
+}
+
+impl BlockCursorCover {
+    #[inline]
+    pub(super) fn contains(&self, row: usize, col: usize) -> bool {
+        row == self.row && col >= self.start_col && col < self.end_col
+    }
+
+    pub(super) fn push_delta_dirty_ranges(
+        prev: Option<Self>,
+        next: Option<Self>,
+        rows: usize,
+        cols: usize,
+        out: &mut Vec<DirtyRange>,
+    ) {
+        if prev == next {
+            return;
+        }
+        for cover in [prev, next].into_iter().flatten() {
+            if cover.row >= rows || cover.start_col >= cols {
+                continue;
+            }
+            let end_col = cover.end_col.min(cols);
+            if cover.start_col < end_col {
+                out.push(DirtyRange {
+                    row: cover.row,
+                    start_col: cover.start_col,
+                    end_col,
+                });
+            }
+        }
+    }
+}
+
+/// Resolves the active cursor fill color: theme `palette.cursor` in ordinary mode,
+/// or mode-matched accent color in Vi / Copy mode (`COPY`, `VISUAL`/`V-LINE`, `V-BLOCK`).
+pub(super) fn resolve_cursor_color(
+    palette: &Palette,
+    copy_mode: Option<&CopyModeProjection>,
+) -> Rgba {
+    match copy_mode {
+        None => palette.cursor,
+        Some(cm) => match cm.visual {
+            None => palette.normal[3],
+            Some(CopyModeVisualKind::Character | CopyModeVisualKind::Line) => palette.normal[6],
+            Some(CopyModeVisualKind::Block) => palette.normal[5],
+        },
+    }
+}
+
+/// Computes high-contrast foreground ink for text drawn on top of `fill`.
+/// Mirrors `quick_select_cell_colors`: prefers `palette.background`, then
+/// `palette.foreground`, falling back to dark charcoal or pure white.
+pub(super) fn contrast_ink_for_fill(fill: [f32; 4], palette: &Palette) -> [f32; 4] {
+    let fill_lum = relative_luminance(fill);
+    let bg = palette.background.components();
+    let fg = palette.foreground.components();
+    let bg_contrast = contrast_ratio(fill_lum, relative_luminance(bg));
+    let fg_contrast = contrast_ratio(fill_lum, relative_luminance(fg));
+
+    let ink = if bg_contrast >= fg_contrast && bg_contrast >= 4.5 {
+        bg
+    } else if fg_contrast >= 4.5 {
+        fg
+    } else if fill_lum > 0.35 {
+        [0.067, 0.075, 0.094, 1.0]
+    } else {
+        [1.0, 1.0, 1.0, 1.0]
+    };
+    [ink[0], ink[1], ink[2], 1.0]
+}
+
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn relative_luminance(rgba: [f32; 4]) -> f32 {
+    0.2126 * srgb_to_linear(rgba[0])
+        + 0.7152 * srgb_to_linear(rgba[1])
+        + 0.0722 * srgb_to_linear(rgba[2])
+}
+
+fn contrast_ratio(l1: f32, l2: f32) -> f32 {
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
+}
 
 // ── Cursor ──────────────────────────────────────────────────────
 
@@ -142,8 +242,64 @@ impl Cursor {
     }
 
     pub(crate) fn set_color(&mut self, color: Rgba) {
-        self.color = color;
-        self.dirty = true;
+        if self.color != color {
+            self.color = color;
+            self.dirty = true;
+        }
+    }
+
+    /// Computes reverse-video coverage when a focused solid block cursor is visible.
+    pub(super) fn compute_block_cover(
+        snap: &TerminalSnapshot,
+        preedit_active: bool,
+        blink_visible: bool,
+        focused: bool,
+        fill_color: Rgba,
+        palette: &Palette,
+    ) -> Option<BlockCursorCover> {
+        if !focused
+            || snap.cursor_shape != CursorShape::Block
+            || !should_render_cursor_with_style(
+                snap,
+                blink_visible,
+                preedit_active,
+                focused,
+                UnfocusedCursorStyle::Hidden,
+            )
+            || snap.cursor_y >= snap.rows
+        {
+            return None;
+        }
+        let (start_col, width_cells) = cursor_cell_span(snap, CursorShape::Block);
+        if start_col >= snap.cols {
+            return None;
+        }
+        let end_col = start_col
+            .saturating_add(usize::from(width_cells))
+            .min(snap.cols);
+        Some(BlockCursorCover {
+            row: snap.cursor_y,
+            start_col,
+            end_col,
+            fg_ink: contrast_ink_for_fill(fill_color.components(), palette),
+        })
+    }
+
+    pub(super) fn draws_below_text(&self) -> bool {
+        self.last_cursor
+            .is_some_and(|state| !state.hollow && state.shape == CursorShape::Block)
+    }
+
+    pub(super) fn draw_below_text(&self, pass: &mut wgpu::RenderPass) {
+        if self.draws_below_text() {
+            self.draw(pass);
+        }
+    }
+
+    pub(super) fn draw_above_text(&self, pass: &mut wgpu::RenderPass) {
+        if !self.draws_below_text() {
+            self.draw(pass);
+        }
     }
 
     pub fn set_unfocused_style(&mut self, style: UnfocusedCursorStyle) {
@@ -681,5 +837,130 @@ mod tests {
         let mut oob_row = snap.clone();
         oob_row.cursor_y = oob_row.rows;
         assert_eq!(cursor_cell_span(&oob_row, CursorShape::Block), (2, 1));
+    }
+
+    #[test]
+    fn resolve_cursor_color_matches_copy_mode_submodes() {
+        use super::{CopyModeProjection, CopyModeVisualKind, Palette, resolve_cursor_color};
+        let palette = Palette::default();
+        assert_eq!(resolve_cursor_color(&palette, None), palette.cursor);
+
+        let proj = |visual| CopyModeProjection {
+            visual,
+            cursor_col: 0,
+            cursor_row: 0,
+            pending_count: None,
+            pending_operator: None,
+            cursor_line_1based: 1,
+            total_lines: 1,
+        };
+        assert_eq!(
+            resolve_cursor_color(&palette, Some(&proj(None))),
+            palette.normal[3]
+        );
+        assert_eq!(
+            resolve_cursor_color(&palette, Some(&proj(Some(CopyModeVisualKind::Character)))),
+            palette.normal[6]
+        );
+        assert_eq!(
+            resolve_cursor_color(&palette, Some(&proj(Some(CopyModeVisualKind::Line)))),
+            palette.normal[6]
+        );
+        assert_eq!(
+            resolve_cursor_color(&palette, Some(&proj(Some(CopyModeVisualKind::Block)))),
+            palette.normal[5]
+        );
+    }
+
+    #[test]
+    fn contrast_ink_picks_readable_foreground_for_light_and_dark_cursor_fills() {
+        use super::{Palette, contrast_ink_for_fill, contrast_ratio, relative_luminance};
+        let palette = Palette::default();
+        for fill in [
+            [1.0, 1.0, 1.0, 1.0],
+            [0.95, 0.85, 0.25, 1.0],
+            [0.05, 0.05, 0.08, 1.0],
+            palette.normal[3].components(),
+            palette.normal[6].components(),
+            palette.normal[5].components(),
+        ] {
+            let ink = contrast_ink_for_fill(fill, &palette);
+            let ratio = contrast_ratio(relative_luminance(fill), relative_luminance(ink));
+            assert!(
+                ratio >= 4.5,
+                "expected >= 4.5 contrast for fill {fill:?}, got {ratio} with ink {ink:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn compute_block_cover_handles_wide_cells_non_block_shapes_and_deltas() {
+        use super::{BlockCursorCover, Cursor, DirtyRange, Palette};
+        let palette = Palette::default();
+        let mut t = Terminal::new_headless(3, 6);
+        t.put_str("a界b");
+        let mut snap = t.snapshot();
+        snap.cursor_x = 1;
+        snap.cursor_y = 0;
+        snap.cursor_shape = CursorShape::Block;
+        snap.cursor_visible = true;
+
+        let cover =
+            Cursor::compute_block_cover(&snap, false, true, true, palette.normal[3], &palette)
+                .expect("focused solid block produces cover");
+        assert_eq!(cover.row, 0);
+        assert_eq!(cover.start_col, 1);
+        assert_eq!(cover.end_col, 3);
+        assert!(cover.contains(0, 1) && cover.contains(0, 2) && !cover.contains(0, 3));
+
+        // Unfocused, blinking off, preedit active, Bar, and Underline return None.
+        assert!(
+            Cursor::compute_block_cover(&snap, false, true, false, palette.normal[3], &palette)
+                .is_none()
+        );
+        assert!(
+            Cursor::compute_block_cover(&snap, false, false, true, palette.normal[3], &palette)
+                .is_none()
+        );
+        assert!(
+            Cursor::compute_block_cover(&snap, true, true, true, palette.normal[3], &palette)
+                .is_none()
+        );
+        let mut bar = snap.clone();
+        bar.cursor_shape = CursorShape::Bar;
+        assert!(
+            Cursor::compute_block_cover(&bar, false, true, true, palette.normal[3], &palette)
+                .is_none()
+        );
+        let mut underline = snap.clone();
+        underline.cursor_shape = CursorShape::Underline;
+        assert!(
+            Cursor::compute_block_cover(&underline, false, true, true, palette.normal[3], &palette)
+                .is_none()
+        );
+
+        let moved = BlockCursorCover {
+            row: 1,
+            start_col: 4,
+            end_col: 5,
+            fg_ink: cover.fg_ink,
+        };
+        let mut dirty = Vec::new();
+        BlockCursorCover::push_delta_dirty_ranges(Some(cover), Some(moved), 3, 6, &mut dirty);
+        assert_eq!(
+            dirty,
+            vec![
+                DirtyRange {
+                    row: 0,
+                    start_col: 1,
+                    end_col: 3,
+                },
+                DirtyRange {
+                    row: 1,
+                    start_col: 4,
+                    end_col: 5,
+                },
+            ]
+        );
     }
 }
