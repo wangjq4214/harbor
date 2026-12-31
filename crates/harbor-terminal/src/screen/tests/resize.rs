@@ -162,6 +162,7 @@ fn conpty_resize_keeps_partial_history_line_outside_live_viewport() {
         start_col: 0,
         end_row: screen.history_start() + (screen.scroll_count() + screen.rows()) as u64 - 1,
         end_col: screen.cols() - 1,
+        mode: crate::model::SelectionMode::Linear,
     });
     assert_eq!(text, "abcdefghijkl\n>");
     screen.write_char('x');
@@ -224,6 +225,7 @@ fn partial_erase_rebases_following_soft_wrap_for_copy_and_resize() {
             start_col: 0,
             end_row: 1,
             end_col: 0,
+            mode: crate::model::SelectionMode::Linear,
         }),
         "abe"
     );

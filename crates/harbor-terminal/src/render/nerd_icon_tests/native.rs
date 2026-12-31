@@ -49,6 +49,7 @@ fn nerd_icons_native_overflow_and_retained_overlay_neighbor_updates() {
         start_col: 0,
         end_row: 0,
         end_col: 4,
+        mode: crate::model::SelectionMode::Linear,
     };
     let copied = engine.screen.selected_text(copy_bounds);
     assert_eq!(copied, format!("{ICON}   X"));
@@ -66,6 +67,7 @@ fn nerd_icons_native_overflow_and_retained_overlay_neighbor_updates() {
                     start_col: 1,
                     end_row: 0,
                     end_col: 1,
+                    mode: crate::model::SelectionMode::Linear,
                 })
             }
             _ => {

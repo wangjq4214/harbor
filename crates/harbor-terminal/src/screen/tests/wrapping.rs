@@ -21,6 +21,7 @@ fn selected_text_joins_long_colored_hyperlinked_soft_wraps() {
         start_col: 0,
         end_row: 2,
         end_col: 2,
+        mode: crate::model::SelectionMode::Linear,
     });
 
     assert_eq!(result, "abcdefg");

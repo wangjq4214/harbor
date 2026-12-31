@@ -46,6 +46,7 @@ fn selected_text_copies_wide_glyph_once() {
         start_col: 0,
         end_row: 0,
         end_col: 3,
+        mode: crate::model::SelectionMode::Linear,
     });
     assert_eq!(result, "界BC");
 }
@@ -61,6 +62,7 @@ fn selected_text_omits_generated_wide_edge_padding() {
         start_col: 0,
         end_row: 1,
         end_col: 2,
+        mode: crate::model::SelectionMode::Linear,
     });
 
     assert_eq!(result, "界");
@@ -83,6 +85,7 @@ fn selected_text_fails_closed_for_malformed_wide_state() {
         start_col: 0,
         end_row: 0,
         end_col: 1,
+        mode: crate::model::SelectionMode::Linear,
     });
 
     assert_eq!(result, "");
@@ -753,6 +756,7 @@ fn scrolled_up_wide_viewport_does_not_corrupt_live_ascii_writes() {
         start_col: 0,
         end_row: live_gen,
         end_col: msg.len() - 1,
+        mode: crate::model::SelectionMode::Linear,
     });
     assert_eq!(copied, msg);
 }
@@ -799,6 +803,7 @@ fn scrolled_up_ascii_viewport_does_not_orphan_live_wide_cells() {
             start_col: 0,
             end_row: live_gen,
             end_col: 3,
+            mode: crate::model::SelectionMode::Linear,
         }),
         "A  B"
     );

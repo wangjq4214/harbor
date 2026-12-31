@@ -16,7 +16,7 @@ use crate::scrollbar_geometry::{
     ScrollbarHit, ScrollbarMetrics, hit_test_metrics_with_marks, offset_for_thumb_metrics,
 };
 use crate::selection_model::{AutoScroll, GenPos, SelectionModel, SelectionOutcome};
-use crate::snapshot::SelectionBounds;
+use crate::snapshot::{SelectionBounds, SelectionMode};
 use std::time::Instant;
 
 #[derive(Debug, PartialEq)]
@@ -597,37 +597,48 @@ impl PointerInteraction {
         }
 
         let cell = self.pixel_to_cell_in_screen(event.position, screen, viewport);
+        let selection_mode = if event.modifiers.alt {
+            SelectionMode::Block
+        } else {
+            SelectionMode::Linear
+        };
         let was_visible = self.selection.has_selection() && !self.selection.is_range_empty();
         let snapshot = screen.terminal_snapshot();
-        let hyperlink = screen
-            .cell_at_generation(cell.generation, cell.col)
-            .and_then(|pressed_cell| {
-                pressed_cell
-                    .hyperlink()
-                    .map(|hyperlink| HyperlinkPress::Osc8 {
-                        cell,
-                        hyperlink,
-                        pressed_cell: pressed_cell.clone(),
-                    })
-            })
-            .or_else(|| {
-                if !event.modifiers.ctrl {
-                    return None;
-                }
-                let (row, col) = crate::ext::visible_cell_at_position(
-                    event.position,
-                    self.input_scale,
-                    snapshot.rows,
-                    snapshot.cols,
-                    viewport,
-                )?;
-                let matched = crate::ext::implicit_url_at(&snapshot, row, col)?;
-                Some(HyperlinkPress::ImplicitUrl {
-                    url: matched.url,
-                    view_start_generation: snapshot.view_start_generation(),
+        let hyperlink = if selection_mode == SelectionMode::Block {
+            None
+        } else {
+            screen
+                .cell_at_generation(cell.generation, cell.col)
+                .and_then(|pressed_cell| {
+                    pressed_cell
+                        .hyperlink()
+                        .map(|hyperlink| HyperlinkPress::Osc8 {
+                            cell,
+                            hyperlink,
+                            pressed_cell: pressed_cell.clone(),
+                        })
                 })
-            });
-        let outcome = self.selection.press(cell, now, &snapshot);
+                .or_else(|| {
+                    if !event.modifiers.ctrl {
+                        return None;
+                    }
+                    let (row, col) = crate::ext::visible_cell_at_position(
+                        event.position,
+                        self.input_scale,
+                        snapshot.rows,
+                        snapshot.cols,
+                        viewport,
+                    )?;
+                    let matched = crate::ext::implicit_url_at(&snapshot, row, col)?;
+                    Some(HyperlinkPress::ImplicitUrl {
+                        url: matched.url,
+                        view_start_generation: snapshot.view_start_generation(),
+                    })
+                })
+        };
+        let outcome = self
+            .selection
+            .press_with_mode(cell, now, &snapshot, selection_mode);
         let _ = self.commit_selection(screen);
         let is_visible = !self.selection.is_range_empty();
         self.capture.active = Some(ActivePointer::Selection {
@@ -947,6 +958,7 @@ mod tests {
             start_col: 1,
             end_row: 0,
             end_col: 4,
+            mode: crate::model::SelectionMode::Linear,
         });
         let drag_revision = pointer.mutation_revision();
         let prepared_pointer = pointer.prepare_resize(&prepared_screen);
@@ -1174,6 +1186,7 @@ mod tests {
                 start_col: 1,
                 end_row: 0,
                 end_col: 6,
+                mode: crate::model::SelectionMode::Linear,
             })
         );
     }
@@ -1229,6 +1242,7 @@ mod tests {
                 start_col: 0,
                 end_row: 0,
                 end_col: 9,
+                mode: crate::model::SelectionMode::Linear,
             })
         );
         assert!(pointer.has_non_empty_selection());
@@ -1257,6 +1271,7 @@ mod tests {
                 start_col: 0,
                 end_row: 0,
                 end_col: 9,
+                mode: crate::model::SelectionMode::Linear,
             })
         );
     }
@@ -1647,6 +1662,100 @@ mod tests {
             ))
             .expect("vt mouse event handled");
         assert_eq!(outcome.hyperlink_activation, None);
+    }
+
+    fn alt_modifiers() -> crate::input::TerminalModifiers {
+        crate::input::TerminalModifiers {
+            alt: true,
+            ..crate::input::TerminalModifiers::default()
+        }
+    }
+
+    #[test]
+    fn alt_left_down_latches_block_mode_through_alt_release_and_suppresses_hyperlinks() {
+        let mut screen = Screen::new(3, 24);
+        screen.open_hyperlink("https://override.test".to_owned(), None);
+        for ch in "https://text.test".chars() {
+            screen.write_char(ch);
+        }
+        screen.close_hyperlink();
+
+        let mut pointer = PointerInteraction::new();
+        pointer.set_viewport(viewport());
+        let now = Instant::now();
+
+        // Alt+left-down on an OSC 8 link latches Block mode.
+        pointer.handle_pointer(
+            &mut screen,
+            pointer_event((15.0, 1.0), TerminalPointerPhase::Down, 1)
+                .with_modifiers(alt_modifiers()),
+            now,
+        );
+        // Releasing Alt mid-drag keeps Block mode active.
+        pointer.handle_pointer(
+            &mut screen,
+            pointer_event((55.0, 41.0), TerminalPointerPhase::Move, 1),
+            now,
+        );
+        assert_eq!(pointer.bounds(), Some(SelectionBounds::block(0, 1, 2, 5)));
+
+        let released = pointer.handle_pointer(
+            &mut screen,
+            pointer_event((55.0, 41.0), TerminalPointerPhase::Up, 1),
+            now,
+        );
+        assert_eq!(released.hyperlink_activation, None);
+        assert_eq!(pointer.bounds(), Some(SelectionBounds::block(0, 1, 2, 5)));
+
+        // Alt+click without drag also suppresses hyperlink activation and clears selection.
+        let gap = std::time::Duration::from_secs(1);
+        pointer.handle_pointer(
+            &mut screen,
+            pointer_event((15.0, 1.0), TerminalPointerPhase::Down, 2)
+                .with_modifiers(alt_modifiers()),
+            now + gap,
+        );
+        let clicked = pointer.handle_pointer(
+            &mut screen,
+            pointer_event((15.0, 1.0), TerminalPointerPhase::Up, 2).with_modifiers(alt_modifiers()),
+            now + gap,
+        );
+        assert_eq!(clicked.hyperlink_activation, None);
+        assert_eq!(pointer.bounds(), None);
+    }
+
+    #[test]
+    fn vt_mouse_reporting_takes_precedence_over_alt_drag_block_selection() {
+        let mut terminal =
+            crate::Terminal::new_headless_with_io(3, 24, std::io::empty(), std::io::sink(), || {
+                true
+            });
+        terminal.put_str("\x1b[?1000hhello world\r\nsecond line");
+        let metrics = crate::render::TextMetrics {
+            cell_width: 10.0,
+            line_height: 20.0,
+            ascent: 16.0,
+            underline_position: 18.0,
+            underline_thickness: 1.0,
+            strikethrough_position: 10.0,
+            strikethrough_thickness: 1.0,
+        };
+        let target = crate::render::RenderTarget::new((0.0, 0.0), (240, 60), (240, 60));
+        terminal.set_input_geometry(target, &metrics);
+
+        let _ = terminal.handle_event_with_outcome(crate::input::TerminalEvent::Pointer(
+            pointer_event((15.0, 1.0), TerminalPointerPhase::Down, 1)
+                .with_modifiers(alt_modifiers()),
+        ));
+        let _ = terminal.handle_event_with_outcome(crate::input::TerminalEvent::Pointer(
+            pointer_event((55.0, 21.0), TerminalPointerPhase::Move, 1)
+                .with_modifiers(alt_modifiers()),
+        ));
+        let _ = terminal.handle_event_with_outcome(crate::input::TerminalEvent::Pointer(
+            pointer_event((55.0, 21.0), TerminalPointerPhase::Up, 1)
+                .with_modifiers(alt_modifiers()),
+        ));
+        assert_eq!(terminal.pointer.bounds(), None);
     }
 }
 

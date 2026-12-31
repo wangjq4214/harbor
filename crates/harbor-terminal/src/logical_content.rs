@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::model::SelectionBounds;
+use crate::model::{SelectionBounds, SelectionMode};
 use crate::normal_buf::{CellState, LogicalLineId, NormalBuf, RetainedRow};
 use crate::screen::Cell;
 
@@ -575,6 +575,9 @@ pub(crate) fn selected_text(
     normal: &NormalBuf,
     bounds: SelectionBounds,
 ) -> Result<String, DecodeError> {
+    if bounds.mode == SelectionMode::Block {
+        return selected_block_text(normal, bounds);
+    }
     if (bounds.start_row, bounds.start_col) > (bounds.end_row, bounds.end_col) {
         return Ok(String::new());
     }
@@ -624,6 +627,56 @@ pub(crate) fn selected_text(
     Ok(text)
 }
 
+fn selected_block_text(normal: &NormalBuf, bounds: SelectionBounds) -> Result<String, DecodeError> {
+    if bounds.start_row > bounds.end_row || bounds.start_col > bounds.end_col {
+        return Ok(String::new());
+    }
+
+    let retained_count = normal.scroll_count() + normal.rows();
+    if retained_count == 0 {
+        visit(normal, |_| Ok(()))?;
+        return Ok(String::new());
+    }
+    let first_generation = normal.history_start();
+    let last_generation = first_generation + retained_count as u64 - 1;
+    let selected_start = bounds.start_row.max(first_generation);
+    let selected_end = bounds.end_row.min(last_generation);
+    let last_col = normal.cols().saturating_sub(1);
+    let left_col = bounds.start_col;
+    let right_col = bounds.end_col.min(last_col);
+    if selected_start > selected_end || left_col > right_col {
+        // Visit the complete stream: corruption outside the selection must still fail.
+        visit(normal, |_| Ok(()))?;
+        return Ok(String::new());
+    }
+
+    let mut row_texts = vec![String::new(); (selected_end - selected_start + 1) as usize];
+    // Visit the complete stream: corruption outside the selection must still fail.
+    visit(normal, |atom| {
+        if let LogicalAtom::Glyph {
+            source_span, glyph, ..
+        } = atom
+            && source_span.generation >= selected_start
+            && source_span.generation <= selected_end
+            && source_span.start_col >= left_col
+            && source_span.start_col <= right_col
+        {
+            row_texts[(source_span.generation - selected_start) as usize]
+                .push_str(&glyph.cell.raw_text());
+        }
+        Ok(())
+    })?;
+
+    let mut text = String::new();
+    for (idx, row) in row_texts.iter().enumerate() {
+        if idx > 0 {
+            text.push('\n');
+        }
+        text.push_str(row.trim_end_matches(' '));
+    }
+    Ok(text)
+}
+
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU32;
@@ -658,6 +711,7 @@ mod tests {
                 start_col: 0,
                 end_row: 1,
                 end_col: 3,
+                mode: crate::model::SelectionMode::Linear,
             };
             assert_eq!(
                 selected_text(&normal, bounds).unwrap_err(),
@@ -701,6 +755,7 @@ mod tests {
             start_col: 0,
             end_row: 1,
             end_col: 3,
+            mode: crate::model::SelectionMode::Linear,
         };
         assert_eq!(selected_text(&normal, bounds).unwrap(), "a\u{301} b");
     }
@@ -918,6 +973,7 @@ mod tests {
                 start_col: 0,
                 end_row: 0,
                 end_col: 0,
+                mode: crate::model::SelectionMode::Linear,
             };
             let (text, stats) = measure(|| selected_text(&normal, bounds).unwrap());
             assert_eq!(text, "x");
@@ -1009,18 +1065,21 @@ mod tests {
             start_col: 0,
             end_row: 0,
             end_col: 0,
+            mode: crate::model::SelectionMode::Linear,
         };
         let continuation_only = SelectionBounds {
             start_row: 0,
             start_col: 1,
             end_row: 0,
             end_col: 1,
+            mode: crate::model::SelectionMode::Linear,
         };
         let all_rows = SelectionBounds {
             start_row: 0,
             start_col: 0,
             end_row: 2,
             end_col: 2,
+            mode: crate::model::SelectionMode::Linear,
         };
 
         assert_eq!(selected_text(&normal, lead_only).unwrap(), "界");
@@ -1051,11 +1110,180 @@ mod tests {
                 start_col: 0,
                 end_row: first,
                 end_col: 1,
+                mode: crate::model::SelectionMode::Linear,
             },
         )
         .unwrap();
 
         assert_eq!(first, 1);
         assert_eq!(text, "Z");
+    }
+
+    #[test]
+    fn block_selected_text_preserves_internal_spaces_trims_trailing_and_splits_wrapped_rows() {
+        let mut normal = NormalBuf::new(4, 10);
+        // Row 0: "  a b     " (cols 0..=9)
+        for (col, ch) in "  a b     ".chars().enumerate() {
+            normal.write_meaningful_cell(
+                0,
+                col,
+                Cell {
+                    ch,
+                    ..Cell::default()
+                },
+            );
+        }
+        // Row 1: short row "hi"
+        for (col, ch) in "hi".chars().enumerate() {
+            normal.write_meaningful_cell(
+                1,
+                col,
+                Cell {
+                    ch,
+                    ..Cell::default()
+                },
+            );
+        }
+        // Row 2: soft-wrapped continuation of row 1 "0123456789"
+        let source = normal.live_row_metadata(1);
+        for (col, ch) in "0123456789".chars().enumerate() {
+            normal.write_meaningful_cell(
+                2,
+                col,
+                Cell {
+                    ch,
+                    ..Cell::default()
+                },
+            );
+        }
+        normal.continue_logical_line(2, source, normal.live_row_logical_atom_count(1));
+        // Row 3: "  x   y   "
+        for (col, ch) in "  x   y   ".chars().enumerate() {
+            normal.write_meaningful_cell(
+                3,
+                col,
+                Cell {
+                    ch,
+                    ..Cell::default()
+                },
+            );
+        }
+
+        let bounds = SelectionBounds::block(0, 1, 3, 6);
+        assert_eq!(
+            selected_text(&normal, bounds).unwrap(),
+            " a b\ni\n123456\n x   y"
+        );
+    }
+
+    #[test]
+    fn block_selected_text_uses_lead_cell_inclusion_for_wide_chars_and_emoji() {
+        let mut normal = NormalBuf::new(2, 6);
+        // Row 0: "a界b😀" -> col0:'a', col1..=2:'界', col3:'b', col4..=5:'😀'
+        normal.write_meaningful_cell(
+            0,
+            0,
+            Cell {
+                ch: 'a',
+                ..Cell::default()
+            },
+        );
+        normal.write_meaningful_cell(
+            0,
+            1,
+            Cell {
+                ch: '界',
+                ..Cell::default()
+            },
+        );
+        normal.write_meaningful_cell(
+            0,
+            2,
+            Cell {
+                wide_continuation: true,
+                ..Cell::default()
+            },
+        );
+        normal.write_meaningful_cell(
+            0,
+            3,
+            Cell {
+                ch: 'b',
+                ..Cell::default()
+            },
+        );
+        normal.write_meaningful_cell(
+            0,
+            4,
+            Cell {
+                ch: '😀',
+                ..Cell::default()
+            },
+        );
+        normal.write_meaningful_cell(
+            0,
+            5,
+            Cell {
+                wide_continuation: true,
+                ..Cell::default()
+            },
+        );
+        // Row 1: "012345"
+        for (col, ch) in "012345".chars().enumerate() {
+            normal.write_meaningful_cell(
+                1,
+                col,
+                Cell {
+                    ch,
+                    ..Cell::default()
+                },
+            );
+        }
+
+        // Left edge cuts continuation of '界' (col 2): excluded.
+        // Right edge hits lead of '😀' (col 4): included.
+        let bounds = SelectionBounds::block(0, 2, 1, 4);
+        assert_eq!(selected_text(&normal, bounds).unwrap(), "b😀\n234");
+    }
+
+    #[test]
+    fn block_selection_validates_corruption_outside_bounds_without_partial_success() {
+        let mut normal = NormalBuf::new(3, 4);
+        normal.write_meaningful_cell(
+            1,
+            0,
+            Cell {
+                ch: 'x',
+                ..Cell::default()
+            },
+        );
+        normal.write_meaningful_cell(
+            2,
+            0,
+            Cell {
+                ch: '界',
+                ..Cell::default()
+            },
+        );
+
+        let bounds = SelectionBounds::block(0, 0, 1, 2);
+        assert_eq!(
+            selected_text(&normal, bounds).unwrap_err(),
+            DecodeError {
+                generation: 2,
+                column: 0,
+                kind: DecodeErrorKind::MissingWideContinuation,
+            }
+        );
+
+        let out_of_range = SelectionBounds::block(8, 0, 9, 2);
+        assert_eq!(
+            selected_text(&normal, out_of_range).unwrap_err(),
+            DecodeError {
+                generation: 2,
+                column: 0,
+                kind: DecodeErrorKind::MissingWideContinuation,
+            }
+        );
     }
 }

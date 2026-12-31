@@ -52,6 +52,7 @@ fn width_round_trip_discards_ordinary_tail_but_preserves_cjk_and_hard_breaks() {
             start_col: 0,
             end_row: screen.history_start() + retained_rows as u64 - 1,
             end_col: screen.cols() - 1,
+            mode: crate::model::SelectionMode::Linear,
         })
     }
 

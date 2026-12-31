@@ -1,4 +1,4 @@
-use crate::model::{DirtyRange, SelectionBounds, TerminalSnapshot};
+use crate::model::{DirtyRange, SelectionBounds, SelectionMode, TerminalSnapshot};
 use harbor_config::Rgba;
 use std::sync::Arc;
 
@@ -13,6 +13,7 @@ pub struct VisibleSelection {
     pub end_row: usize,
     pub end_col: usize,
     pub cols: usize,
+    pub mode: SelectionMode,
 }
 
 impl VisibleSelection {
@@ -31,25 +32,37 @@ impl VisibleSelection {
         let start_row = (loop_start - view_start) as usize;
         let end_row = (loop_end - view_start) as usize;
         let max_col = snap.cols - 1;
-        let start_col = if loop_start == bounds.start_row {
-            bounds.start_col.min(max_col)
-        } else {
-            0
+        let (start_col, end_col) = match bounds.mode {
+            SelectionMode::Linear => {
+                let start_col = if loop_start == bounds.start_row {
+                    bounds.start_col.min(max_col)
+                } else {
+                    0
+                };
+                let end_col = if loop_end == bounds.end_row {
+                    bounds.end_col.min(max_col)
+                } else {
+                    max_col
+                };
+                if start_row == end_row && start_col > end_col {
+                    return None;
+                }
+                (start_col, end_col)
+            }
+            SelectionMode::Block => {
+                if bounds.start_col > max_col || bounds.start_col > bounds.end_col {
+                    return None;
+                }
+                (bounds.start_col, bounds.end_col.min(max_col))
+            }
         };
-        let end_col = if loop_end == bounds.end_row {
-            bounds.end_col.min(max_col)
-        } else {
-            max_col
-        };
-        if start_row == end_row && start_col > end_col {
-            return None;
-        }
         Some(Self {
             start_row,
             start_col,
             end_row,
             end_col,
             cols: snap.cols,
+            mode: bounds.mode,
         })
     }
 
@@ -57,15 +70,21 @@ impl VisibleSelection {
         if row < self.start_row || row > self.end_row || self.cols == 0 {
             return None;
         }
-        let col_start = if row == self.start_row {
-            self.start_col
-        } else {
-            0
-        };
-        let col_end = if row == self.end_row {
-            self.end_col
-        } else {
-            self.cols - 1
+        let (col_start, col_end) = match self.mode {
+            SelectionMode::Linear => {
+                let col_start = if row == self.start_row {
+                    self.start_col
+                } else {
+                    0
+                };
+                let col_end = if row == self.end_row {
+                    self.end_col
+                } else {
+                    self.cols - 1
+                };
+                (col_start, col_end)
+            }
+            SelectionMode::Block => (self.start_col, self.end_col.min(self.cols - 1)),
         };
         (col_start <= col_end).then_some((col_start, col_end))
     }
@@ -323,6 +342,7 @@ mod tests {
                 start_col: 2,
                 end_row: 1,
                 end_col: 4,
+                mode: crate::model::SelectionMode::Linear,
             },
         );
 
@@ -351,6 +371,7 @@ mod tests {
                 start_col: 5,
                 end_row: 2,
                 end_col: 2,
+                mode: crate::model::SelectionMode::Linear,
             },
         );
 
@@ -379,6 +400,7 @@ mod tests {
                 start_col: 4,
                 end_row: view_start + 1,
                 end_col: 2,
+                mode: crate::model::SelectionMode::Linear,
             },
         );
         assert_eq!(partial.len(), 2 * 6);
@@ -393,6 +415,7 @@ mod tests {
                 start_col: 0,
                 end_row: view_start - 1,
                 end_col: 7,
+                mode: crate::model::SelectionMode::Linear,
             },
         );
         assert!(above.is_empty());
@@ -407,6 +430,7 @@ mod tests {
                 start_col: 0,
                 end_row: view_start + snap.rows as u64 + 1,
                 end_col: 3,
+                mode: crate::model::SelectionMode::Linear,
             },
         );
         assert!(below.is_empty());
@@ -420,6 +444,7 @@ mod tests {
             end_row: 2,
             end_col: 4,
             cols: 8,
+            mode: SelectionMode::Linear,
         });
         let next = Some(VisibleSelection {
             start_row: 1,
@@ -427,6 +452,7 @@ mod tests {
             end_row: 2,
             end_col: 6,
             cols: 8,
+            mode: SelectionMode::Linear,
         });
         let mut out = Vec::new();
         VisibleSelection::push_delta_dirty_ranges(prev, next, 4, 8, &mut out);
@@ -454,6 +480,65 @@ mod tests {
                     row: 2,
                     start_col: 0,
                     end_col: 7,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn block_visible_selection_emits_uniform_row_ranges_clamps_and_deltas() {
+        let terminal = Terminal::new_headless(4, 8);
+        let snap = terminal.screen().terminal_snapshot();
+        let color = Rgba::from_rgb8(0x10, 0x20, 0x30);
+
+        let visible =
+            VisibleSelection::from_snapshot(&snap, SelectionBounds::block(1, 2, 3, 5)).unwrap();
+        assert_eq!(visible.row_col_range(0), None);
+        assert_eq!(visible.row_col_range(1), Some((2, 5)));
+        assert_eq!(visible.row_col_range(2), Some((2, 5)));
+        assert_eq!(visible.row_col_range(3), Some((2, 5)));
+        assert!(visible.contains(2, 2));
+        assert!(visible.contains(2, 5));
+        assert!(!visible.contains(2, 1));
+        assert!(!visible.contains(2, 6));
+
+        let verts = build_selection_vertices_from_visible(color, visible, &viewport());
+        assert_eq!(verts.len(), 3 * 6);
+
+        // Starting past the last visible column returns None rather than clamping to max_col.
+        assert_eq!(
+            VisibleSelection::from_snapshot(&snap, SelectionBounds::block(0, 8, 2, 10)),
+            None
+        );
+
+        // Right-edge overflow clamps end_col to cols - 1.
+        let clamped =
+            VisibleSelection::from_snapshot(&snap, SelectionBounds::block(0, 5, 1, 20)).unwrap();
+        assert_eq!(clamped.row_col_range(0), Some((5, 7)));
+        assert_eq!(clamped.row_col_range(1), Some((5, 7)));
+
+        // Delta dirty ranges emit only newly covered columns on each row.
+        let wider =
+            VisibleSelection::from_snapshot(&snap, SelectionBounds::block(1, 2, 3, 7)).unwrap();
+        let mut out = Vec::new();
+        VisibleSelection::push_delta_dirty_ranges(Some(visible), Some(wider), 4, 8, &mut out);
+        assert_eq!(
+            out,
+            vec![
+                DirtyRange {
+                    row: 1,
+                    start_col: 6,
+                    end_col: 8,
+                },
+                DirtyRange {
+                    row: 2,
+                    start_col: 6,
+                    end_col: 8,
+                },
+                DirtyRange {
+                    row: 3,
+                    start_col: 6,
+                    end_col: 8,
                 },
             ]
         );

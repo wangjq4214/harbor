@@ -51,7 +51,8 @@ fn combining_utf8_split_across_reads_extends_base_and_dirties_it() {
             start_row: 0,
             start_col: 0,
             end_row: 0,
-            end_col: 2
+            end_col: 2,
+            mode: crate::model::SelectionMode::Linear,
         }),
         "abc\u{0301}"
     );
@@ -138,6 +139,7 @@ fn emoji_sequences_preserve_width_copy_and_dirty_across_split_reads() {
             start_col: 0,
             end_row: 0,
             end_col: 4,
+            mode: crate::model::SelectionMode::Linear,
         }),
         "♥♥️👩‍💻"
     );
@@ -167,6 +169,7 @@ fn selector_promotes_at_right_edge_without_splitting_or_losing_style() {
             start_col: 0,
             end_row: 1,
             end_col: 1,
+            mode: crate::model::SelectionMode::Linear,
         }),
         "abc♥️"
     );
@@ -198,6 +201,7 @@ fn no_wrap_edge_promotes_sequence_across_fragmented_input() {
                     start_col: 0,
                     end_row: 1,
                     end_col: 1,
+                    mode: crate::model::SelectionMode::Linear,
                 }),
                 format!("abc{sequence}")
             );
@@ -256,6 +260,7 @@ fn no_wrap_edge_promotion_preserves_anchor_metadata_damage_and_reflow() {
             end_row: screen.history_start() + screen.scroll_count() as u64 + screen.rows() as u64
                 - 1,
             end_col: screen.cols() - 1,
+            mode: crate::model::SelectionMode::Linear,
         });
         assert!(copied.starts_with("abc♥️"), "{copied:?}");
     }
@@ -365,6 +370,7 @@ fn insert_mode_promotion_keeps_the_neighboring_atom() {
             start_col: 0,
             end_row: 0,
             end_col: 3,
+            mode: crate::model::SelectionMode::Linear,
         }),
         "a♥️X"
     );
@@ -390,6 +396,7 @@ fn joined_emoji_survives_reflow_and_whole_unit_erase() {
         start_col: 0,
         end_row: screen.history_start() + 2,
         end_col: screen.cols() - 1,
+        mode: crate::model::SelectionMode::Linear,
     });
     assert!(copied.contains("👩‍💻"), "reflowed copy: {copied:?}");
     parser.put_bytes(&mut screen, b"\r\x1b[3G\x1b[2X");
@@ -441,6 +448,7 @@ fn insert_before_combined_wide_unit_preserves_atomic_text_and_style() {
             start_col: 0,
             end_row: 0,
             end_col: 6,
+            mode: crate::model::SelectionMode::Linear,
         }),
         "ab 界\u{0301}z"
     );
@@ -459,7 +467,8 @@ fn isolated_mark_is_cued_but_copies_only_source_and_erases_whole_unit() {
             start_row: 0,
             start_col: 0,
             end_row: 0,
-            end_col: 0
+            end_col: 0,
+            mode: crate::model::SelectionMode::Linear,
         }),
         "\u{0301}"
     );
@@ -490,7 +499,8 @@ fn combining_unit_survives_primary_reflow_and_alternate_rectangular_resize() {
                 start_row: screen.history_start(),
                 start_col: 0,
                 end_row: screen.history_start() + 1,
-                end_col: 4
+                end_col: 4,
+                mode: crate::model::SelectionMode::Linear,
             })
             .contains("界\u{0301}")
     );
@@ -517,7 +527,8 @@ fn overwrite_and_erase_do_not_leave_detached_marks() {
             start_row: 0,
             start_col: 0,
             end_row: 0,
-            end_col: 2
+            end_col: 2,
+            mode: crate::model::SelectionMode::Linear,
         }),
         "Z界\u{0301}"
     );
@@ -528,7 +539,8 @@ fn overwrite_and_erase_do_not_leave_detached_marks() {
             start_row: 0,
             start_col: 0,
             end_row: 0,
-            end_col: 3
+            end_col: 3,
+            mode: crate::model::SelectionMode::Linear,
         }),
         "Z"
     );

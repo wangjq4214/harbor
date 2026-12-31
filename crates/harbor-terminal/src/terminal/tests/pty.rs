@@ -28,6 +28,7 @@ fn live_conpty_rapid_resize_preserves_history_and_prompt() {
             start_col: 0,
             end_row: s.history_start() + (s.scroll_count() + s.rows()) as u64 - 1,
             end_col: s.cols() - 1,
+            mode: crate::model::SelectionMode::Linear,
         })
     };
     let deadline = Instant::now() + std::time::Duration::from_secs(10);
@@ -246,6 +247,7 @@ fn live_conpty_resize_barrier_resumes_output() {
             start_col: 0,
             end_row: screen.history_start() + retained_rows as u64 - 1,
             end_col: screen.cols() - 1,
+            mode: crate::model::SelectionMode::Linear,
         });
         if text.contains("HARBOR_BARRIER_RESUMED") {
             break;

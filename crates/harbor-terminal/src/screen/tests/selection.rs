@@ -11,6 +11,7 @@ fn selected_text_single_row() {
         start_col: 0,
         end_row: 1,
         end_col: 10,
+        mode: crate::model::SelectionMode::Linear,
     });
     assert_eq!(result, "hello world");
 }
@@ -29,6 +30,7 @@ fn selected_text_multi_row() {
         start_col: 0,
         end_row: 1,
         end_col: 0,
+        mode: crate::model::SelectionMode::Linear,
     });
     assert_eq!(result, "ab\nc");
 }
@@ -45,6 +47,7 @@ fn selected_text_preserves_meaningful_trailing_whitespace() {
         start_col: 0,
         end_row: 1,
         end_col: 1,
+        mode: crate::model::SelectionMode::Linear,
     });
     assert_eq!(result, "a  \nb");
 }
@@ -57,6 +60,7 @@ fn selected_text_empty_selection() {
         start_col: 2,
         end_row: 1,
         end_col: 1,
+        mode: crate::model::SelectionMode::Linear,
     });
     assert_eq!(result, "");
 }
@@ -74,6 +78,7 @@ fn selected_text_pending_wrap_does_not_invent_a_row_boundary() {
         start_col: 0,
         end_row: 0,
         end_col: 2,
+        mode: crate::model::SelectionMode::Linear,
     });
 
     assert_eq!(result, "abc");
@@ -92,6 +97,7 @@ fn selected_text_retains_combining_and_presentation_scalars() {
         start_col: 0,
         end_row: 0,
         end_col: 2,
+        mode: crate::model::SelectionMode::Linear,
     });
 
     assert_eq!(result, "a\u{0301}\u{fe0f}\u{200d}");
@@ -124,6 +130,7 @@ fn selected_text_across_scrollback_generations() {
             start_col: 0,
             end_row,
             end_col: 0,
+            mode: crate::model::SelectionMode::Linear,
         });
         assert_eq!(result, expected, "{case}");
     }
@@ -154,6 +161,7 @@ fn selected_text_evicted_generation_skipped() {
         start_col: 0,
         end_row: 0,
         end_col: 0,
+        mode: crate::model::SelectionMode::Linear,
     });
     assert_eq!(
         result, "",
@@ -169,6 +177,7 @@ fn selected_text_evicted_generation_skipped() {
         start_col: 0,
         end_row: current_gen,
         end_col: 0,
+        mode: crate::model::SelectionMode::Linear,
     });
     assert_eq!(result, "N", "current visible gen after eviction");
 }
@@ -205,6 +214,7 @@ fn selected_text_evicted_start_clamped_no_blank_lines() {
         start_col: 0,
         end_row: 1,
         end_col: 0,
+        mode: crate::model::SelectionMode::Linear,
     });
     // Must NOT have leading blank lines from billions of evicted generations.
     assert_eq!(

@@ -409,6 +409,7 @@ fn budgeted_drain_does_not_commit_before_all_old_bytes_or_lose_ack_only_progress
                 + (terminal.screen().scroll_count() + terminal.screen().rows()) as u64
                 - 1,
             end_col: terminal.screen().cols() - 1,
+            mode: crate::model::SelectionMode::Linear,
         });
     assert_eq!(
         text.chars().filter(|ch| *ch == 'a').count(),

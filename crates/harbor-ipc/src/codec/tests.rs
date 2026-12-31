@@ -572,7 +572,7 @@ fn client_and_server_messages_round_trip_all_variants() {
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::input::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 29);
+    assert_eq!(crate::PROTOCOL_VERSION, 30);
 
     for progress in [
         ProgressState::Hidden,
@@ -915,4 +915,21 @@ fn config_types_and_pane_geometry_preserve_v29_wire_layout() {
     let (roundtrip_target, roundtrip_metrics): (RenderTarget, TextMetrics) = dto.into();
     assert_eq!(roundtrip_target, target);
     assert_eq!(roundtrip_metrics, metrics);
+}
+
+#[test]
+fn selection_bounds_round_trips_linear_and_block_modes() {
+    use harbor_terminal::snapshot::SelectionBounds;
+
+    for bounds in [
+        SelectionBounds::linear(1, 2, 4, 9),
+        SelectionBounds::block(3, 5, 8, 12),
+    ] {
+        let mut buf = Vec::new();
+        bounds.encode(&mut buf).unwrap();
+        let mut cursor = Cursor::new(&buf);
+        let decoded = SelectionBounds::decode(&mut cursor).unwrap();
+        assert_eq!(decoded, bounds);
+        assert_eq!(cursor.remaining(), 0);
+    }
 }

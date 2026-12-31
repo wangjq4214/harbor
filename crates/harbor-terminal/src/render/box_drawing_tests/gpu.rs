@@ -433,6 +433,7 @@ fn gpu_box_scalar_suppression_suffix_preedit_and_font_resource_replacement() {
         start_col: 0,
         end_row: 0,
         end_col: 1,
+        mode: crate::model::SelectionMode::Linear,
     });
     assert_eq!(copy, "─\u{301}╬");
 

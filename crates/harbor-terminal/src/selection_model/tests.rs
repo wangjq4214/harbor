@@ -1271,3 +1271,145 @@ fn smart_double_click_drag_preserves_initial_semantic_token_forward_and_backward
         r"cd D:\Code\harbor"
     );
 }
+
+#[test]
+fn block_selection_normalizes_all_four_drag_directions() {
+    let screen = test_screen(4, 10);
+    let snapshot = screen.terminal_snapshot();
+    let now = Instant::now();
+    let expected = Some(SelectionBounds::block(1, 2, 3, 6));
+
+    for (anchor, cursor) in [
+        ((1, 2), (3, 6)), // top-left -> bottom-right
+        ((3, 6), (1, 2)), // bottom-right -> top-left
+        ((1, 6), (3, 2)), // top-right -> bottom-left
+        ((3, 2), (1, 6)), // bottom-left -> top-right
+    ] {
+        let mut model = SelectionModel::new();
+        assert_eq!(
+            model.press_with_mode(anchor, now, &snapshot, SelectionMode::Block),
+            SelectionOutcome::DragActive
+        );
+        model.drag_to(cursor, &snapshot);
+        assert_eq!(model.mode(), SelectionMode::Block);
+        assert_eq!(model.bounds(), expected);
+        assert_eq!(model.release(), SelectionOutcome::DragEnded);
+        assert_eq!(model.bounds(), expected);
+        assert_eq!(model.mode(), SelectionMode::Block);
+    }
+}
+
+#[test]
+fn block_selection_suppresses_click_chains_and_clears_empty_click() {
+    let screen = screen_with_written_line(20, 2, "hello world");
+    let snapshot = screen.terminal_snapshot();
+    let now = Instant::now();
+    let mut model = SelectionModel::new();
+
+    model.press_with_mode((0, 2), now, &snapshot, SelectionMode::Block);
+    model.release();
+    assert!(!model.has_selection());
+    assert_eq!(model.mode(), SelectionMode::Block);
+
+    // Rapid second and third Alt+clicks must not escalate to word or line selection.
+    model.press_with_mode(
+        (0, 2),
+        now + Duration::from_millis(50),
+        &snapshot,
+        SelectionMode::Block,
+    );
+    assert_eq!(model.bounds(), Some(SelectionBounds::block(0, 2, 0, 2)));
+    assert!(model.is_range_empty());
+    model.release();
+    assert!(!model.has_selection());
+
+    model.press_with_mode(
+        (0, 2),
+        now + Duration::from_millis(100),
+        &snapshot,
+        SelectionMode::Block,
+    );
+    assert_eq!(model.bounds(), Some(SelectionBounds::block(0, 2, 0, 2)));
+    assert!(model.is_range_empty());
+    model.release();
+    assert!(!model.has_selection());
+}
+
+#[test]
+fn block_selection_reconciles_on_scrollback_clears_on_eviction_and_resize() {
+    let mut screen = Screen::new(3, 10);
+    for (row, text) in ["0123456789", "abcdefghij", "ABCDEFGHIJ"]
+        .into_iter()
+        .enumerate()
+    {
+        for (col, ch) in text.chars().enumerate() {
+            screen.cell_mut(row, col).ch = ch;
+        }
+    }
+    let snapshot = screen.terminal_snapshot();
+    let projection = screen.content_projection().unwrap();
+    let now = Instant::now();
+
+    let mut model = SelectionModel::new();
+    model.press_with_mode((0, 2), now, &snapshot, SelectionMode::Block);
+    model.drag_to((2, 5), &snapshot);
+    model.release();
+    assert!(model.commit_anchors(&projection));
+    assert_eq!(model.bounds(), Some(SelectionBounds::block(0, 2, 2, 5)));
+
+    // Non-evicting output/reconciliation keeps exact block (generation, col).
+    assert!(!model.reconcile_anchors(&AnchorMutationBatch::default(), &projection));
+    assert_eq!(model.bounds(), Some(SelectionBounds::block(0, 2, 2, 5)));
+
+    // Primary-buffer resize/reflow clears block selection.
+    let (prepared, invalidated) = model.prepared_against(|_| {
+        panic!("block selection must clear without reprojecting anchors on resize")
+    });
+    assert!(invalidated);
+    assert!(!prepared.has_selection());
+    assert_eq!(prepared.mode(), SelectionMode::Linear);
+
+    // Evicting a bound generation clears block selection during reconciliation.
+    let mut evicted_screen = Screen::new(3, 4);
+    evicted_screen.cell_mut(1, 0).ch = 'Z';
+    let mut evicted_model = SelectionModel::new();
+    let snap = evicted_screen.terminal_snapshot();
+    let proj = evicted_screen.content_projection().unwrap();
+    evicted_model.press_with_mode((0, 0), now, &snap, SelectionMode::Block);
+    evicted_model.drag_to((1, 2), &snap);
+    evicted_model.release();
+    assert!(evicted_model.commit_anchors(&proj));
+
+    let mut mutations = AnchorMutationBatch::default();
+    mutations.push(crate::content_anchor::AnchorMutation::InvalidateLine(
+        proj.oldest_anchor().unwrap().line_id,
+    ));
+    assert!(evicted_model.reconcile_anchors(&mutations, &proj));
+    assert!(!evicted_model.has_selection());
+    assert_eq!(evicted_model.mode(), SelectionMode::Linear);
+}
+
+#[test]
+fn block_selection_clears_on_key_press_and_linear_press_resets_mode() {
+    let screen = test_screen(3, 10);
+    let snapshot = screen.terminal_snapshot();
+    let now = Instant::now();
+    let mut model = SelectionModel::new();
+
+    model.press_with_mode((0, 1), now, &snapshot, SelectionMode::Block);
+    model.drag_to((1, 4), &snapshot);
+    model.release();
+    assert_eq!(model.mode(), SelectionMode::Block);
+
+    assert!(model.on_key_press());
+    assert!(!model.has_selection());
+    assert_eq!(model.mode(), SelectionMode::Linear);
+
+    model.press_with_mode((0, 1), now, &snapshot, SelectionMode::Block);
+    model.drag_to((1, 4), &snapshot);
+    model.release();
+    assert_eq!(model.mode(), SelectionMode::Block);
+
+    model.press((0, 2), now + Duration::from_secs(1), &snapshot);
+    assert_eq!(model.mode(), SelectionMode::Linear);
+}

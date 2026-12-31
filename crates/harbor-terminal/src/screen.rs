@@ -64,6 +64,7 @@ pub use crate::model::CharacterProtection;
 pub use crate::model::CursorShape;
 pub use crate::model::CursorStyleArg;
 pub use crate::model::SelectionBounds;
+pub use crate::model::SelectionMode;
 pub use harbor_config::Color;
 
 /// State reported by DECRPM for a queried terminal mode.
@@ -591,6 +592,7 @@ impl Screen {
             start_col: 0,
             end_row: end_gen,
             end_col: cols - 1,
+            mode: crate::model::SelectionMode::Linear,
         })
     }
 
@@ -612,6 +614,7 @@ impl Screen {
             start_col: 0,
             end_row: last_gen,
             end_col: cols - 1,
+            mode: crate::model::SelectionMode::Linear,
         })
     }
 
@@ -629,6 +632,7 @@ impl Screen {
             start_col: start_pos.col,
             end_row: end_pos.generation,
             end_col: end_pos.col,
+            mode: crate::model::SelectionMode::Linear,
         });
         (!text.is_empty()).then_some(text)
     }
