@@ -1253,3 +1253,30 @@ fn read_only_capture_modes_preserve_selection_and_view_offset() {
     assert!(alt_tail.contains("ALT-SCREEN"));
     assert!(!alt_tail.contains("out-1"));
 }
+
+#[test]
+fn double_click_soft_wrapped_url_survives_primary_reflow() {
+    let mut terminal = Terminal::new_headless(4, 16);
+    terminal
+        .pointer
+        .set_viewport(crate::render::RenderViewport::with_padding(10.0, 20.0, 0.0));
+    terminal.process_output(b"visit https://example.com/a/b.");
+
+    // Click inside "example.com" on row 0 (col 14 -> x = 145.0, y = 5.0).
+    for phase in [
+        TerminalPointerPhase::Down,
+        TerminalPointerPhase::Up,
+        TerminalPointerPhase::Down,
+        TerminalPointerPhase::Up,
+    ] {
+        terminal
+            .handle_event(left_pointer_event((145.0, 5.0), phase, 99))
+            .unwrap();
+    }
+
+    assert_eq!(terminal.selection_text(), "https://example.com/a/b");
+
+    // Reflow to a wider terminal: ContentAnchor must preserve the full URL selection.
+    terminal.resize(4, 40);
+    assert_eq!(terminal.selection_text(), "https://example.com/a/b");
+}

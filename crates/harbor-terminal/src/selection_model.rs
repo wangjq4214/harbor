@@ -6,14 +6,8 @@
 
 use crate::content_anchor::{Affinity, AnchorMutationBatch, ContentAnchor, ContentProjection};
 use crate::model::{SelectionBounds, TerminalSnapshot};
+use crate::smart_selection::{find_smart_range, find_smart_token, is_cjk, snap_smart_cursor};
 use std::time::{Duration, Instant};
-
-/// Returns whether a character belongs to a double-click word.
-/// Unicode letters/numbers and underscore are word characters; all other
-/// punctuation and whitespace are boundaries.
-fn is_word_char(ch: char) -> bool {
-    ch == '_' || ch.is_alphanumeric()
-}
 
 /// Maximum time between consecutive clicks (in ms) for them to count as a
 /// multi-click chain (double-click → word, triple-click+ → line).
@@ -21,21 +15,6 @@ const MULTI_CLICK_TIMEOUT_MS: u64 = 500;
 
 const AUTO_SCROLL_MARGIN: usize = 3;
 const AUTO_SCROLL_INTERVAL_MS: u64 = 16;
-
-/// Returns true if `ch` is a CJK character that gets special word-selection
-/// semantics: single-character word boundary during word-wise drag, but
-/// consecutive grouping during initial word finding.
-fn is_cjk(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{4E00}'..='\u{9FFF}'   // CJK Unified Ideographs
-        | '\u{3400}'..='\u{4DBF}'  // CJK Unified Ideographs Extension A
-        | '\u{20000}'..='\u{2A6DF}' // CJK Unified Ideographs Extension B
-        | '\u{3040}'..='\u{309F}'  // Hiragana
-        | '\u{30A0}'..='\u{30FF}'  // Katakana
-        | '\u{AC00}'..='\u{D7AF}'  // Hangul Syllables
-    )
-}
 
 /// The semantic granularity of an active selection, determined by click count.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -166,6 +145,9 @@ pub struct SelectionModel {
     allow_single_cell: bool,
     /// True when the active selection was created programmatically by `CopyCommandOutput`.
     command_output_selection: bool,
+    /// Initial semantic token bounds `(start, end)` established by a double-click,
+    /// preserved as the anchor unit when dragging forward or backward.
+    word_anchor_range: Option<(GenPos, GenPos)>,
     /// Deadline for the next auto-scroll tick (rate-limited to AUTO_SCROLL_INTERVAL_MS).
     next_auto_scroll_at: Option<Instant>,
 }
@@ -189,6 +171,7 @@ impl SelectionModel {
             auto_scroll: None,
             allow_single_cell: false,
             command_output_selection: false,
+            word_anchor_range: None,
             next_auto_scroll_at: None,
         }
     }
@@ -225,9 +208,11 @@ impl SelectionModel {
 
         // ── Set selection range by click count ─────────────
         let cols = screen.cols;
+        let mut allow_single_cell = false;
         match self.click_count {
             1 => {
                 self.granularity = SelectionGranularity::Character;
+                self.word_anchor_range = None;
                 self.range = Some(SelectionRange {
                     anchor: cell,
                     cursor: cell,
@@ -235,17 +220,30 @@ impl SelectionModel {
             }
             2 => {
                 self.granularity = SelectionGranularity::Word;
-                let (start, end) = Self::find_word_range(screen, cell.generation, cell.col);
-                self.range = Some(SelectionRange {
-                    anchor: start.into(),
-                    cursor: end.into(),
-                });
+                if let Some((start, end)) = find_smart_token(screen, cell.generation, cell.col) {
+                    let start: GenPos = start.into();
+                    let end: GenPos = end.into();
+                    self.word_anchor_range = Some((start, end));
+                    allow_single_cell = start == end;
+                    self.range = Some(SelectionRange {
+                        anchor: start,
+                        cursor: end,
+                    });
+                } else {
+                    let (start, end) = Self::find_word_range(screen, cell.generation, cell.col);
+                    self.word_anchor_range = None;
+                    self.range = Some(SelectionRange {
+                        anchor: start.into(),
+                        cursor: end.into(),
+                    });
+                }
             }
             _ => {
                 // Triple click and beyond → logical-line selection. The
                 // snapshot contains visible soft-wrap markers, so this stays
                 // bounded to retained rows available to the UI.
                 self.granularity = SelectionGranularity::Line;
+                self.word_anchor_range = None;
                 let view_start = screen.view_start_generation();
                 let view_end = view_start + screen.rows.saturating_sub(1) as u64;
                 let mut start = cell.generation.clamp(view_start, view_end);
@@ -264,7 +262,7 @@ impl SelectionModel {
         }
 
         self.anchored_range = None;
-        self.allow_single_cell = false;
+        self.allow_single_cell = allow_single_cell;
         self.command_output_selection = false;
         self.dragging = true;
         SelectionOutcome::DragActive
@@ -279,18 +277,20 @@ impl SelectionModel {
             return false;
         };
         let anchor = sel.anchor;
-        let new_cursor = match self.granularity {
-            SelectionGranularity::Word => {
-                Self::snap_word_cursor(screen, cell.generation, cell.col, anchor.into()).into()
-            }
-            SelectionGranularity::Line => {
-                Self::snap_line_cursor(screen, cell.generation, cell.col, anchor.into()).into()
-            }
-            SelectionGranularity::Character => cell,
+        let (new_anchor, new_cursor, preserve_single_cell) = match self.granularity {
+            SelectionGranularity::Word => self.compute_word_drag_endpoints(cell, anchor, screen),
+            SelectionGranularity::Line => (
+                anchor,
+                Self::snap_line_cursor(screen, cell.generation, cell.col, anchor.into()).into(),
+                false,
+            ),
+            SelectionGranularity::Character => (anchor, cell, false),
         };
         self.apply_drag_cursor(
             cell,
+            new_anchor,
             new_cursor,
+            preserve_single_cell,
             screen.rows,
             screen.view_offset,
             screen.scroll_count,
@@ -314,20 +314,27 @@ impl SelectionModel {
             return false;
         };
         let anchor = sel.anchor;
-        let new_cursor = match self.granularity {
+        let (new_anchor, new_cursor, preserve_single_cell) = match self.granularity {
             SelectionGranularity::Word => {
                 let screen = snapshot();
-                Self::snap_word_cursor(&screen, cell.generation, cell.col, anchor.into()).into()
+                self.compute_word_drag_endpoints(cell, anchor, &screen)
             }
             SelectionGranularity::Line => {
                 let screen = snapshot();
-                Self::snap_line_cursor(&screen, cell.generation, cell.col, anchor.into()).into()
+                (
+                    anchor,
+                    Self::snap_line_cursor(&screen, cell.generation, cell.col, anchor.into())
+                        .into(),
+                    false,
+                )
             }
-            SelectionGranularity::Character => cell,
+            SelectionGranularity::Character => (anchor, cell, false),
         };
         self.apply_drag_cursor(
             cell,
+            new_anchor,
             new_cursor,
+            preserve_single_cell,
             rows,
             view_offset,
             scroll_count,
@@ -335,10 +342,43 @@ impl SelectionModel {
         )
     }
 
+    fn compute_word_drag_endpoints(
+        &self,
+        cell: GenPos,
+        fallback_anchor: GenPos,
+        screen: &TerminalSnapshot,
+    ) -> (GenPos, GenPos, bool) {
+        let Some((init_start, init_end)) = self.word_anchor_range else {
+            let cursor =
+                Self::snap_word_cursor(screen, cell.generation, cell.col, fallback_anchor.into())
+                    .into();
+            return (fallback_anchor, cursor, false);
+        };
+
+        if cell < init_start {
+            let cursor =
+                Self::snap_word_cursor(screen, cell.generation, cell.col, init_end.into()).into();
+            (init_end, cursor, false)
+        } else if cell > init_end
+            || screen
+                .cell_at_generation(init_start.generation, init_start.col)
+                .is_some_and(|c| is_cjk(c.ch))
+        {
+            let cursor =
+                Self::snap_word_cursor(screen, cell.generation, cell.col, init_start.into()).into();
+            (init_start, cursor, false)
+        } else {
+            (init_start, init_end, init_start == init_end)
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn apply_drag_cursor(
         &mut self,
         cell: GenPos,
+        new_anchor: GenPos,
         new_cursor: GenPos,
+        preserve_single_cell: bool,
         rows: usize,
         view_offset: usize,
         scroll_count: usize,
@@ -347,10 +387,11 @@ impl SelectionModel {
         let Some(ref mut sel) = self.range else {
             return false;
         };
-        let changed = sel.cursor != new_cursor;
+        let changed = sel.anchor != new_anchor || sel.cursor != new_cursor;
+        sel.anchor = new_anchor;
         sel.cursor = new_cursor;
         self.anchored_range = None;
-        self.allow_single_cell = false;
+        self.allow_single_cell = preserve_single_cell;
         self.command_output_selection = false;
 
         // ── Auto-scroll direction detection ────────────────
@@ -404,6 +445,7 @@ impl SelectionModel {
         self.anchored_range = None;
         self.allow_single_cell = false;
         self.command_output_selection = false;
+        self.word_anchor_range = None;
         self.dragging = false;
         self.stop_auto_scroll();
         self.click_count = 0;
@@ -419,6 +461,7 @@ impl SelectionModel {
         self.anchored_range = None;
         self.allow_single_cell = false;
         self.command_output_selection = false;
+        self.word_anchor_range = None;
         self.dragging = false;
         self.stop_auto_scroll();
         self.click_count = 0;
@@ -442,6 +485,7 @@ impl SelectionModel {
         self.granularity = SelectionGranularity::Character;
         self.allow_single_cell = true;
         self.command_output_selection = true;
+        self.word_anchor_range = None;
         self.range = Some(SelectionRange::new(anchor, cursor));
         self.commit_anchors(projection)
     }
@@ -654,70 +698,15 @@ impl SelectionModel {
 
     // ── Word / line boundary helpers ─────────────────────────
 
-    /// Returns `((start_gen, start_col), (end_gen, end_col))` of the word
-    /// at `(generation, col)`.  When the clicked cell is a separator, the word
+    /// Returns `((start_gen, start_col), (end_gen, end_col))` of the semantic token
+    /// at `(generation, col)`. When the clicked cell is a separator, the word
     /// range is zero-width (just that cell).
     pub fn find_word_range(
         screen: &TerminalSnapshot,
         generation: u64,
         col: usize,
     ) -> ((u64, usize), (u64, usize)) {
-        let cols = screen.cols;
-        let cell_at = |c: usize| screen.cell_at_generation(generation, c);
-        let cell_ch = |c: usize| cell_at(c).map(|cell| cell.ch);
-
-        // If we clicked on a wide_continuation cell, redirect to the
-        // real character cell (the preceding column).
-        let effective_col = if col > 0 && cell_at(col).is_some_and(|cell| cell.wide_continuation) {
-            col.saturating_sub(1)
-        } else {
-            col
-        };
-
-        let Some(clicked_ch) = cell_ch(effective_col) else {
-            return ((generation, effective_col), (generation, effective_col));
-        };
-
-        // Punctuation and whitespace are boundaries → zero-width.
-        if !is_word_char(clicked_ch) {
-            return ((generation, effective_col), (generation, effective_col));
-        }
-
-        let clicked_is_cjk = is_cjk(clicked_ch);
-
-        // Decide what qualifies as "in the same word":
-        // - wide_continuation cells are transparent only when grouping CJK chars
-        // - CJK → only consecutive CJK chars (stop at separators or non-CJK)
-        // - Latin/etc → only non-separator non-CJK chars (stop at separators or CJK)
-        let in_same_word = |c: usize| -> bool {
-            let Some(cell) = cell_at(c) else { return false };
-            if cell.wide_continuation {
-                return clicked_is_cjk;
-            }
-            if !is_word_char(cell.ch) {
-                return false;
-            }
-            if clicked_is_cjk {
-                is_cjk(cell.ch)
-            } else {
-                !is_cjk(cell.ch)
-            }
-        };
-
-        // Scan left from the effective click column.
-        let mut left = effective_col;
-        while left > 0 && in_same_word(left - 1) {
-            left -= 1;
-        }
-
-        // Scan right from the effective click column.
-        let mut right = effective_col;
-        let max_col = cols.saturating_sub(1);
-        while right < max_col && in_same_word(right + 1) {
-            right += 1;
-        }
-
-        ((generation, left), (generation, right))
+        find_smart_range(screen, generation, col)
     }
 
     pub fn snap_word_cursor(
@@ -726,72 +715,7 @@ impl SelectionModel {
         col: usize,
         anchor: (u64, usize),
     ) -> (u64, usize) {
-        let cell_at = |c: usize| screen.cell_at_generation(generation, c);
-        // True separator: a non-word cell that is not a wide continuation.
-        let is_sep = |c: usize| {
-            cell_at(c).is_none_or(|cell| !cell.wide_continuation && !is_word_char(cell.ch))
-        };
-        // True CJK char cell (not wide_continuation).
-        let is_cjk_cell =
-            |c: usize| cell_at(c).is_some_and(|cell| !cell.wide_continuation && is_cjk(cell.ch));
-        let max_col = screen.cols.saturating_sub(1);
-        // True word boundary: separator, CJK char, or wide_continuation cell.
-        let is_boundary = |c: usize| {
-            cell_at(c).is_none_or(|cell| {
-                cell.wide_continuation || !is_word_char(cell.ch) || is_cjk(cell.ch)
-            })
-        };
-
-        if (generation, col) >= anchor {
-            // Expanding forward → snap to right boundary.
-            let mut c = col;
-            // Skip past true separators.
-            while c < max_col && is_sep(c) {
-                c += 1;
-            }
-            // If we landed on a CJK wide_continuation, we're already at the
-            // character's right edge — no further expansion.
-            if cell_at(c).is_some_and(|cell| cell.wide_continuation) {
-                return (generation, c);
-            }
-            // If CJK: advance past its wide_continuation to include the full char.
-            if is_cjk_cell(c)
-                && c < max_col
-                && cell_at(c + 1).is_some_and(|cell| cell.wide_continuation)
-            {
-                c += 1;
-            } else if !is_cjk_cell(c) {
-                // Latin word char: expand through consecutive non-sep non-CJK non-wide_cont chars.
-                while c < max_col {
-                    if is_boundary(c + 1) {
-                        break;
-                    }
-                    c += 1;
-                }
-            }
-            (generation, c)
-        } else {
-            // Expanding backward → snap to left boundary.
-            let mut c = col;
-            // Skip past true separators going left.
-            while c > 0 && is_sep(c) {
-                c -= 1;
-            }
-            // If on a wide_continuation, step back to the real char.
-            if cell_at(c).is_some_and(|cell| cell.wide_continuation) && c > 0 {
-                c -= 1;
-            }
-            // CJK: stay at real char (word start). Latin: scan left to word start.
-            if !is_cjk_cell(c) {
-                while c > 0 {
-                    if is_boundary(c - 1) {
-                        break;
-                    }
-                    c -= 1;
-                }
-            }
-            (generation, c)
-        }
+        snap_smart_cursor(screen, generation, col, anchor)
     }
 
     /// Snap cursor column for line-wise drag.

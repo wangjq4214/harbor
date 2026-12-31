@@ -957,3 +957,317 @@ fn reconciliation_preserves_trailing_blanks_and_reports_only_physical_changes() 
     assert!(!letters.reconcile_anchors(&same_line, &projection));
     assert_eq!(letters.range, original);
 }
+
+// ── Semantic double-click smart selection tests (#319) ───────────────────────
+
+fn screen_with_written_line(cols: usize, rows: usize, text: &str) -> Screen {
+    let mut screen = Screen::new(rows, cols);
+    for ch in text.chars() {
+        screen.write_char(ch);
+    }
+    screen
+}
+
+fn selected_screen_text(screen: &Screen, model: &SelectionModel) -> String {
+    let Some(bounds) = model.bounds() else {
+        return String::new();
+    };
+    screen.selected_text(bounds)
+}
+
+fn double_click_at(screen: &Screen, generation: u64, col: usize) -> SelectionModel {
+    let snapshot = screen.terminal_snapshot();
+    let mut model = SelectionModel::new();
+    let now = Instant::now();
+    model.press((generation, col), now, &snapshot);
+    model.release();
+    model.press(
+        (generation, col),
+        now + Duration::from_millis(100),
+        &snapshot,
+    );
+    model.release();
+    model
+}
+
+#[test]
+fn smart_double_click_osc8_hyperlink_takes_precedence_across_soft_wrap() {
+    let mut screen = Screen::new(3, 12);
+    for (idx, ch) in "go https://a/b".chars().enumerate() {
+        if idx == 3 {
+            screen.open_hyperlink("https://example.com/custom".to_owned(), None);
+        }
+        screen.write_char(ch);
+    }
+    screen.close_hyperlink();
+    screen.write_char(' ');
+    screen.write_char('x');
+
+    // Click inside the wrapped OSC 8 span on row 1 (col 0 = 'a', col 1 = '/').
+    let model = double_click_at(&screen, 1, 1);
+    assert_eq!(selected_screen_text(&screen, &model), "https://a/b");
+}
+
+#[test]
+fn smart_double_click_urls_across_soft_wrap_and_boundary_trimming() {
+    let line = "see (https://example.com/path?a=1&b=(2)).";
+    let screen = screen_with_written_line(20, 4, line);
+
+    // Click inside the URL on row 1 (e.g. "path").
+    let model = double_click_at(&screen, 1, 7);
+    assert_eq!(
+        selected_screen_text(&screen, &model),
+        "https://example.com/path?a=1&b=(2)"
+    );
+
+    // Click on paired outer ')' at (1, 19) selects inner URL; click on trailing '.' clears.
+    let paired_paren = double_click_at(&screen, 1, 19);
+    assert_eq!(
+        selected_screen_text(&screen, &paired_paren),
+        "https://example.com/path?a=1&b=(2)"
+    );
+    let trailing_dot = double_click_at(&screen, 2, 0);
+    assert!(!trailing_dot.has_selection());
+
+    // Unpaired trailing ')' outside URL clears on release.
+    let unpaired = screen_with_written_line(45, 2, "see https://example.com/path?a=1&b=(2)).");
+    let unpaired_paren = double_click_at(&unpaired, 0, 38);
+    assert!(!unpaired_paren.has_selection());
+
+    // mailto: and file:// schemes.
+    let mail = screen_with_written_line(40, 2, "contact mailto:dev@example.com, thanks");
+    let mail_model = double_click_at(&mail, 0, 16);
+    assert_eq!(
+        selected_screen_text(&mail, &mail_model),
+        "mailto:dev@example.com"
+    );
+
+    let file = screen_with_written_line(40, 2, "open file:///tmp/report.html;");
+    let file_model = double_click_at(&file, 0, 12);
+    assert_eq!(
+        selected_screen_text(&file, &file_model),
+        "file:///tmp/report.html"
+    );
+}
+
+#[test]
+fn smart_double_click_local_paths_and_line_col_suffixes() {
+    let rel = screen_with_written_line(
+        80,
+        2,
+        "Error at crates/harbor-terminal/src/selection_model.rs:42:10, see",
+    );
+    // Click on filename and on :42:10 suffix.
+    assert_eq!(
+        selected_screen_text(&rel, &double_click_at(&rel, 0, 18)),
+        "crates/harbor-terminal/src/selection_model.rs:42:10"
+    );
+    assert_eq!(
+        selected_screen_text(&rel, &double_click_at(&rel, 0, 56)),
+        "crates/harbor-terminal/src/selection_model.rs:42:10"
+    );
+
+    let win = screen_with_written_line(60, 2, r"cd C:\Users\dev\my-project\main.rs!");
+    assert_eq!(
+        selected_screen_text(&win, &double_click_at(&win, 0, 14)),
+        r"C:\Users\dev\my-project\main.rs"
+    );
+
+    let unc = screen_with_written_line(60, 2, r"dir \\fileserver\share\builds\app.exe");
+    assert_eq!(
+        selected_screen_text(&unc, &double_click_at(&unc, 0, 18)),
+        r"\\fileserver\share\builds\app.exe"
+    );
+
+    let unix = screen_with_written_line(60, 2, "cat ~/.config/harbor/config.toml");
+    assert_eq!(
+        selected_screen_text(&unix, &double_click_at(&unix, 0, 14)),
+        "~/.config/harbor/config.toml"
+    );
+
+    // Flag assignment `--config=./a.toml`: clicking path selects `./a.toml`, clicking `--config` selects `--config`.
+    let flag = screen_with_written_line(40, 2, "run --config=./a.toml");
+    assert_eq!(
+        selected_screen_text(&flag, &double_click_at(&flag, 0, 15)),
+        "./a.toml"
+    );
+    assert_eq!(
+        selected_screen_text(&flag, &double_click_at(&flag, 0, 8)),
+        "--config"
+    );
+
+    // Colon-separated PATH list keeps individual entries separate.
+    let path_env = screen_with_written_line(40, 2, "/usr/bin:/usr/local/bin");
+    assert_eq!(
+        selected_screen_text(&path_env, &double_click_at(&path_env, 0, 3)),
+        "/usr/bin"
+    );
+    assert_eq!(
+        selected_screen_text(&path_env, &double_click_at(&path_env, 0, 15)),
+        "/usr/local/bin"
+    );
+}
+
+#[test]
+fn smart_double_click_email_ip_port_host_port_and_uuid() {
+    let line = screen_with_written_line(
+        100,
+        2,
+        "user@example.com 127.0.0.1:8080 localhost:3000 550e8400-e29b-41d4-a716-446655440000.",
+    );
+    assert_eq!(
+        selected_screen_text(&line, &double_click_at(&line, 0, 6)),
+        "user@example.com"
+    );
+    assert_eq!(
+        selected_screen_text(&line, &double_click_at(&line, 0, 22)),
+        "127.0.0.1:8080"
+    );
+    assert_eq!(
+        selected_screen_text(&line, &double_click_at(&line, 0, 36)),
+        "localhost:3000"
+    );
+    assert_eq!(
+        selected_screen_text(&line, &double_click_at(&line, 0, 55)),
+        "550e8400-e29b-41d4-a716-446655440000"
+    );
+}
+
+#[test]
+fn smart_double_click_quotes_and_brackets_select_inner_only_on_delimiter() {
+    let line = screen_with_written_line(
+        80,
+        2,
+        r#"say "https://example.com/a-b" foo(bar_baz, [1, 2])"#,
+    );
+
+    // Double-click opening or closing quote selects inner content without quotes.
+    assert_eq!(
+        selected_screen_text(&line, &double_click_at(&line, 0, 4)),
+        "https://example.com/a-b"
+    );
+    assert_eq!(
+        selected_screen_text(&line, &double_click_at(&line, 0, 28)),
+        "https://example.com/a-b"
+    );
+
+    // Double-click inside the quoted string selects the normal semantic token (URL), not the quote span.
+    assert_eq!(
+        selected_screen_text(&line, &double_click_at(&line, 0, 14)),
+        "https://example.com/a-b"
+    );
+    let quoted_words = screen_with_written_line(40, 2, r#""alpha beta""#);
+    assert_eq!(
+        selected_screen_text(&quoted_words, &double_click_at(&quoted_words, 0, 0)),
+        "alpha beta"
+    );
+    assert_eq!(
+        selected_screen_text(&quoted_words, &double_click_at(&quoted_words, 0, 3)),
+        "alpha"
+    );
+
+    // Nested brackets: clicking '(' selects inner including '[1, 2]'; clicking '[' selects '1, 2';
+    // clicking 'bar_baz' inside selects 'bar_baz'.
+    assert_eq!(
+        selected_screen_text(&line, &double_click_at(&line, 0, 33)),
+        "bar_baz, [1, 2]"
+    );
+    assert_eq!(
+        selected_screen_text(&line, &double_click_at(&line, 0, 43)),
+        "1, 2"
+    );
+    assert_eq!(
+        selected_screen_text(&line, &double_click_at(&line, 0, 36)),
+        "bar_baz"
+    );
+
+    // Single-character inner content `(x)` survives release.
+    let single = screen_with_written_line(20, 2, "f(x)");
+    assert_eq!(
+        selected_screen_text(&single, &double_click_at(&single, 0, 1)),
+        "x"
+    );
+
+    // Empty `""` / `()` and unmatched delimiters clear on release.
+    let empty_pairs = screen_with_written_line(20, 2, r#""" () ("#);
+    assert!(!double_click_at(&empty_pairs, 0, 0).has_selection());
+    assert!(!double_click_at(&empty_pairs, 0, 3).has_selection());
+    assert!(!double_click_at(&empty_pairs, 0, 6).has_selection());
+}
+
+#[test]
+fn smart_double_click_compound_identifiers_and_cjk_fallback() {
+    let line = screen_with_written_line(
+        80,
+        2,
+        "harbor-terminal --no-default-features v1.2.3 Cargo.toml foo::bar.",
+    );
+    assert_eq!(
+        selected_screen_text(&line, &double_click_at(&line, 0, 3)),
+        "harbor-terminal"
+    );
+    assert_eq!(
+        selected_screen_text(&line, &double_click_at(&line, 0, 22)),
+        "--no-default-features"
+    );
+    assert_eq!(
+        selected_screen_text(&line, &double_click_at(&line, 0, 40)),
+        "v1.2.3"
+    );
+    assert_eq!(
+        selected_screen_text(&line, &double_click_at(&line, 0, 50)),
+        "Cargo.toml"
+    );
+    assert_eq!(
+        selected_screen_text(&line, &double_click_at(&line, 0, 59)),
+        "foo::bar"
+    );
+    // Trailing '.' is not part of `foo::bar`.
+    assert!(!double_click_at(&line, 0, 64).has_selection());
+
+    // Mixed wide CJK and Latin stops at CJK/Latin boundaries.
+    let mixed = screen_with_written_line(20, 2, "中文english测试");
+    assert_eq!(
+        selected_screen_text(&mixed, &double_click_at(&mixed, 0, 0)),
+        "中文"
+    );
+    assert_eq!(
+        selected_screen_text(&mixed, &double_click_at(&mixed, 0, 6)),
+        "english"
+    );
+    assert_eq!(
+        selected_screen_text(&mixed, &double_click_at(&mixed, 0, 11)),
+        "测试"
+    );
+}
+
+#[test]
+fn smart_double_click_drag_preserves_initial_semantic_token_forward_and_backward() {
+    let screen = screen_with_written_line(40, 2, r"cd D:\Code\harbor && cargo test");
+    let snapshot = screen.terminal_snapshot();
+    let now = Instant::now();
+
+    // Double-click `D:\Code\harbor` (cols 3..=16), drag forward to `cargo` (col 22),
+    // then drag back onto `D:\Code\harbor` (col 5).
+    let mut forward = SelectionModel::new();
+    forward.press((0, 8), now, &snapshot);
+    forward.release();
+    forward.press((0, 8), now + Duration::from_millis(100), &snapshot);
+    assert_eq!(selected_screen_text(&screen, &forward), r"D:\Code\harbor");
+
+    forward.drag_to((0, 22), &snapshot);
+    assert_eq!(
+        selected_screen_text(&screen, &forward),
+        r"D:\Code\harbor && cargo"
+    );
+
+    forward.drag_to((0, 5), &snapshot);
+    assert_eq!(selected_screen_text(&screen, &forward), r"D:\Code\harbor");
+
+    // Drag backward to `cd` (col 0): preserves right edge of `D:\Code\harbor`.
+    forward.drag_to((0, 0), &snapshot);
+    assert_eq!(
+        selected_screen_text(&screen, &forward),
+        r"cd D:\Code\harbor"
+    );
+}
