@@ -32,6 +32,7 @@ mod revision;
 mod screen;
 mod scrollbar_geometry;
 mod selection_model;
+mod smart_selection;
 pub mod snapshot;
 mod sticky_geometry;
 mod terminal;
