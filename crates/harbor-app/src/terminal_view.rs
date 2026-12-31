@@ -351,8 +351,10 @@ impl TerminalWidgetBridge {
                 if boundary.kind == PointerBoundaryKind::Leave
                     && input_hover.lock().is_ok_and(|mut h| {
                         h.last_position = None;
-                        h.pointer_down = false;
-                        h.last_sent_move = None;
+                        if h.captured_pointer.is_none() {
+                            h.pointer_down = false;
+                            h.last_sent_move = None;
+                        }
                         h.clear_feedback()
                     })
                 {

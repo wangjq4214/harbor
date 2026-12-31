@@ -259,9 +259,6 @@ impl WinitAdapter {
         }
 
         let mut effects = runtime.dispatch(ui_event);
-        if matches!(event, WindowEvent::CursorLeft { .. }) {
-            effects.merge(runtime.cancel_pointer_captures(self.logical_pointer_position()));
-        }
         if matches!(event, WindowEvent::Focused(false)) {
             effects.merge(runtime.cancel_active_input_ownership(self.logical_pointer_position()));
             self.modifiers = ModifiersState::empty();
@@ -346,10 +343,7 @@ impl WinitAdapter {
     }
 
     fn quarantine_pointer_event(&mut self, event: &WindowEvent) -> bool {
-        if matches!(
-            event,
-            WindowEvent::Focused(false) | WindowEvent::CursorLeft { .. }
-        ) {
+        if matches!(event, WindowEvent::Focused(false)) {
             self.quarantine_active_pointers();
             return false;
         }

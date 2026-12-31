@@ -1356,3 +1356,187 @@ fn remote_bridge_exempts_scrollbar_thumb_drag_from_same_cell_dedup() {
     );
     assert_eq!(forwarded.lock().unwrap().len(), 4);
 }
+
+#[test]
+fn remote_bridge_preserves_selection_drag_across_pointer_leave_and_reenter() {
+    use harbor_terminal::input::TerminalFocusEvent;
+    use harbor_widget::ext::PointerBoundaryEvent;
+
+    let mut term = Terminal::new_headless(6, 40);
+    term.put_str("https://example.test hello world");
+    let now = std::time::Instant::now();
+    let update = term.read_update(now);
+
+    let forwarded = Arc::new(Mutex::new(Vec::<TerminalEvent>::new()));
+    let forwarded_cb = Arc::clone(&forwarded);
+    let (bridge, handle) = TerminalWidgetBridge::new_remote(
+        79u64,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(move |ev| forwarded_cb.lock().unwrap().push(ev)),
+        Arc::new(|_| {}),
+        Arc::new(|| {}),
+    );
+    let viewport = RenderViewport::with_surface(10.0, 20.0, (400, 120), (400, 120));
+    handle.apply_projection(1, update.projection().clone(), true);
+    handle.state.lock().unwrap().last_viewport = Some((viewport, 1.0));
+
+    let mut rt = harbor_widget::runtime::Runtime::new();
+    rt.set_viewport(Viewport::new(400, 120, 1.0));
+    rt.set_root(terminal_widget(bridge.clone()));
+    rt.update(now);
+    let _ = rt.drain_external_input();
+    forwarded.lock().unwrap().clear();
+
+    let cell_0_0 = Point::new(viewport.padding + 1.0, viewport.padding + 1.0);
+    let cell_0_2 = Point::new(viewport.padding + 25.0, viewport.padding + 5.0);
+    let outside = Point::new(-40.0, 999.0);
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    };
+
+    // 1. Start selection drag, leave terminal area, move outside, and re-enter over a URL.
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        cell_0_0,
+        PointerPhase::Down,
+        PointerButton::Left,
+        0,
+    )));
+    assert!(rt.input().captor(0).is_some());
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        cell_0_2,
+        PointerPhase::Move,
+        PointerButton::Left,
+        0,
+    )));
+    rt.dispatch(UiEvent::PointerBoundary(PointerBoundaryEvent {
+        pointer_id: 0,
+        position: None,
+        kind: PointerBoundaryKind::Leave,
+    }));
+    assert!(
+        rt.input().captor(0).is_some(),
+        "leave must not drop active capture"
+    );
+    assert_eq!((bridge.cursor)(), None);
+    // Repeat the pre-leave cell to confirm last_sent_move survived Leave while captured.
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        cell_0_2,
+        PointerPhase::Move,
+        PointerButton::Left,
+        0,
+    )));
+
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        outside,
+        PointerPhase::Move,
+        PointerButton::Left,
+        0,
+    )));
+    rt.dispatch(UiEvent::Pointer(
+        PointerEvent::new(cell_0_0, PointerPhase::Move, PointerButton::Left, 0)
+            .with_modifiers(ctrl),
+    ));
+    assert_eq!(
+        (bridge.cursor)(),
+        None,
+        "hover link feedback must stay suppressed while dragging back over a link"
+    );
+    rt.dispatch(UiEvent::Pointer(
+        PointerEvent::new(cell_0_0, PointerPhase::Up, PointerButton::Left, 0).with_modifiers(ctrl),
+    ));
+    assert!(rt.input().captor(0).is_none());
+    assert_eq!(
+        (bridge.cursor)(),
+        Some(CursorShape::Pointer),
+        "hover link feedback must resume after releasing the drag"
+    );
+
+    let seq: Vec<_> = forwarded
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|ev| match ev {
+            TerminalEvent::Pointer(p) => Some(*p),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(seq.len(), 5, "expected Down, 3 Moves, Up; got {seq:?}");
+    assert_eq!(seq[0].phase, TerminalPointerPhase::Down);
+    assert_eq!(seq[1].phase, TerminalPointerPhase::Move);
+    assert_eq!(seq[1].position, (cell_0_2.x, cell_0_2.y));
+    assert_eq!(seq[2].phase, TerminalPointerPhase::Move);
+    assert_eq!(seq[2].position, (outside.x, outside.y));
+    assert_eq!(seq[3].phase, TerminalPointerPhase::Move);
+    assert_eq!(seq[3].position, (cell_0_0.x, cell_0_0.y));
+    assert!(seq[3].modifiers.ctrl);
+    assert_eq!(seq[4].phase, TerminalPointerPhase::Up);
+    forwarded.lock().unwrap().clear();
+
+    // 2. Releasing outside the terminal ends the drag cleanly and restores idle hover behavior.
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        cell_0_0,
+        PointerPhase::Down,
+        PointerButton::Left,
+        0,
+    )));
+    rt.dispatch(UiEvent::PointerBoundary(PointerBoundaryEvent {
+        pointer_id: 0,
+        position: None,
+        kind: PointerBoundaryKind::Leave,
+    }));
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        outside,
+        PointerPhase::Move,
+        PointerButton::Left,
+        0,
+    )));
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        outside,
+        PointerPhase::Up,
+        PointerButton::Left,
+        0,
+    )));
+    assert!(rt.input().captor(0).is_none());
+    assert_eq!(forwarded.lock().unwrap().len(), 3);
+    forwarded.lock().unwrap().clear();
+
+    // After release outside, idle Ctrl+Move is not forwarded as a drag move and restores cursor.
+    rt.dispatch(UiEvent::Pointer(
+        PointerEvent::new(cell_0_0, PointerPhase::Move, PointerButton::Left, 0)
+            .with_modifiers(ctrl),
+    ));
+    assert!(forwarded.lock().unwrap().is_empty());
+    assert_eq!((bridge.cursor)(), Some(CursorShape::Pointer));
+
+    // 3. Focus loss during a drag cleanly cancels capture and clears hover/drag state.
+    rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+        cell_0_0,
+        PointerPhase::Down,
+        PointerButton::Left,
+        0,
+    )));
+    rt.dispatch(UiEvent::PointerBoundary(PointerBoundaryEvent {
+        pointer_id: 0,
+        position: None,
+        kind: PointerBoundaryKind::Leave,
+    }));
+    rt.dispatch(UiEvent::Focus(FocusEvent::Lost));
+    assert!(rt.input().captor(0).is_none());
+    assert_eq!((bridge.cursor)(), None);
+    let seq = forwarded.lock().unwrap().clone();
+    assert!(
+        seq.iter()
+            .any(|ev| matches!(ev, TerminalEvent::Focus(TerminalFocusEvent::Lost))),
+        "expected Focus::Lost to be forwarded, got {seq:?}"
+    );
+    forwarded.lock().unwrap().clear();
+
+    // Stray idle Move after focus loss must not be forwarded as a drag move.
+    rt.dispatch(UiEvent::Pointer(
+        PointerEvent::new(cell_0_2, PointerPhase::Move, PointerButton::Left, 0)
+            .with_modifiers(ctrl),
+    ));
+    assert!(forwarded.lock().unwrap().is_empty());
+}
