@@ -378,6 +378,7 @@ fn wide_reflow_preserves_style_color_and_original_copy_text() {
             start_col: 0,
             end_row: generation,
             end_col: 5,
+            mode: harbor_terminal::snapshot::SelectionMode::Linear,
         }),
         "界界  "
     );

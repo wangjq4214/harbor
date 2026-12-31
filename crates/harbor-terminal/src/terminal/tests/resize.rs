@@ -8,6 +8,7 @@ fn retained_text(terminal: &Terminal) -> String {
         start_col: 0,
         end_row: screen.history_start() + retained_rows as u64 - 1,
         end_col: screen.cols() - 1,
+        mode: crate::model::SelectionMode::Linear,
     })
 }
 
@@ -24,6 +25,7 @@ fn padded_table_rows_do_not_gain_empty_continuations_on_primary_resize() {
             start_col: 0,
             end_row: before_top,
             end_col: 7,
+            mode: crate::model::SelectionMode::Linear,
         }),
         "a       "
     );
@@ -39,6 +41,7 @@ fn padded_table_rows_do_not_gain_empty_continuations_on_primary_resize() {
             start_col: 0,
             end_row: top + 2,
             end_col: 3,
+            mode: crate::model::SelectionMode::Linear,
         }),
         "a\nb\nc"
     );
@@ -54,6 +57,7 @@ fn padded_table_rows_do_not_gain_empty_continuations_on_primary_resize() {
             start_col: 0,
             end_row: top + 2,
             end_col: 7,
+            mode: crate::model::SelectionMode::Linear,
         }),
         "a\nb\nc",
         "discarded ordinary tails must not reappear on widening"
@@ -74,6 +78,7 @@ fn tail_space_cursor_keeps_original_insertion_after_resize() {
         start_col: 0,
         end_row: top + screen.rows() as u64 - 1,
         end_col: screen.cols() - 1,
+        mode: crate::model::SelectionMode::Linear,
     });
     assert!(
         text.starts_with("x     Z"),
@@ -97,6 +102,7 @@ fn resize_trims_only_logical_tail_not_interior_spaces_or_each_wrapped_row() {
             start_col: 0,
             end_row: top + 2,
             end_col: 2,
+            mode: crate::model::SelectionMode::Linear,
         }),
         "a   b\nc"
     );
@@ -117,6 +123,7 @@ fn saved_cursor_inside_tail_retains_insertion_but_trims_later_spaces() {
             start_col: 0,
             end_row: top + 1,
             end_col: 1,
+            mode: crate::model::SelectionMode::Linear,
         }),
         "a  Z"
     );
@@ -393,6 +400,7 @@ fn live_bottom_resize_round_trip_preserves_every_scrollback_view() {
             start_col: 0,
             end_row: top + screen.rows() as u64 - 1,
             end_col: screen.cols() - 1,
+            mode: crate::model::SelectionMode::Linear,
         })
     }
 

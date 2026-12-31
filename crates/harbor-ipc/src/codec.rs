@@ -20,7 +20,7 @@ use harbor_terminal::input::{
     TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
 };
 use harbor_terminal::snapshot::{
-    CommandMarkKind, CursorShape, DirtyRange, ScrollbarCommandMark, SelectionBounds,
+    CommandMarkKind, CursorShape, DirtyRange, ScrollbarCommandMark, SelectionBounds, SelectionMode,
 };
 
 use crate::protocol::RgbaImagePayload;
@@ -603,11 +603,17 @@ impl_struct_codec!(DirtyRange {
     end_col: usize,
 });
 
+impl_enum_codec!(SelectionMode, "SelectionMode" {
+    0 => Linear,
+    1 => Block,
+});
+
 impl_struct_codec!(SelectionBounds {
     start_row: u64,
     start_col: usize,
     end_row: u64,
     end_col: usize,
+    mode: SelectionMode,
 });
 
 impl_enum_codec!(CommandMarkKind, "CommandMarkKind" {

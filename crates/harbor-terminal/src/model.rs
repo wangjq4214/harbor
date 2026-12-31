@@ -634,14 +634,49 @@ impl CharacterProtection {
 
 // ── SelectionBounds ───────────────────────────────────────────────────────────
 
-/// Display-coordinate bounds of a text selection, row-major, inclusive.
+/// Geometry and copy semantics of a text selection.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SelectionMode {
+    /// Reading-order span from `(start_row, start_col)` to `(end_row, end_col)`.
+    #[default]
+    Linear,
+    /// Rectangular block covering `start_row..=end_row` × `start_col..=end_col`.
+    Block,
+}
+
+/// Display-coordinate bounds of a text selection, inclusive.
 /// `start_row` / `end_row` are **generations** (stable scrollback coordinates).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// For [`SelectionMode::Linear`], bounds are in row-major reading order.
+/// For [`SelectionMode::Block`], `start_row <= end_row` and `start_col <= end_col`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct SelectionBounds {
     pub start_row: u64,
     pub start_col: usize,
     pub end_row: u64,
     pub end_col: usize,
+    pub mode: SelectionMode,
+}
+
+impl SelectionBounds {
+    pub const fn linear(start_row: u64, start_col: usize, end_row: u64, end_col: usize) -> Self {
+        Self {
+            start_row,
+            start_col,
+            end_row,
+            end_col,
+            mode: SelectionMode::Linear,
+        }
+    }
+
+    pub const fn block(start_row: u64, start_col: usize, end_row: u64, end_col: usize) -> Self {
+        Self {
+            start_row,
+            start_col,
+            end_row,
+            end_col,
+            mode: SelectionMode::Block,
+        }
+    }
 }
 
 // ── DirtyRange ────────────────────────────────────────────────────────────────

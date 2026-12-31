@@ -48,6 +48,7 @@ fn copy_all(t: &Terminal) -> String {
         start_col: 0,
         end_row: screen.history_start() + (screen.scroll_count() + screen.rows() - 1) as u64,
         end_col: screen.cols() - 1,
+        mode: crate::model::SelectionMode::Linear,
     })
 }
 

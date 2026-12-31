@@ -138,7 +138,7 @@ Harbor's reference integration is in [`../harbor-app/src/terminal_view.rs`](../h
 - **Layer 1 — Domain modules (`--no-default-features`):**
   - `input`: `TerminalEvent`, `TerminalEventOutcome`, `TerminalKeyboardEvent`, `TerminalPointerEvent`, `TerminalFocusEvent`, `TerminalKey`, `TerminalModifiers`, `Preedit`, `InputModes`, `MouseTrackingMode`, `MouseEncoding`, and `PasteDisposition`.
   - `events`: `TerminalOutputEvent`, `CommandStatus`, `ProgressState`, `ProgramStatus`, `ProgramStatusKind`, `ShellIntegrationMarker`, `WorkingDirectoryMetadata`, `TerminalNotification`, `ClipboardWrite`, `ClipboardDelivery`, and `Osc7577Event`.
-  - `snapshot`: `TerminalSnapshot`, `SnapshotCells`, `Cell`, `CellAttrs`, `CellExtra`, `DirtyRange`, `HyperlinkId`, `SelectionBounds`, `CursorShape`, `UnderlineStyle`, `TextUnitOverflow`, `Color`, `Palette`, and `HistoryLimits`.
+  - `snapshot`: `TerminalSnapshot`, `SnapshotCells`, `Cell`, `CellAttrs`, `CellExtra`, `DirtyRange`, `HyperlinkId`, `SelectionBounds`, `SelectionMode`, `CursorShape`, `UnderlineStyle`, `TextUnitOverflow`, `Color`, `Palette`, and `HistoryLimits`.
   - `read_model`, `search` (canonical facade over `literal_search`), and `graphics`.
 - **Layer 2 — `render` host facade:** Always provides `RenderTarget`, `RenderViewport`, `CursorBlinkState`, `ime_anchor_position`, `PreeditGlyph`, `PreeditLayout`, `layout_preedit`, `FontBook`, `TextMetrics`, and `load_system_fonts`. Under `render-pipeline`, also provides `TerminalRenderPipeline`, `SharedTerminalRenderResources`, `PreparedFontSwap`, `TerminalGpuAccess`, `alpha_mode_supports_transparency`, and standalone `render::layers`.
 - **Layer 3 — `host` & `ext`:**

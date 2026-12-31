@@ -757,6 +757,7 @@ fn selection_is_reconciled_before_a_mid_chunk_alt_swap_and_releases_capture() {
             start_col: 3,
             end_row: 0,
             end_col: 5,
+            mode: crate::model::SelectionMode::Linear,
         })
     );
 }

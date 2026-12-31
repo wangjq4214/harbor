@@ -148,7 +148,8 @@ fn combined_decorated_blank_reflow_copy_and_erase_preserve_source() {
                     start_row: screen.history_start(),
                     start_col: 0,
                     end_row: screen.history_start(),
-                    end_col: 5
+                    end_col: 5,
+                    mode: harbor_terminal::snapshot::SelectionMode::Linear,
                 }),
                 "AB    "
             );

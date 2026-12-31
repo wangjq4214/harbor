@@ -666,6 +666,7 @@ fn gpu_selection_renders_under_glyphs_with_contrast_fallback_and_foreground_over
             start_col: 0,
             end_row: 0,
             end_col: 3,
+            mode: crate::model::SelectionMode::Linear,
         })
     );
     assert!(pipeline.prepare(gpu, &selected_update, false));

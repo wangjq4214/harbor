@@ -487,6 +487,7 @@ fn remote_bridge_selection_only_updates_report_incremental_damage() {
         start_col: 1,
         end_row: 1,
         end_col: 5,
+        mode: harbor_terminal::snapshot::SelectionMode::Linear,
     });
     remote.apply_projection(2, sel_proj.clone(), true);
     let select_rect = (bridge.damage)(93u64.into(), &ctx).expect("incremental select damage");
@@ -503,6 +504,7 @@ fn remote_bridge_selection_only_updates_report_incremental_damage() {
         start_col: 1,
         end_row: 1,
         end_col: 9,
+        mode: harbor_terminal::snapshot::SelectionMode::Linear,
     });
     remote.apply_projection(3, extend_proj.clone(), true);
     let extend_rect = (bridge.damage)(93u64.into(), &ctx).expect("incremental extend damage");
@@ -520,6 +522,7 @@ fn remote_bridge_selection_only_updates_report_incremental_damage() {
         start_col: 1,
         end_row: 1,
         end_col: 3,
+        mode: harbor_terminal::snapshot::SelectionMode::Linear,
     });
     remote.apply_projection(4, shrink_proj.clone(), true);
     let shrink_rect = (bridge.damage)(93u64.into(), &ctx).expect("incremental shrink damage");

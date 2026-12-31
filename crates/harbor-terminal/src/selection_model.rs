@@ -5,7 +5,7 @@
 //! a rendering context.
 
 use crate::content_anchor::{Affinity, AnchorMutationBatch, ContentAnchor, ContentProjection};
-use crate::model::{SelectionBounds, TerminalSnapshot};
+use crate::model::{SelectionBounds, SelectionMode, TerminalSnapshot};
 use crate::smart_selection::{find_smart_range, find_smart_token, is_cjk, snap_smart_cursor};
 use std::time::{Duration, Instant};
 
@@ -131,6 +131,8 @@ pub struct SelectionModel {
     anchored_range: Option<AnchoredSelectionRange>,
     /// True while left mouse button is held.
     dragging: bool,
+    /// Active selection geometry/copy mode (Linear or rectangular Block).
+    mode: SelectionMode,
     /// Current selection granularity (Character / Word / Line).
     granularity: SelectionGranularity,
     /// Timestamp of the most recent `MouseInput::Pressed` (for click-chain detection).
@@ -163,6 +165,7 @@ impl SelectionModel {
         Self {
             range: None,
             dragging: false,
+            mode: SelectionMode::Linear,
             granularity: SelectionGranularity::default(),
             anchored_range: None,
             last_click_at: None,
@@ -181,17 +184,50 @@ impl SelectionModel {
         self.next_auto_scroll_at = None;
     }
 
-    /// Left-mouse-button press at `cell`.
+    /// Left-mouse-button press at `cell` using linear selection mode.
     ///
     /// Detects click chains (double/triple-click) and sets the selection range
     /// and granularity accordingly.
+    #[cfg(test)]
     pub fn press(
         &mut self,
         cell: impl Into<GenPos>,
         now: Instant,
         screen: &TerminalSnapshot,
     ) -> SelectionOutcome {
+        self.press_with_mode(cell, now, screen, SelectionMode::Linear)
+    }
+
+    /// Left-mouse-button press at `cell` with an explicit [`SelectionMode`].
+    ///
+    /// When `mode` is [`SelectionMode::Block`], click chains are bypassed and
+    /// the selection latches at single-cell character granularity until release.
+    pub fn press_with_mode(
+        &mut self,
+        cell: impl Into<GenPos>,
+        now: Instant,
+        screen: &TerminalSnapshot,
+        mode: SelectionMode,
+    ) -> SelectionOutcome {
         let cell: GenPos = cell.into();
+        if mode == SelectionMode::Block {
+            self.mode = SelectionMode::Block;
+            self.click_count = 1;
+            self.last_click_at = None;
+            self.last_click_cell = None;
+            self.granularity = SelectionGranularity::Character;
+            self.word_anchor_range = None;
+            self.range = Some(SelectionRange {
+                anchor: cell,
+                cursor: cell,
+            });
+            self.anchored_range = None;
+            self.allow_single_cell = false;
+            self.command_output_selection = false;
+            self.dragging = true;
+            return SelectionOutcome::DragActive;
+        }
+        self.mode = SelectionMode::Linear;
         // ── Click chain detection ──────────────────────────
         let in_timeout = self
             .last_click_at
@@ -443,6 +479,7 @@ impl SelectionModel {
     pub fn clear(&mut self) {
         self.range = None;
         self.anchored_range = None;
+        self.mode = SelectionMode::Linear;
         self.allow_single_cell = false;
         self.command_output_selection = false;
         self.word_anchor_range = None;
@@ -459,6 +496,7 @@ impl SelectionModel {
         let had_selection = self.range.is_some() || self.dragging;
         self.range = None;
         self.anchored_range = None;
+        self.mode = SelectionMode::Linear;
         self.allow_single_cell = false;
         self.command_output_selection = false;
         self.word_anchor_range = None;
@@ -482,6 +520,7 @@ impl SelectionModel {
         self.click_count = 0;
         self.last_click_at = None;
         self.last_click_cell = None;
+        self.mode = SelectionMode::Linear;
         self.granularity = SelectionGranularity::Character;
         self.allow_single_cell = true;
         self.command_output_selection = true;
@@ -494,16 +533,29 @@ impl SelectionModel {
         self.command_output_selection && self.range.is_some()
     }
 
+    /// Returns the active [`SelectionMode`].
+    #[cfg(test)]
+    pub fn mode(&self) -> SelectionMode {
+        self.mode
+    }
+
     /// Returns normalized [`SelectionBounds`] for the active selection, or `None`.
     pub fn bounds(&self) -> Option<SelectionBounds> {
         let sel = self.range?;
-        let (start_row, start_col, end_row, end_col) = sel.normalized();
-        Some(SelectionBounds {
-            start_row,
-            start_col,
-            end_row,
-            end_col,
-        })
+        match self.mode {
+            SelectionMode::Linear => {
+                let (start_row, start_col, end_row, end_col) = sel.normalized();
+                Some(SelectionBounds::linear(
+                    start_row, start_col, end_row, end_col,
+                ))
+            }
+            SelectionMode::Block => Some(SelectionBounds::block(
+                sel.anchor.generation.min(sel.cursor.generation),
+                sel.anchor.col.min(sel.cursor.col),
+                sel.anchor.generation.max(sel.cursor.generation),
+                sel.anchor.col.max(sel.cursor.col),
+            )),
+        }
     }
     pub(crate) fn commit_anchors(&mut self, projection: &ContentProjection) -> bool {
         let Some(range) = self.range else {
@@ -543,6 +595,32 @@ impl SelectionModel {
         mutations: &AnchorMutationBatch,
         projection: &ContentProjection,
     ) -> bool {
+        if self.mode == SelectionMode::Block {
+            let Some(range) = self.range else {
+                return false;
+            };
+            let Some(mut anchored) = self.anchored_range else {
+                self.clear();
+                return true;
+            };
+            let Some(anchor) = mutations.apply(anchored.anchor.anchor) else {
+                self.clear();
+                return true;
+            };
+            let Some(cursor) = mutations.apply(anchored.cursor.anchor) else {
+                self.clear();
+                return true;
+            };
+            let history_start = projection.history_start();
+            if range.anchor.generation < history_start || range.cursor.generation < history_start {
+                self.clear();
+                return true;
+            }
+            anchored.anchor.anchor = anchor;
+            anchored.cursor.anchor = cursor;
+            self.anchored_range = Some(anchored);
+            return false;
+        }
         let Some(mut anchored) = self.anchored_range else {
             if self.range.is_some() {
                 self.clear();
@@ -598,6 +676,11 @@ impl SelectionModel {
         project: impl Fn(ContentAnchor) -> Option<(GenPos, ContentAnchor)>,
     ) -> (Self, bool) {
         let mut prepared = self.clone();
+        if prepared.mode == SelectionMode::Block {
+            let invalidated = prepared.range.is_some();
+            prepared.clear();
+            return (prepared, invalidated);
+        }
         let Some(mut anchored) = prepared.anchored_range else {
             let invalidated = prepared.range.is_some();
             if invalidated {

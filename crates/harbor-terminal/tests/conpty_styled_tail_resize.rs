@@ -38,6 +38,7 @@ fn retained(terminal: &Terminal) -> String {
         start_col: 0,
         end_row: s.history_start() + (s.scroll_count() + s.rows()) as u64 - 1,
         end_col: s.cols() - 1,
+        mode: harbor_terminal::snapshot::SelectionMode::Linear,
     })
 }
 
@@ -194,6 +195,7 @@ impl LiveCmd {
             start_col: 0,
             end_row,
             end_col,
+            mode: harbor_terminal::snapshot::SelectionMode::Linear,
         });
         assert!(
             prefix.ends_with(&expected),
@@ -261,6 +263,7 @@ fn generation_with_prefix(t: &Terminal, prefix: &str) -> u64 {
                 start_col: 0,
                 end_row: generation,
                 end_col: s.cols() - 1,
+                mode: harbor_terminal::snapshot::SelectionMode::Linear,
             })
             .starts_with(prefix)
         })

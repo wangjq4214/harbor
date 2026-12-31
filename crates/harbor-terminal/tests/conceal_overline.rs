@@ -84,6 +84,7 @@ fn concealed_source_suffix_width_background_cursor_and_copy_are_intact() {
         start_col: 0,
         end_row: generation,
         end_col: 4,
+        mode: harbor_terminal::snapshot::SelectionMode::Linear,
     });
     assert_eq!(copied, source);
     feed(&mut parser, &mut screen, b"\x1b[0m\x1b[1;1H");
@@ -98,6 +99,7 @@ fn concealed_source_suffix_width_background_cursor_and_copy_are_intact() {
             start_col: 0,
             end_row: screen.history_start(),
             end_col: 4,
+            mode: harbor_terminal::snapshot::SelectionMode::Linear,
         }),
         source
     );

@@ -14,6 +14,7 @@ fn selected_text_preserves_styled_and_hyperlinked_trailing_blanks() {
         start_col: 0,
         end_row: 0,
         end_col: 3,
+        mode: crate::model::SelectionMode::Linear,
     });
 
     assert_eq!(result, "a  ");

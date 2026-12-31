@@ -289,6 +289,7 @@ fn parser_insert_before_selection_reprojects_canonical_endpoints() {
             start_col: 5,
             end_row: 0,
             end_col: 7,
+            mode: crate::model::SelectionMode::Linear,
         })
     );
 
@@ -301,6 +302,7 @@ fn parser_insert_before_selection_reprojects_canonical_endpoints() {
             start_col: 4,
             end_row: 0,
             end_col: 6,
+            mode: crate::model::SelectionMode::Linear,
         })
     );
 
@@ -313,6 +315,7 @@ fn parser_insert_before_selection_reprojects_canonical_endpoints() {
             start_col: 4,
             end_row: 0,
             end_col: 6,
+            mode: crate::model::SelectionMode::Linear,
         })
     );
 }
@@ -366,6 +369,7 @@ fn trailing_blank_selection_preserves_columns_when_its_row_moves() {
             start_col: 5,
             end_row: 1,
             end_col: 6,
+            mode: crate::model::SelectionMode::Linear,
         })
     );
 }
@@ -423,6 +427,7 @@ fn repeated_content_insert_uses_semantic_transform_not_payload_diffing() {
             start_col: 2,
             end_row: 0,
             end_col: 4,
+            mode: crate::model::SelectionMode::Linear,
         })
     );
 }
@@ -685,6 +690,7 @@ fn default_blank_insert_reprojects_selection_to_shifted_source_cells() {
             start_col: 3,
             end_row: 0,
             end_col: 4,
+            mode: crate::model::SelectionMode::Linear,
         })
     );
 }
@@ -717,6 +723,7 @@ fn margin_insert_drops_margin_tail_without_aliasing_fixed_exterior_selection() {
             start_col: 6,
             end_row: 0,
             end_col: 7,
+            mode: crate::model::SelectionMode::Linear,
         })
     );
 }
@@ -998,6 +1005,7 @@ fn irm_wide_wrap_does_not_mutate_anchors_on_the_source_row() {
             start_col: 2,
             end_row: 0,
             end_col: 3,
+            mode: crate::model::SelectionMode::Linear,
         })
     );
 }
@@ -1030,6 +1038,7 @@ fn width_changing_overwrite_preserves_selection_of_later_content() {
             start_col: 2,
             end_row: 0,
             end_col: 3,
+            mode: crate::model::SelectionMode::Linear,
         })
     );
 }
@@ -1082,6 +1091,7 @@ fn trailing_blank_drag_survives_row_movement_and_a_new_commit() {
             start_col: 5,
             end_row: 1,
             end_col: 6,
+            mode: crate::model::SelectionMode::Linear,
         })
     );
 
@@ -1093,6 +1103,7 @@ fn trailing_blank_drag_survives_row_movement_and_a_new_commit() {
         start_col: 6,
         end_row: 1,
         end_col: 7,
+        mode: crate::model::SelectionMode::Linear,
     });
     assert_eq!(terminal.pointer.bounds(), expected);
     terminal.put_bytes(b"\x1b[3;1HX");

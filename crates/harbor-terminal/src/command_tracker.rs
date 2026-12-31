@@ -853,6 +853,7 @@ mod tests {
             start_col: start.col,
             end_row: end.generation,
             end_col: end.col,
+            mode: crate::model::SelectionMode::Linear,
         });
         assert_eq!(text, "err-A");
 
@@ -865,6 +866,7 @@ mod tests {
             start_col: start.col,
             end_row: end.generation,
             end_col: end.col,
+            mode: crate::model::SelectionMode::Linear,
         });
         assert_eq!(text, "err-B");
 
@@ -876,6 +878,7 @@ mod tests {
             start_col: start.col,
             end_row: end.generation,
             end_col: end.col,
+            mode: crate::model::SelectionMode::Linear,
         });
         assert_eq!(text, "err-A");
     }

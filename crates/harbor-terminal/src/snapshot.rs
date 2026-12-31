@@ -2,7 +2,7 @@
 pub use crate::model::{
     CellExtra, DirtyRange, HyperlinkId, TerminalSnapshot, TextUnitOverflow, UnderlineStyle,
 };
-pub use crate::screen::{Cell, CellAttrs, CursorShape, SelectionBounds};
+pub use crate::screen::{Cell, CellAttrs, CursorShape, SelectionBounds, SelectionMode};
 pub use crate::types::{
     CommandMarkKind, MAX_STICKY_PROMPT_ROWS, MIN_STICKY_PROMPT_VIEWPORT_ROWS, ScrollbarCommandMark,
     StickyPromptHeader,

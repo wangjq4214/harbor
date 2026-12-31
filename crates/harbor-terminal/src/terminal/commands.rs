@@ -73,6 +73,7 @@ impl Terminal {
             start_col: start_pos.col,
             end_row: end_pos.generation,
             end_col: end_pos.col,
+            mode: crate::model::SelectionMode::Linear,
         });
         (!text.is_empty()).then_some((start_pos, end_pos, text))
     }
