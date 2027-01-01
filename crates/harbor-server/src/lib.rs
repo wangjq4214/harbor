@@ -18,4 +18,6 @@ mod workspace_state;
 
 pub use diagnostics::{init_tracing, install_panic_hook};
 pub use runtime::{ServerHandle, ServerOptions, run_server, spawn_server_in_process};
+#[cfg(windows)]
+pub use tray::enable_process_dpi_awareness as enable_tray_dpi_awareness;
 pub use updater::applier::run_apply_update_plan;

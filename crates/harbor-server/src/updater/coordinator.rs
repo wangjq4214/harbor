@@ -24,7 +24,7 @@ use crate::updater::install::detect_install_kind;
 
 const STARTUP_CHECK_DELAY: Duration = Duration::from_secs(30);
 
-fn to_channel_dto(channel: ReleaseChannel) -> UpdateChannelDto {
+pub fn to_channel_dto(channel: ReleaseChannel) -> UpdateChannelDto {
     match channel {
         ReleaseChannel::Stable => UpdateChannelDto::Stable,
         ReleaseChannel::Nightly => UpdateChannelDto::Nightly,
@@ -154,6 +154,38 @@ impl UpdateCoordinator {
 
     pub fn is_busy(&self) -> bool {
         self.busy
+    }
+
+    pub fn local_build(&self) -> &BuildIdentity {
+        &self.local
+    }
+
+    pub fn effective_channel(&self, settings: UpdateSettings) -> UpdateChannelDto {
+        let plan = resolve_channel_plan(&self.local, settings, self.session_override, None);
+        to_channel_dto(plan.target_channel)
+    }
+
+    /// Updates the session-scoped target channel without spawning a network check or opening UI.
+    pub fn select_channel(&mut self, channel: ReleaseChannel) -> Result<(), String> {
+        if self.busy {
+            return Err("An update operation is already in progress.".to_owned());
+        }
+        self.session_override = Some(channel);
+        if self
+            .available
+            .as_ref()
+            .is_some_and(|candidate| candidate.manifest.channel != channel)
+        {
+            self.available = None;
+        }
+        if self
+            .pending_confirm
+            .as_ref()
+            .is_some_and(|pending| pending.candidate.manifest.channel != channel)
+        {
+            self.pending_confirm = None;
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -727,5 +759,89 @@ mod tests {
             UpdateSettings::default(),
         );
         assert!(coord.next_check_at().is_none());
+    }
+
+    #[test]
+    fn effective_channel_defaults_and_select_channel_does_not_start_check() {
+        use crate::updater::core::{ManifestAsset, SemVer};
+
+        let dir = tempfile::tempdir().unwrap();
+        let unbranded = BuildIdentity {
+            version: "0.2.6".into(),
+            channel: None,
+            commit: None,
+            build_number: None,
+        };
+        let mut coord = UpdateCoordinator::new_for_test(
+            unbranded,
+            InstallKind::UnpackagedDev {
+                exe_dir: dir.path().to_path_buf(),
+            },
+            "http://127.0.0.1:1/releases".into(),
+            dir.path().join("stage"),
+            UpdateSettings::default(),
+        );
+        assert_eq!(
+            coord.effective_channel(UpdateSettings::default()),
+            UpdateChannelDto::Stable
+        );
+
+        let nightly_local = BuildIdentity {
+            version: "0.2.6".into(),
+            channel: Some(ReleaseChannel::Nightly),
+            commit: Some("abcdef1".into()),
+            build_number: Some(1),
+        };
+        let nightly_coord = UpdateCoordinator::new_for_test(
+            nightly_local,
+            InstallKind::UnpackagedDev {
+                exe_dir: dir.path().to_path_buf(),
+            },
+            "http://127.0.0.1:1/releases".into(),
+            dir.path().join("stage-n"),
+            UpdateSettings::default(),
+        );
+        assert_eq!(
+            nightly_coord.effective_channel(UpdateSettings::default()),
+            UpdateChannelDto::Nightly
+        );
+
+        let dummy_asset = ManifestAsset {
+            name: "harbor.msi".into(),
+            sha256: "0".repeat(64),
+            size: 1,
+            download_url: "https://example.invalid/harbor.msi".into(),
+        };
+        coord.available = Some(UpdateCandidate {
+            manifest: ReleaseManifest {
+                schema_version: 1,
+                channel: ReleaseChannel::Stable,
+                tag: "v0.2.7".into(),
+                version: "0.2.7".into(),
+                semver: SemVer {
+                    major: 0,
+                    minor: 2,
+                    patch: 7,
+                },
+                display_version: "0.2.7".into(),
+                build_number: None,
+                commit: "abcdef1".into(),
+                published_at: "2027-01-01T00:00:00Z".into(),
+                run_url: "https://example.invalid/run".into(),
+                msi: dummy_asset.clone(),
+                portable_zip: dummy_asset,
+            },
+            is_channel_switch: false,
+            is_msi_downgrade: false,
+            config_pinned_channel: None,
+        });
+        coord.select_channel(ReleaseChannel::Nightly).unwrap();
+        assert!(!coord.is_busy());
+        assert_eq!(coord.session_override(), Some(ReleaseChannel::Nightly));
+        assert_eq!(
+            coord.effective_channel(UpdateSettings::default()),
+            UpdateChannelDto::Nightly
+        );
+        assert!(coord.available_summary().is_none());
     }
 }
