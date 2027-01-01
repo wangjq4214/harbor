@@ -381,7 +381,7 @@ fn mouse_tracking_fallback_cancel_and_encoding_overflow_preserve_vt_ownership() 
                 MouseEncoding::Urxvt => format!("\x1b[{};3;2M", code + 32).into_bytes(),
                 _ => format!("\x1b[<{code};3;2{}", if release { 'm' } else { 'M' }).into_bytes(),
             };
-            assert_eq!(take(&t, &written), expected);
+            assert_eq!(take(t, &written), expected);
         };
         assert_report(
             &mut t,

@@ -3,8 +3,8 @@ use std::{borrow::Borrow, collections::BTreeMap};
 use toml::Value;
 
 use crate::{
-    Diagnostic, DiagnosticLevel, ShellDefinition, ShellId, ShellSettings, error,
-    parse::{ShellLaunchPolicy, resolve_shell_launch},
+    Diagnostic, DiagnosticLevel, ExitBehavior, ShellDefinition, ShellId, ShellSettings, error,
+    parse::{ShellLaunchPolicy, parse_exit_behavior, resolve_shell_launch},
 };
 
 /// Persistent identity: the TOML table key, independent of its editable display name.
@@ -42,6 +42,9 @@ pub struct SessionProfile {
     /// Optional per-profile override for automatic shell integration injection.
     /// `None` inherits `[shell].integration`.
     pub integration: Option<bool>,
+    /// Optional per-profile override for pane exit retention policy.
+    /// `None` inherits `[shell].exit_behavior`.
+    pub exit_behavior: Option<ExitBehavior>,
 }
 
 pub(super) fn parse(
@@ -93,6 +96,7 @@ pub(super) fn parse(
                     | "directory"
                     | "environment"
                     | "integration"
+                    | "exit_behavior"
             )
         }) {
             diagnostics.push(error(
@@ -106,6 +110,18 @@ pub(super) fn parse(
                 None => {
                     diagnostics.push(error(
                         "profiles.integration must be a boolean; profile unavailable",
+                    ));
+                    None
+                }
+            },
+        };
+        let exit_behavior = match table.get("exit_behavior") {
+            None => None,
+            Some(value) => match parse_exit_behavior(value) {
+                Some(behavior) => Some(behavior),
+                None => {
+                    diagnostics.push(error(
+                        "profiles.exit_behavior must be \"close\", \"hold\", or \"hold_on_error\"; profile unavailable",
                     ));
                     None
                 }
@@ -154,6 +170,7 @@ pub(super) fn parse(
                     launch,
                     project,
                     integration,
+                    exit_behavior,
                 },
             );
         }

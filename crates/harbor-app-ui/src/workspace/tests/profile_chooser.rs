@@ -13,6 +13,7 @@ fn catalog() -> BTreeMap<ProfileId, SessionProfile> {
                 SessionProfile {
                     project: None,
                     integration: None,
+                    exit_behavior: None,
                     name: name.into(),
                     launch: ShellSettings {
                         program: Some("synthetic.exe".into()),

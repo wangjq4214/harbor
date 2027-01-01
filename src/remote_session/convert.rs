@@ -6,14 +6,14 @@ use harbor_app::overlay::confirmation::{
 };
 use harbor_app::overlay::resume::ResumeRecordView;
 use harbor_app::pane::drag::PaneDockSide;
-use harbor_app::tab_model::{RailItem, TabGroupId, TabGroupSnapshot, TabId};
+use harbor_app::tab_model::{PaneExitState, RailItem, TabGroupId, TabGroupSnapshot, TabId};
 use harbor_app::tab_rail::view::TabCommand;
 use harbor_app::workspace::{GroupEditorSubmission, SearchScope};
 use harbor_ipc::protocol::{
-    GroupActionDto, GroupIdDto, LogicalSizeDto, PaneActionDto, PaneDirectionDto, PaneIdDto,
-    PaneLayoutPresetDto, PendingResumeRecordDto, RailItemDto, SearchScopeDto, SplitAxisDto,
-    SplitBranchDto, TabActionDto, TabGroupDto, TabIdDto, UpdateChannelDto, UpdateConfirmationDto,
-    UpdatePackageKindDto,
+    GroupActionDto, GroupIdDto, LogicalSizeDto, PaneActionDto, PaneDirectionDto, PaneExitStateDto,
+    PaneIdDto, PaneLayoutPresetDto, PendingResumeRecordDto, RailItemDto, SearchScopeDto,
+    SplitAxisDto, SplitBranchDto, TabActionDto, TabGroupDto, TabIdDto, UpdateChannelDto,
+    UpdateConfirmationDto, UpdatePackageKindDto,
 };
 use harbor_widget::prelude::SplitAxis;
 
@@ -39,6 +39,8 @@ pub(super) fn pane_command_to_dto(
         PaneCommand::SplitVertical => PaneActionDto::SplitVertical,
         PaneCommand::Close => PaneActionDto::Close,
         PaneCommand::ClosePane(binding) => PaneActionDto::ClosePane(PaneIdDto(binding.pane.0)),
+        PaneCommand::Restart => PaneActionDto::Restart,
+        PaneCommand::RestartPane(binding) => PaneActionDto::RestartPane(PaneIdDto(binding.pane.0)),
         PaneCommand::Next => PaneActionDto::Next,
         PaneCommand::Previous => PaneActionDto::Previous,
         PaneCommand::Maximize => PaneActionDto::Maximize,
@@ -103,6 +105,12 @@ pub(super) fn pane_command_to_dto(
             },
             anchor_pane: anchor.map(|p| PaneIdDto(p.0)),
         },
+    }
+}
+
+pub(super) fn pane_exit_state_from_dto(dto: PaneExitStateDto) -> PaneExitState {
+    PaneExitState {
+        exit_code: dto.exit_code,
     }
 }
 

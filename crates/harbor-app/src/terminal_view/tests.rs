@@ -1054,8 +1054,10 @@ fn remote_bridge_filters_idle_hover_and_dedups_same_cell_pointer_moves() {
 
     // 1. Idle hover (MouseTrackingMode::Disabled, not dragging) suppresses remote PointerMove
     //    while keeping local Ctrl+hover underline and cursor feedback intact.
-    let mut ctrl = Modifiers::default();
-    ctrl.ctrl = true;
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
     let _ = (bridge.on_input)(
         &UiEvent::Pointer(
             PointerEvent::new(cell_0_0_a, PointerPhase::Move, PointerButton::Left, 1)

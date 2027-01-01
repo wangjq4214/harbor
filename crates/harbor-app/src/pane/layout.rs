@@ -1,6 +1,6 @@
 //! Application split-tree projection and identity-qualified allocation exchange.
 use crate::{
-    tab_model::{PaneBinding, PaneId},
+    tab_model::{PaneBinding, PaneExitState, PaneId},
     terminal_view::TerminalWidgetBridge,
 };
 use harbor_widget::ext::ExternalDrawId;
@@ -13,6 +13,7 @@ pub enum PaneLayout {
     Leaf {
         binding: PaneBinding,
         bridge: TerminalWidgetBridge,
+        exit_state: Option<PaneExitState>,
     },
     Split {
         path: Vec<bool>,
@@ -25,7 +26,9 @@ pub enum PaneLayout {
 impl PaneLayout {
     pub fn leaves(&self) -> Vec<(PaneBinding, ExternalDrawId)> {
         match self {
-            Self::Leaf { binding, bridge } => vec![(*binding, bridge.draw_id())],
+            Self::Leaf {
+                binding, bridge, ..
+            } => vec![(*binding, bridge.draw_id())],
             Self::Split { first, second, .. } => {
                 let mut leaves = first.leaves();
                 leaves.extend(second.leaves());
@@ -36,10 +39,25 @@ impl PaneLayout {
 
     pub fn bridge_for_pane(&self, pane_id: PaneId) -> Option<TerminalWidgetBridge> {
         match self {
-            Self::Leaf { binding, bridge } => (binding.pane == pane_id).then(|| bridge.clone()),
+            Self::Leaf {
+                binding, bridge, ..
+            } => (binding.pane == pane_id).then(|| bridge.clone()),
             Self::Split { first, second, .. } => first
                 .bridge_for_pane(pane_id)
                 .or_else(|| second.bridge_for_pane(pane_id)),
+        }
+    }
+
+    pub fn exit_state_for_pane(&self, pane_id: PaneId) -> Option<PaneExitState> {
+        match self {
+            Self::Leaf {
+                binding,
+                exit_state,
+                ..
+            } => (binding.pane == pane_id).then_some(*exit_state).flatten(),
+            Self::Split { first, second, .. } => first
+                .exit_state_for_pane(pane_id)
+                .or_else(|| second.exit_state_for_pane(pane_id)),
         }
     }
 }

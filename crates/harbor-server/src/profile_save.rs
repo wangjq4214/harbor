@@ -37,6 +37,7 @@ pub(crate) fn capture_recipe_with_resume(
             directory: None, // Initial cwd and OSC 7 are not save-time evidence.
             environment: provenance.configured_environment.clone(),
             integration: true,
+            exit_behavior: harbor_config::ExitBehavior::Close,
         },
     })
 }

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use toml::{Table, Value};
 
-use crate::{Diagnostic, ShellDefinition, ShellId, ShellSettings};
+use crate::{Diagnostic, ExitBehavior, ShellDefinition, ShellId, ShellSettings};
 
 use super::helpers::{
     error, merge_environment, parse_directory_field, parse_environment_field, parse_program_field,
@@ -168,6 +168,15 @@ pub(crate) fn resolve_shell_launch(
     }
 }
 
+pub(crate) fn parse_exit_behavior(value: &Value) -> Option<ExitBehavior> {
+    match value.as_str()? {
+        "close" => Some(ExitBehavior::Close),
+        "hold" => Some(ExitBehavior::Hold),
+        "hold_on_error" => Some(ExitBehavior::HoldOnError),
+        _ => None,
+    }
+}
+
 pub(super) fn parse_shell(
     value: Option<&Value>,
     shells: &BTreeMap<ShellId, ShellDefinition>,
@@ -189,6 +198,7 @@ pub(super) fn parse_shell(
             "environment",
             "directory",
             "integration",
+            "exit_behavior",
         ],
         "shell",
         diagnostics,
@@ -198,6 +208,14 @@ pub(super) fn parse_shell(
             Some(enabled) => settings.integration = enabled,
             None => diagnostics.push(error(
                 "shell.integration must be a boolean; using default true",
+            )),
+        }
+    }
+    if let Some(value) = table.get("exit_behavior") {
+        match parse_exit_behavior(value) {
+            Some(behavior) => settings.exit_behavior = behavior,
+            None => diagnostics.push(error(
+                "shell.exit_behavior must be \"close\", \"hold\", or \"hold_on_error\"; using default \"close\"",
             )),
         }
     }

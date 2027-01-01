@@ -201,6 +201,7 @@ impl Fixture {
         PaneLayout::Leaf {
             binding: self.entries[idx].binding,
             bridge: self.entries[idx].bridge.clone(),
+            exit_state: None,
         }
     }
 
@@ -298,6 +299,7 @@ impl Fixture {
             pane_count: live.len(),
             maximized: self.maximized,
             broadcast_input: false,
+            focused_pane_exited: false,
         };
         let sessions: Vec<SessionId> = live
             .iter()

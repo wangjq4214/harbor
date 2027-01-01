@@ -51,6 +51,7 @@ fn startup_terminal_focus_routes_the_first_key_without_a_native_focus_event() {
         pane_count: 1,
         maximized: false,
         broadcast_input: false,
+        focused_pane_exited: false,
     };
     let ui = WorkspaceUiController::new(vec![snapshot], Some(bridge), 1000.0);
     let mut runtime = Runtime::new();

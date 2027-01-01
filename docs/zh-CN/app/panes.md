@@ -17,7 +17,8 @@
   - 处于最大化状态时，顶部居中会常驻轻量液态玻璃指示药丸（`Maximized (1/N) · Restore`，悬停提示当前生效的快捷键），标签栏对应条目也会显示缩放徽章。
   - 在最大化状态下执行 `SplitHorizontal`、`SplitVertical`、`FocusLeft/Right/Up/Down`、`Next`、`Previous` 或 `ResizeLeft/Right/Up/Down` 时，会自动先退出最大化状态再执行对应操作。**Toggle broadcast input**（`app.toggle-broadcast-input`）在最大化期间保持禁用，进入最大化时也会自动关闭广播。
 - **Ctrl+W** 仅关闭当前聚焦窗格；**Ctrl+Shift+W**（或标签栏上的关闭按钮）关闭整个标签页。显式重绑后的 `app.close-active-tab` 始终保持关闭整页语义。
-- 当会话中的 Shell 退出时，对应窗格会自动关闭（而子命令退出不会关闭窗格）。关闭当前聚焦窗格后，优先聚焦创建顺序中首个存活窗格；非聚焦窗格退出时保持当前界面或标签栏焦点不变。最后一个窗格关闭时会关闭其标签页；最后一个标签页关闭时会关闭当前窗口（`harbor-server` 与托盘驻留行为见[快速入门](getting-started.md)）。
+- 默认配置下（`[shell].exit_behavior = "close"`），当会话中的 Shell 退出时，对应窗格会自动关闭（而子命令退出不会关闭窗格）。关闭当前聚焦窗格后，优先聚焦创建顺序中首个存活窗格；非聚焦窗格退出时保持当前界面或标签栏焦点不变。最后一个窗格关闭时会关闭其标签页；最后一个标签页关闭时会关闭当前窗口（`harbor-server` 与托盘驻留行为见[快速入门](getting-started.md)）。
+- 将 `[shell].exit_behavior`（或单配置 `[profiles.<id>].exit_behavior`）设为 `"hold"` 时，退出的窗格会保留在原分屏位置并在底部居中显示悬浮液态玻璃胶囊（紧凑 `Exited · N` 状态标签、**Restart** / **Close** 控件，终端内容区保持清晰无遮挡），同时支持只读检查（滚动、选区复制、搜索、`shell.open-output-in-editor` 与 `harbor ctl capture`）；设为 `"hold_on_error"` 时仅在非零或未知退出码下保留。聚焦已退出窗格（且无弹窗、搜索或 Vi Copy Mode 激活）时按 **Enter**，或在命令面板运行 `pane.restart`，即可用原启动配置原地重启（保持 `pane_id` 与分屏比例，目录优先使用最后已知的已校验本地 CWD，否则回退至初始目录）。已退出窗格会忽略 `Broadcast Input`，并拒绝 `harbor ctl send`。
 
 上述所有操作均可通过命令面板触发或自定义快捷键；修改绑定前请查阅[完整命令表](commands.md#内置快捷键)。除非在当前标签页显式开启广播输入，否则搜索、输入与文本选择均精确作用于目标会话，不会波及其他窗格。多行粘贴或 OSC 52 确认浮层始终绑定到发起请求的原始存活会话，关闭或退出源会话不会将审批转移给同级窗格。
 

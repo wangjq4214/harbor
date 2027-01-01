@@ -139,8 +139,10 @@ impl Component for GlassGalleryApp {
         let opaque = cur.reduced_transparency || cur.appearance.forces_opaque();
         let dark = cur.appearance.is_dark();
 
-        let mut theme = Theme::default();
-        theme.reduced_motion = cur.reduced_motion;
+        let theme = Theme {
+            reduced_motion: cur.reduced_motion,
+            ..Default::default()
+        };
 
         let fg = if dark {
             Color::from_srgb_u8(245, 247, 252, 255)
@@ -447,9 +449,9 @@ fn build_backdrop(kind: BackdropKind, dark: bool) -> View {
     }
 }
 
-fn glass_card(
-    title: &str,
-    subtitle: &str,
+struct GlassCardProps<'a> {
+    title: &'a str,
+    subtitle: &'a str,
     size: Size,
     radius_dp: f32,
     style: GlassStyle,
@@ -457,7 +459,20 @@ fn glass_card(
     dark: bool,
     fg: Color,
     muted: Color,
-) -> View {
+}
+
+fn glass_card(props: GlassCardProps<'_>) -> View {
+    let GlassCardProps {
+        title,
+        subtitle,
+        size,
+        radius_dp,
+        style,
+        opaque,
+        dark,
+        fg,
+        muted,
+    } = props;
     let radius = BorderRadius::all(radius_dp).unwrap();
     let content = Padding::all(18.0).unwrap().child(
         Column::new()
@@ -502,43 +517,43 @@ fn build_optics_section(
     fg: Color,
     muted: Color,
 ) -> View {
-    let regular_card = glass_card(
-        "Regular Glass (Large Panel)",
-        "13-tap Mipmap pyramid, Squircle corners, dual-ray refraction, edge bleed, vivid rim & shadow",
-        Size::new(340.0, 190.0),
-        26.0,
-        GlassStyle::regular().dark(dark),
+    let regular_card = glass_card(GlassCardProps {
+        title: "Regular Glass (Large Panel)",
+        subtitle: "13-tap Mipmap pyramid, Squircle corners, dual-ray refraction, edge bleed, vivid rim & shadow",
+        size: Size::new(340.0, 190.0),
+        radius_dp: 26.0,
+        style: GlassStyle::regular().dark(dark),
         opaque,
         dark,
         fg,
         muted,
-    );
+    });
 
-    let clear_card = glass_card(
-        "Clear Glass (High Clarity)",
-        "Lighter depth blur, crisper dual-ray refraction + ovalization",
-        Size::new(340.0, 190.0),
-        26.0,
-        GlassStyle::clear().dark(dark),
+    let clear_card = glass_card(GlassCardProps {
+        title: "Clear Glass (High Clarity)",
+        subtitle: "Lighter depth blur, crisper dual-ray refraction + ovalization",
+        size: Size::new(340.0, 190.0),
+        radius_dp: 26.0,
+        style: GlassStyle::clear().dark(dark),
         opaque,
         dark,
         fg,
         muted,
-    );
+    });
 
-    let tinted_card = glass_card(
-        "Tinted Regular Glass",
-        "Luminance-adaptive 3x4 tint matrix over colorful backdrops",
-        Size::new(280.0, 190.0),
-        24.0,
-        GlassStyle::regular()
+    let tinted_card = glass_card(GlassCardProps {
+        title: "Tinted Regular Glass",
+        subtitle: "Luminance-adaptive 3x4 tint matrix over colorful backdrops",
+        size: Size::new(280.0, 190.0),
+        radius_dp: 24.0,
+        style: GlassStyle::regular()
             .dark(dark)
             .tint(Some(Color::from_srgb_u8(56, 189, 248, 86))),
         opaque,
         dark,
         fg,
         muted,
-    );
+    });
 
     let interactive_chip = GlassSurface::with_style(GlassStyle::regular().dark(dark))
         .glass_enabled(!opaque)
@@ -564,29 +579,29 @@ fn build_optics_section(
             ),
         );
 
-    let clear_chip = glass_card(
-        "Clear Chip",
-        "High-clarity accent",
-        Size::new(190.0, 74.0),
-        20.0,
-        GlassStyle::clear().dark(dark),
+    let clear_chip = glass_card(GlassCardProps {
+        title: "Clear Chip",
+        subtitle: "High-clarity accent",
+        size: Size::new(190.0, 74.0),
+        radius_dp: 20.0,
+        style: GlassStyle::clear().dark(dark),
         opaque,
         dark,
         fg,
         muted,
-    );
+    });
 
-    let small_regular = glass_card(
-        "Small Regular (64dp)",
-        "Size-interpolated optics",
-        Size::new(220.0, 64.0),
-        18.0,
-        GlassStyle::regular().dark(dark),
+    let small_regular = glass_card(GlassCardProps {
+        title: "Small Regular (64dp)",
+        subtitle: "Size-interpolated optics",
+        size: Size::new(220.0, 64.0),
+        radius_dp: 18.0,
+        style: GlassStyle::regular().dark(dark),
         opaque,
         dark,
         fg,
         muted,
-    );
+    });
 
     Column::new()
         .gap(22.0)
@@ -670,17 +685,17 @@ fn build_group_and_blur_section(
 
     // 1. Adjacent pills inside a GlassGroup demonstrating smooth-union melting.
     let pill = |label: &str, w: f32| {
-        glass_card(
-            label,
-            "",
-            Size::new(w, 54.0),
-            27.0,
-            group_spec,
+        glass_card(GlassCardProps {
+            title: label,
+            subtitle: "",
+            size: Size::new(w, 54.0),
+            radius_dp: 27.0,
+            style: group_spec,
             opaque,
             dark,
             fg,
             muted,
-        )
+        })
     };
     let melted_cluster: View = {
         let row = Row::new()
@@ -706,31 +721,31 @@ fn build_group_and_blur_section(
     // 2. Overlapping shapes demonstrating Clark `soft` morph blending.
     let overlapping_morph: View = {
         let pair = Stack::new()
-            .push_child(glass_card(
-                "Trigger",
-                "Base pill",
-                Size::new(130.0, 60.0),
-                24.0,
-                group_spec,
+            .push_child(glass_card(GlassCardProps {
+                title: "Trigger",
+                subtitle: "Base pill",
+                size: Size::new(130.0, 60.0),
+                radius_dp: 24.0,
+                style: group_spec,
                 opaque,
                 dark,
                 fg,
                 muted,
-            ))
+            }))
             .push_child(
                 Padding::trbl(22.0, 0.0, 0.0, 96.0)
                     .unwrap()
-                    .child(glass_card(
-                        "Morph Panel",
-                        "Overlapping SDF with Clark soft",
-                        Size::new(220.0, 96.0),
-                        24.0,
-                        group_spec,
+                    .child(glass_card(GlassCardProps {
+                        title: "Morph Panel",
+                        subtitle: "Overlapping SDF with Clark soft",
+                        size: Size::new(220.0, 96.0),
+                        radius_dp: 24.0,
+                        style: group_spec,
                         opaque,
                         dark,
                         fg,
                         muted,
-                    )),
+                    })),
             );
         if opaque {
             pair.into_child_view()
@@ -1090,7 +1105,8 @@ fn build_transform_and_lens_section(
     fg: Color,
     muted: Color,
 ) -> View {
-    let presets: &[(u8, &str, (f32, f32), (f32, f32))] = &[
+    type TransformPreset = (u8, &'static str, (f32, f32), (f32, f32));
+    let presets: &[TransformPreset] = &[
         (0, "Identity (1.0x)", (1.0, 1.0), (0.0, 0.0)),
         (1, "Scale 1.12x", (1.12, 1.12), (0.0, 0.0)),
         (2, "Flex (1.16x, 0.94x)", (1.16, 0.94), (0.0, -4.0)),

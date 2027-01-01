@@ -626,3 +626,9 @@ impl ExternalBenchHarness {
         self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
+
+impl Default for ExternalBenchHarness {
+    fn default() -> Self {
+        Self::new()
+    }
+}

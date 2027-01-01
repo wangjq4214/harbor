@@ -168,8 +168,10 @@ fn tone_flip_rebuilds_descendant_once_transitions_darkness_over_0_3s_and_stops_p
 #[test]
 fn reduced_motion_snaps_darkness_immediately_with_zero_poll_frames() {
     let observed = Rc::new(RefCell::new(Vec::new()));
-    let mut theme = Theme::default();
-    theme.reduced_motion = true;
+    let theme = Theme {
+        reduced_motion: true,
+        ..Default::default()
+    };
 
     let mut rt = Runtime::new();
     rt.set_viewport(Viewport::new(200, 200, 1.0));

@@ -4,10 +4,10 @@ use std::time::Instant;
 
 use anyhow::{Context as _, Result, anyhow};
 use harbor_ipc::protocol::{
-    CopyModeActionDto, HostEffectDto, ScrollActionDto, ServerMessage, SessionActionDto,
+    CopyModeActionDto, HostEffectDto, PaneIdDto, ScrollActionDto, ServerMessage, SessionActionDto,
     SessionIdDto,
 };
-use harbor_terminal::input::TerminalEvent;
+use harbor_terminal::input::{TerminalEvent, TerminalKey, TerminalKeyboardEvent};
 
 use super::ServerWorkspace;
 
@@ -43,9 +43,50 @@ impl ServerWorkspace {
             && tab.panes.len() > 1
             && tab.maximized_pane.is_none()
         {
-            return tab.panes.iter().map(|p| p.session_id).collect();
+            return tab
+                .panes
+                .iter()
+                .map(|p| p.session_id)
+                .filter(|sid| !self.is_session_exited(*sid))
+                .collect();
+        }
+        if self.is_session_exited(session_id) {
+            return Vec::new();
         }
         vec![session_id]
+    }
+
+    /// Returns the pane ID to restart if `event` is an unmodified, non-repeat `Enter`
+    /// key-down directed at a held-exited session outside Vi Copy Mode.
+    pub fn restart_pane_for_input(
+        &self,
+        session_id: SessionIdDto,
+        event: &TerminalEvent,
+    ) -> Option<PaneIdDto> {
+        let session = self.sessions.get(&session_id)?;
+        if !session.is_exited() || session.terminal.is_copy_mode_active() {
+            return None;
+        }
+        let is_plain_enter = matches!(
+            event,
+            TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+                key: TerminalKey::Enter | TerminalKey::NumpadEnter,
+                modifiers,
+                metadata,
+            }) if !modifiers.shift
+                && !modifiers.ctrl
+                && !modifiers.alt
+                && !modifiers.meta
+                && !metadata.repeat
+        );
+        if !is_plain_enter {
+            return None;
+        }
+        let tab = self.topology.find_tab_by_session(session_id)?;
+        tab.panes
+            .iter()
+            .find(|p| p.session_id == session_id)
+            .map(|p| p.id)
     }
 
     pub fn handle_terminal_input(
@@ -54,8 +95,21 @@ impl ServerWorkspace {
         event: TerminalEvent,
         now: Instant,
     ) -> Result<(Vec<ServerMessage>, Vec<HostEffectDto>)> {
-        let targets = if matches!(event, TerminalEvent::Keyboard(_)) {
-            self.broadcast_target_sessions(session_id)
+        let is_keyboard = matches!(event, TerminalEvent::Keyboard(_));
+        let targets = if is_keyboard {
+            if self.is_session_exited(session_id) {
+                let allow_copy_mode = self
+                    .sessions
+                    .get(&session_id)
+                    .is_some_and(|s| s.terminal.is_copy_mode_active());
+                if allow_copy_mode {
+                    vec![session_id]
+                } else {
+                    return Ok((Vec::new(), Vec::new()));
+                }
+            } else {
+                self.broadcast_target_sessions(session_id)
+            }
         } else {
             vec![session_id]
         };
@@ -148,7 +202,9 @@ impl ServerWorkspace {
             .map_err(|err| anyhow!("{err}"))?;
 
         let topology_changed = self.focus_session(session_id);
-        if let Some(session) = self.sessions.get_mut(&session_id) {
+        if let Some(session) = self.sessions.get_mut(&session_id)
+            && !session.is_exited()
+        {
             session.write_paste(&formatted)?;
         }
         Ok(topology_changed)

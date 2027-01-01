@@ -1203,9 +1203,11 @@ fn quick_save_and_profile_launch_osc7_round_trip_over_ipc() {
             environment: std::collections::BTreeMap::new(),
             directory: None,
             integration: true,
+            exit_behavior: harbor_config::ExitBehavior::Close,
         },
         project: None,
         integration: None,
+        exit_behavior: None,
     };
     write_message(
         &mut writer,

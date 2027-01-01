@@ -1,8 +1,8 @@
 //! Pure binary pane split-tree geometry, traversal, and ratio adjustment helpers.
 
 use harbor_ipc::protocol::{
-    LogicalSizeDto, PaneDirectionDto, PaneIdDto, PaneLayoutPresetDto, PaneNodeDto, SessionIdDto,
-    SplitAxisDto, SplitBranchDto,
+    LogicalSizeDto, PaneDirectionDto, PaneExitStateDto, PaneIdDto, PaneLayoutPresetDto,
+    PaneNodeDto, SessionIdDto, SplitAxisDto, SplitBranchDto,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -20,8 +20,12 @@ pub(super) enum PaneTree {
 }
 
 impl PaneTree {
-    /// Projects this domain tree onto the wire DTO, computing per-leaf remote SSH flags.
-    pub(super) fn to_dto(&self, is_remote_ssh: &impl Fn(SessionIdDto) -> bool) -> PaneNodeDto {
+    /// Projects this domain tree onto the wire DTO, computing per-leaf remote SSH and exit state.
+    pub(super) fn to_dto(
+        &self,
+        is_remote_ssh: &impl Fn(SessionIdDto) -> bool,
+        exit_state: &impl Fn(SessionIdDto) -> Option<PaneExitStateDto>,
+    ) -> PaneNodeDto {
         match self {
             Self::Leaf {
                 pane_id,
@@ -30,6 +34,7 @@ impl PaneTree {
                 pane_id: *pane_id,
                 session_id: *session_id,
                 is_remote_ssh: is_remote_ssh(*session_id),
+                exit_state: exit_state(*session_id),
             },
             Self::Split {
                 axis,
@@ -39,8 +44,8 @@ impl PaneTree {
             } => PaneNodeDto::Split {
                 axis: *axis,
                 ratio: *ratio,
-                first: Box::new(first.to_dto(is_remote_ssh)),
-                second: Box::new(second.to_dto(is_remote_ssh)),
+                first: Box::new(first.to_dto(is_remote_ssh, exit_state)),
+                second: Box::new(second.to_dto(is_remote_ssh, exit_state)),
             },
         }
     }
@@ -139,6 +144,27 @@ pub(super) fn split_tree(
             split_tree(first, source, target, target_session, axis)
                 || split_tree(second, source, target, target_session, axis)
         }
+    }
+}
+
+/// Replaces the backing session of `target_pane` in place, returning the previous session ID.
+pub(super) fn replace_session(
+    node: &mut PaneTree,
+    target_pane: PaneIdDto,
+    new_session: SessionIdDto,
+) -> Option<SessionIdDto> {
+    match node {
+        PaneTree::Leaf {
+            pane_id,
+            session_id,
+        } if *pane_id == target_pane => {
+            let old = *session_id;
+            *session_id = new_session;
+            Some(old)
+        }
+        PaneTree::Leaf { .. } => None,
+        PaneTree::Split { first, second, .. } => replace_session(first, target_pane, new_session)
+            .or_else(|| replace_session(second, target_pane, new_session)),
     }
 }
 

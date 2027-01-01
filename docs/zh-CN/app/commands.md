@@ -23,6 +23,7 @@
 | `app.tab-group-toggle-persistent` | 无 | 切换当前标签页所属标签组是否持久化保存至 `tab-groups.json` |
 | `app.tab-group-delete` | 无 | 删除当前标签页所属标签组定义（成员标签页保留并转为未分组） |
 | `app.close-pane` | Ctrl+W | 关闭当前聚焦窗格；最后一个窗格关闭时关闭所属标签页 |
+| `pane.restart` | *（未绑定）* | 原地重启当前聚焦的已退出窗格（聚焦时亦可直接按 `Enter`） |
 | `app.close-active-tab` | Ctrl+Shift+W | 关闭整个当前标签页及其中全部会话；最后一个标签页关闭窗口 |
 | `app.split-horizontal` | Ctrl+Shift+D | 按当前源上下文左右分屏，或回退至默认 Shell |
 | `app.split-vertical` | Ctrl+Shift+E | 按当前源上下文上下分屏 |

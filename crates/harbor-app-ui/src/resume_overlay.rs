@@ -281,6 +281,7 @@ mod tests {
             pane_count: 1,
             maximized: false,
             broadcast_input: false,
+            focused_pane_exited: false,
         }];
         let (bridge, _handle) = TerminalWidgetBridge::new_remote(
             ExternalDrawId::new(1),

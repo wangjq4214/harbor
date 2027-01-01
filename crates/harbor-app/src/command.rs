@@ -197,6 +197,8 @@ pub enum PaneCommand {
     MaximizePane(crate::tab_model::PaneBinding),
     Close,
     ClosePane(crate::tab_model::PaneBinding),
+    Restart,
+    RestartPane(crate::tab_model::PaneBinding),
     Focus(crate::tab_model::PaneBinding),
     FocusLeft,
     FocusRight,
@@ -357,6 +359,14 @@ pub fn command_availability(
     match availability_policy(command) {
         AvailabilityPolicy::Always => Ok(()),
         AvailabilityPolicy::ActiveTerminal => active.map(|_| ()).ok_or("No active terminal"),
+        AvailabilityPolicy::ActivePaneExited => {
+            let tab = active.ok_or("No active terminal")?;
+            if tab.focused_pane_exited {
+                Ok(())
+            } else {
+                Err("Focused pane is still running")
+            }
+        }
         AvailabilityPolicy::PrimaryScreen(alt_err) => {
             active.ok_or("No active terminal")?;
             if context.alternate_screen {

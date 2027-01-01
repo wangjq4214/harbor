@@ -107,6 +107,7 @@ mod tests {
         let profile = SessionProfile {
             project: None,
             integration: None,
+            exit_behavior: None,
             name: "New\" 名".into(),
             launch: ShellSettings {
                 program: Some("cmd.exe".into()),
@@ -114,6 +115,7 @@ mod tests {
                 directory: Some(std::env::current_dir().unwrap()),
                 environment: [("SYNTHETIC".into(), "literal $HOME".into())].into(),
                 integration: true,
+                exit_behavior: crate::ExitBehavior::Close,
             },
         };
         let (text, loaded) = append_profile(&path, source, &profile).unwrap();
@@ -150,6 +152,7 @@ mod tests {
         let mut profile = SessionProfile {
             project: Some(project.clone()),
             integration: None,
+            exit_behavior: None,
             name: "WSL Codex".into(),
             launch: ShellSettings {
                 program: Some("wsl.exe".into()),
@@ -157,6 +160,7 @@ mod tests {
                 directory: None,
                 environment: Default::default(),
                 integration: true,
+                exit_behavior: crate::ExitBehavior::Close,
             },
         };
 
@@ -195,6 +199,7 @@ mod tests {
         let base = SessionProfile {
             project: None,
             integration: None,
+            exit_behavior: None,
             name: "Valid".into(),
             launch: ShellSettings {
                 program: Some("cmd.exe".into()),

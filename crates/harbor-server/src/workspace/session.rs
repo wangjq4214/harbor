@@ -212,6 +212,7 @@ impl ServerWorkspace {
     ) -> Result<SessionIdDto> {
         let session_id = self.alloc_session_id();
         let size = size.normalized();
+        let launch_command = command.clone();
         let mut command = command.clone();
         command.inject_osc7577_token = self.should_inject_osc7577_token(command.program.as_deref());
         command.pane_id = pane_id.map(|id| id.0);
@@ -257,6 +258,8 @@ impl ServerWorkspace {
                 id: session_id,
                 profile_id,
                 is_resumed_session: false,
+                launch_command,
+                exit_state: None,
                 terminal,
                 title: shell_name.clone(),
                 shell_fallback: shell_name,
@@ -646,6 +649,75 @@ impl ServerWorkspace {
         self.sessions
             .get(&session_id)
             .is_some_and(|s| s.terminal.is_session_closed() || s.terminal.shell_process_exited())
+    }
+
+    pub fn is_session_exited(&self, session_id: SessionIdDto) -> bool {
+        self.sessions
+            .get(&session_id)
+            .is_some_and(ServerSession::is_exited)
+    }
+
+    pub(super) fn effective_exit_behavior(
+        &self,
+        session: &ServerSession,
+    ) -> harbor_config::ExitBehavior {
+        session
+            .profile_id
+            .as_ref()
+            .and_then(|id| self.settings.profiles.get(id.as_str()))
+            .and_then(|profile| profile.exit_behavior)
+            .unwrap_or(self.settings.shell.exit_behavior)
+    }
+
+    /// Evaluates a closed session against its effective `ExitBehavior` policy.
+    ///
+    /// Already-held sessions and scratchpad sessions follow dedicated rules:
+    /// held sessions are idempotent no-ops, and scratchpad always closes in v1.
+    pub fn handle_session_exit(
+        &mut self,
+        session_id: SessionIdDto,
+    ) -> super::SessionExitDisposition {
+        use harbor_config::ExitBehavior;
+        if self.topology.scratchpad_session == Some(session_id) {
+            let (removed, last_closed) = self.remove_session_pane(session_id);
+            return if removed {
+                super::SessionExitDisposition::Removed { last_closed }
+            } else {
+                super::SessionExitDisposition::AlreadyHandled
+            };
+        }
+        let Some((exit_behavior, already_exited, exit_code)) =
+            self.sessions.get(&session_id).map(|session| {
+                (
+                    self.effective_exit_behavior(session),
+                    session.is_exited(),
+                    session.terminal.shell_exit_code(),
+                )
+            })
+        else {
+            return super::SessionExitDisposition::AlreadyHandled;
+        };
+        if already_exited {
+            return super::SessionExitDisposition::AlreadyHandled;
+        }
+        let should_hold = match exit_behavior {
+            ExitBehavior::Close => false,
+            ExitBehavior::Hold => true,
+            ExitBehavior::HoldOnError => exit_code != Some(0),
+        };
+        if should_hold {
+            if let Some(session) = self.sessions.get_mut(&session_id) {
+                session.mark_exited(exit_code);
+            }
+            super::SessionExitDisposition::Held
+        } else {
+            let (removed, last_closed) = self.remove_session_pane(session_id);
+            if removed {
+                super::SessionExitDisposition::Removed { last_closed }
+            } else {
+                super::SessionExitDisposition::AlreadyHandled
+            }
+        }
     }
 
     pub fn acknowledge_update(&mut self, session_id: SessionIdDto, update_id: u64) {

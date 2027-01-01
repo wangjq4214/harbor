@@ -125,6 +125,7 @@ impl RemoteLayoutFixture {
         PaneLayout::Leaf {
             binding: self.panes[index].binding,
             bridge: self.panes[index].bridge.clone(),
+            exit_state: None,
         }
     }
 
@@ -185,6 +186,7 @@ impl RemoteLayoutFixture {
             pane_count: live_sessions.len(),
             maximized: self.maximized,
             broadcast_input: false,
+            focused_pane_exited: false,
         };
         let layout = self.build_layout();
         self.ui

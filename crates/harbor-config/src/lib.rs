@@ -340,6 +340,15 @@ impl Default for FontSettings {
     }
 }
 
+/// Policy controlling whether a pane closes or stays open for inspection after its process exits.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ExitBehavior {
+    #[default]
+    Close,
+    Hold,
+    HoldOnError,
+}
+
 #[derive(Clone, Eq, PartialEq)]
 pub struct ShellSettings {
     /// Requested executable. `None` uses platform defaults (Windows: pwsh → powershell → COMSPEC/cmd).
@@ -351,6 +360,8 @@ pub struct ShellSettings {
     pub directory: Option<PathBuf>,
     /// Whether to inject built-in automatic shell integration (`[shell].integration`, default `true`).
     pub integration: bool,
+    /// Pane exit retention policy (`[shell].exit_behavior`, default `"close"`).
+    pub exit_behavior: ExitBehavior,
 }
 
 impl Default for ShellSettings {
@@ -361,6 +372,7 @@ impl Default for ShellSettings {
             environment: BTreeMap::new(),
             directory: None,
             integration: true,
+            exit_behavior: ExitBehavior::default(),
         }
     }
 }
@@ -373,6 +385,7 @@ impl std::fmt::Debug for ShellSettings {
             .field("environment", &"<redacted>")
             .field("directory", &self.directory)
             .field("integration", &self.integration)
+            .field("exit_behavior", &self.exit_behavior)
             .finish()
     }
 }

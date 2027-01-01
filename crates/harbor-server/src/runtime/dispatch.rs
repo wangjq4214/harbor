@@ -180,6 +180,10 @@ impl ServerState {
                 let _ = self.control_tx.send(ServerControl::TrayQuit);
             }
             ClientMessage::TerminalInput { session_id, event } => {
+                if let Some(pane_id) = self.workspace.restart_pane_for_input(session_id, &event) {
+                    self.handle_restart_pane(pane_id, now);
+                    return;
+                }
                 match self.workspace.handle_terminal_input(session_id, event, now) {
                     Ok((updates, effects)) => {
                         if self.send_all(&updates) {
@@ -227,10 +231,19 @@ impl ServerState {
                 let res = self.workspace.execute_tab_action(action, &self.control_tx);
                 self.finish_topology_result("Tab action", res);
             }
-            ClientMessage::PaneAction(action) => {
-                let res = self.workspace.execute_pane_action(action, &self.control_tx);
-                self.finish_topology_result("Pane action", res);
-            }
+            ClientMessage::PaneAction(action) => match action {
+                harbor_ipc::protocol::PaneActionDto::Restart => {
+                    let res = self.workspace.restart_focused_pane(&self.control_tx);
+                    self.handle_restart_result(res, now);
+                }
+                harbor_ipc::protocol::PaneActionDto::RestartPane(pane_id) => {
+                    self.handle_restart_pane(pane_id, now);
+                }
+                other => {
+                    let res = self.workspace.execute_pane_action(other, &self.control_tx);
+                    self.finish_topology_result("Pane action", res);
+                }
+            },
             ClientMessage::ScratchpadAction(action) => {
                 match self
                     .workspace
@@ -484,13 +497,31 @@ impl ServerState {
                 self.workspace.topology(),
             ));
         }
-        if self.workspace.is_session_closed(session_id) {
+        if self.workspace.is_session_closed(session_id)
+            && !self.workspace.is_session_exited(session_id)
+        {
             let _ = self.control_tx.send(ServerControl::PtyExited(session_id));
         }
     }
 
+    fn handle_restart_pane(&mut self, pane_id: harbor_ipc::protocol::PaneIdDto, now: Instant) {
+        let res = self.workspace.restart_pane(pane_id, &self.control_tx);
+        self.handle_restart_result(res, now);
+    }
+
+    fn handle_restart_result(&mut self, res: anyhow::Result<Option<SessionIdDto>>, now: Instant) {
+        match res {
+            Ok(Some(new_session_id)) => {
+                self.broadcast_topology_or_close(true, false);
+                self.sync_session_to_client(new_session_id, now);
+            }
+            Ok(None) => {}
+            Err(err) => self.send_error_notice(format!("Restart pane failed: {err:#}")),
+        }
+    }
+
     pub(super) fn handle_pty_exited(&mut self, session_id: SessionIdDto, now: Instant) {
-        // Drain any remaining buffered output before closing the pane.
+        // Drain any remaining buffered output before deciding whether to hold or close.
         let outcome = self.workspace.drain_session_output(
             session_id,
             self.has_writable_client(),
@@ -499,8 +530,15 @@ impl ServerState {
         );
         let _ = self.flush_drain_outcome(outcome);
         if self.workspace.is_session_closed(session_id) {
-            let (removed, last_closed) = self.workspace.remove_session_pane(session_id);
-            self.broadcast_topology_or_close(removed, last_closed);
+            match self.workspace.handle_session_exit(session_id) {
+                crate::workspace::SessionExitDisposition::AlreadyHandled => {}
+                crate::workspace::SessionExitDisposition::Held => {
+                    self.broadcast_topology_or_close(true, false);
+                }
+                crate::workspace::SessionExitDisposition::Removed { last_closed } => {
+                    self.broadcast_topology_or_close(true, last_closed);
+                }
+            }
         }
     }
 

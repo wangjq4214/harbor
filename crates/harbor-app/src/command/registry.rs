@@ -17,6 +17,7 @@ use crate::tab_rail::view::TabCommand;
 pub(super) enum AvailabilityPolicy {
     Always,
     ActiveTerminal,
+    ActivePaneExited,
     PrimaryScreen(&'static str),
     SearchOpen,
     MultiPane,
@@ -100,6 +101,7 @@ pub(super) fn availability_policy(command: AppCommand) -> AvailabilityPolicy {
         AppCommand::Pane(
             PaneCommand::MaximizePane(_)
             | PaneCommand::ClosePane(_)
+            | PaneCommand::RestartPane(_)
             | PaneCommand::Focus(_)
             | PaneCommand::SwapPanes { .. }
             | PaneCommand::DockPane { .. }
@@ -311,6 +313,14 @@ fn build_registry_entries() -> Vec<RegistryEntry> {
             ctrl('w'),
             true,
             AvailabilityPolicy::ActiveTerminal,
+        ),
+        spec(
+            "pane.restart",
+            "Restart exited pane",
+            AppCommand::Pane(PaneCommand::Restart),
+            None,
+            true,
+            AvailabilityPolicy::ActivePaneExited,
         ),
         spec(
             "app.focus-pane-left",

@@ -520,15 +520,17 @@ fn native_glass_tooltip_backdrop_emits_glass_primitive() {
     use harbor_widget::{Border, ControlBackdrop, GlassStyle, Insets, Paint};
 
     let spec = GlassStyle::regular().dark(true);
-    let mut theme = harbor_widget::Theme::default();
-    theme.tooltip = harbor_widget::TooltipStyle {
-        foreground: Color::WHITE,
-        background: Paint::Solid(Color::TRANSPARENT),
-        border: Border::all(Color::TRANSPARENT, 0.0).unwrap(),
-        radius: 6.0,
-        padding: Insets::symmetric(10.0, 5.0),
-        shadow: None,
-        backdrop: Some(ControlBackdrop::glass(spec)),
+    let theme = harbor_widget::Theme {
+        tooltip: harbor_widget::TooltipStyle {
+            foreground: Color::WHITE,
+            background: Paint::Solid(Color::TRANSPARENT),
+            border: Border::all(Color::TRANSPARENT, 0.0).unwrap(),
+            radius: 6.0,
+            padding: Insets::symmetric(10.0, 5.0),
+            shadow: None,
+            backdrop: Some(ControlBackdrop::glass(spec)),
+        },
+        ..Default::default()
     };
     let mut runtime = Runtime::new();
     runtime.set_viewport(Viewport::new(400, 160, 1.0));
@@ -565,8 +567,10 @@ fn per_instance_style_override_and_reduced_motion_instant_toggle() {
         padding: harbor_widget::Insets::symmetric(12.0, 5.0),
         ..harbor_widget::TooltipStyle::default()
     };
-    let mut theme = harbor_widget::Theme::default();
-    theme.reduced_motion = true;
+    let theme = harbor_widget::Theme {
+        reduced_motion: true,
+        ..Default::default()
+    };
     let mut runtime = Runtime::new();
     runtime.set_viewport(Viewport::new(400, 160, 1.0));
     runtime.set_root(

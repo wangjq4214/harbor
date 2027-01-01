@@ -64,6 +64,7 @@ fn snapshot(id: u64, active: bool, unread: bool) -> TabSnapshot {
         pane_count: 1,
         maximized: false,
         broadcast_input: false,
+        focused_pane_exited: false,
     }
 }
 
@@ -438,6 +439,7 @@ fn broadcast_active_tab_renders_warning_chrome_and_one_click_shutoff() {
                 session: SessionId(1),
             },
             bridge: b1.clone(),
+            exit_state: None,
         }),
         second: Box::new(PaneLayout::Leaf {
             binding: PaneBinding {
@@ -446,6 +448,7 @@ fn broadcast_active_tab_renders_warning_chrome_and_one_click_shutoff() {
                 session: SessionId(2),
             },
             bridge: b2,
+            exit_state: None,
         }),
     };
 
@@ -629,6 +632,7 @@ fn pane_hover_pill_single_pane_invariant_expansion_targeted_actions_and_maximize
             session: SessionId(1),
         },
         bridge: b1.clone(),
+        exit_state: None,
     };
     let ui = WorkspaceUiController::new(vec![single_snap.clone()], Some(b1.clone()), 1000.0);
     ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
@@ -689,10 +693,12 @@ fn pane_hover_pill_single_pane_invariant_expansion_targeted_actions_and_maximize
         first: Box::new(PaneLayout::Leaf {
             binding: binding_1,
             bridge: b1.clone(),
+            exit_state: None,
         }),
         second: Box::new(PaneLayout::Leaf {
             binding: binding_2,
             bridge: b2,
+            exit_state: None,
         }),
     };
     let ui = WorkspaceUiController::new(vec![multi_snap.clone()], Some(b1.clone()), 1000.0);
@@ -917,6 +923,7 @@ fn pane_drag_gesture_shows_preview_cancels_on_escape_and_dispatches_swap_dock_an
                 session: SessionId(1),
             },
             bridge: b1.clone(),
+            exit_state: None,
         }),
         second: Box::new(PaneLayout::Leaf {
             binding: PaneBinding {
@@ -925,6 +932,7 @@ fn pane_drag_gesture_shows_preview_cancels_on_escape_and_dispatches_swap_dock_an
                 session: SessionId(2),
             },
             bridge: b2,
+            exit_state: None,
         }),
     };
     let ui = WorkspaceUiController::new(vec![tab1.clone(), tab2.clone()], Some(b1.clone()), 1000.0);
@@ -1121,6 +1129,7 @@ fn expanded_pane_pill_drags_from_button_and_padding_in_single_move() {
                 session: SessionId(1),
             },
             bridge: b1.clone(),
+            exit_state: None,
         }),
         second: Box::new(PaneLayout::Leaf {
             binding: PaneBinding {
@@ -1129,6 +1138,7 @@ fn expanded_pane_pill_drags_from_button_and_padding_in_single_move() {
                 session: SessionId(2),
             },
             bridge: b2,
+            exit_state: None,
         }),
     };
     let ui = WorkspaceUiController::new(vec![tab1.clone()], Some(b1.clone()), 1000.0);
@@ -1319,6 +1329,7 @@ fn pane_drag_feedback_shows_ghost_card_source_dim_and_cursors() {
                 session: SessionId(1),
             },
             bridge: b1.clone(),
+            exit_state: None,
         }),
         second: Box::new(PaneLayout::Leaf {
             binding: PaneBinding {
@@ -1327,6 +1338,7 @@ fn pane_drag_feedback_shows_ghost_card_source_dim_and_cursors() {
                 session: SessionId(2),
             },
             bridge: b2,
+            exit_state: None,
         }),
     };
     let ui = WorkspaceUiController::new(vec![tab1.clone(), tab2.clone()], Some(b1.clone()), 1000.0);
@@ -1528,6 +1540,7 @@ fn file_drop_highlight_overlay_mounts_on_single_pane_and_clears() {
             session: SessionId(1),
         },
         bridge: b1.clone(),
+        exit_state: None,
     };
     let ui = WorkspaceUiController::new(vec![snap.clone()], Some(b1.clone()), 1000.0);
     ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
@@ -1592,6 +1605,7 @@ mod gpu {
                         session: SessionId(1),
                     },
                     bridge: b1.clone(),
+                    exit_state: None,
                 }),
                 second: Box::new(PaneLayout::Leaf {
                     binding: PaneBinding {
@@ -1600,6 +1614,7 @@ mod gpu {
                         session: SessionId(2),
                     },
                     bridge: b2,
+                    exit_state: None,
                 }),
             };
 
@@ -1720,6 +1735,7 @@ mod gpu {
                         session: SessionId(1),
                     },
                     bridge: b1.clone(),
+                    exit_state: None,
                 }),
                 second: Box::new(PaneLayout::Leaf {
                     binding: PaneBinding {
@@ -1728,6 +1744,7 @@ mod gpu {
                         session: SessionId(2),
                     },
                     bridge: b2,
+                    exit_state: None,
                 }),
             };
 
@@ -1864,6 +1881,7 @@ fn expanded_pane_pill_quick_layout_buttons_adapt_to_pane_count_width_and_accessi
                     session: SessionId(idx as u64),
                 },
                 bridge: b,
+                exit_state: None,
             }
         };
         let mut node = make_leaf(count);
@@ -2064,6 +2082,7 @@ fn pane_hover_pill_emits_single_outer_glass_and_snaps_with_zero_polls_under_redu
                 session: SessionId(1),
             },
             bridge: b1.clone(),
+            exit_state: None,
         }),
         second: Box::new(PaneLayout::Leaf {
             binding: PaneBinding {
@@ -2072,6 +2091,7 @@ fn pane_hover_pill_emits_single_outer_glass_and_snaps_with_zero_polls_under_redu
                 session: SessionId(2),
             },
             bridge: b2,
+            exit_state: None,
         }),
     };
     let mut tab1 = snapshot(1, true, false);
@@ -2264,6 +2284,7 @@ fn pane_pills_adapt_translucent_contrast_to_terminal_background_luminance() {
                     session: SessionId(1),
                 },
                 bridge: b1.clone(),
+                exit_state: None,
             }),
             second: Box::new(PaneLayout::Leaf {
                 binding: PaneBinding {
@@ -2272,6 +2293,7 @@ fn pane_pills_adapt_translucent_contrast_to_terminal_background_luminance() {
                     session: SessionId(2),
                 },
                 bridge: b2,
+                exit_state: None,
             }),
         };
         let mut tab1 = snapshot(1, true, false);
@@ -2614,6 +2636,7 @@ fn pane_pills_keep_preset_unchanged_in_opaque_and_high_contrast_modes() {
                     session: SessionId(1),
                 },
                 bridge: b1.clone(),
+                exit_state: None,
             }),
             second: Box::new(PaneLayout::Leaf {
                 binding: PaneBinding {
@@ -2622,6 +2645,7 @@ fn pane_pills_keep_preset_unchanged_in_opaque_and_high_contrast_modes() {
                     session: SessionId(2),
                 },
                 bridge: b2,
+                exit_state: None,
             }),
         };
 
@@ -2790,4 +2814,148 @@ fn main_window_root_reacts_when_backdrop_availability_changes_after_mount() {
         has_opaque_root_quad(&rt),
         "disabling backdrop after mount must restore opaque root fallback quad"
     );
+}
+
+#[test]
+fn exited_pane_floating_pill_renders_glass_fallbacks_and_actions() {
+    use harbor_app::tab_model::RailItem;
+
+    fn local_keyed_rect(runtime: &Runtime, key: &str) -> Rect {
+        fiber_ids(runtime)
+            .into_iter()
+            .find_map(|id| {
+                let fiber = runtime.arena().get(id)?;
+                fiber
+                    .key()
+                    .is_some_and(|k| k.text() == key)
+                    .then_some(fiber.layout_rect())
+                    .flatten()
+            })
+            .unwrap_or_else(|| panic!("expected mounted keyed widget '{key}'"))
+    }
+
+    fn count_glass_in_rect(runtime: &Runtime, bounds: Rect) -> usize {
+        let delta = runtime.pending_delta().expect("scene delta");
+        delta
+            .added
+            .iter()
+            .chain(&delta.modified)
+            .filter(|item| match item.primitive {
+                Primitive::Glass { rect, .. } => {
+                    rect.min.x >= bounds.min.x - 0.5
+                        && rect.min.y >= bounds.min.y - 0.5
+                        && rect.max.x <= bounds.max.x + 0.5
+                        && rect.max.y <= bounds.max.y + 0.5
+                }
+                _ => false,
+            })
+            .count()
+    }
+
+    assert_eq!(pane_overlays::exit_status_label(Some(0)), "Exited · 0");
+    assert_eq!(pane_overlays::exit_status_label(Some(42)), "Exited · 42");
+    assert_eq!(pane_overlays::exit_status_label(None), "Exited");
+
+    for (mode, software_renderer, expected_glass) in [
+        (harbor_config::AppearanceMode::Dark, false, 1usize),
+        (harbor_config::AppearanceMode::Light, false, 1usize),
+        (harbor_config::AppearanceMode::HighContrast, false, 0usize),
+        (harbor_config::AppearanceMode::Dark, true, 0usize),
+    ] {
+        let b1 = bridge(1);
+        let binding = PaneBinding {
+            workspace: TabId(1),
+            pane: PaneId(7),
+            session: SessionId(7),
+        };
+        let layout = PaneLayout::Leaf {
+            binding,
+            bridge: b1.clone(),
+            exit_state: Some(harbor_app::tab_model::PaneExitState { exit_code: Some(1) }),
+        };
+        let mut tab1 = snapshot(1, true, false);
+        tab1.binding = binding;
+        tab1.focused_pane_exited = true;
+        let ui = WorkspaceUiController::new(vec![tab1.clone()], Some(b1.clone()), 1000.0);
+        ui.publish_appearance_config(harbor_config::AppearanceSettings {
+            mode,
+            ..Default::default()
+        });
+        ui.set_software_renderer(software_renderer);
+        ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+            snapshots: vec![tab1],
+            groups: Vec::new(),
+            rail_order: vec![RailItem::Tab(TabId(1))],
+            active_bridge: Some(b1),
+            layout: Some(layout),
+            live_sessions: &[SessionId(7)],
+            logical_width: 1000.0,
+        });
+        let mut rt = mount(ui.clone(), 1000, 600);
+        let pill_rect = local_keyed_rect(&rt, "pane-exit-pill-7");
+        let restart_rect = local_keyed_rect(&rt, "pane-exit-restart-7");
+        let close_rect = local_keyed_rect(&rt, "pane-exit-close-7");
+        assert!(pill_rect.max.y - pill_rect.min.y >= 24.0);
+        assert!(restart_rect.max.x - restart_rect.min.x >= 20.0);
+        assert!(close_rect.max.x - close_rect.min.x >= 20.0);
+        // Floating pill must not span the full terminal width.
+        assert!(pill_rect.max.x - pill_rect.min.x < 400.0);
+        assert_eq!(
+            count_glass_in_rect(&rt, pill_rect),
+            expected_glass,
+            "mode={mode:?} software={software_renderer}"
+        );
+
+        if mode == harbor_config::AppearanceMode::Dark && !software_renderer {
+            let restart_pt = Point::new(
+                (restart_rect.min.x + restart_rect.max.x) * 0.5,
+                (restart_rect.min.y + restart_rect.max.y) * 0.5,
+            );
+            rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+                restart_pt,
+                PointerPhase::Down,
+                PointerButton::Left,
+                1,
+            )));
+            rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+                restart_pt,
+                PointerPhase::Up,
+                PointerButton::Left,
+                1,
+            )));
+            rt.update(Instant::now());
+            let actions = ui.drain_actions();
+            assert!(
+                actions
+                    .iter()
+                    .any(|r| r.command == AppCommand::Pane(PaneCommand::RestartPane(binding))),
+                "expected RestartPane dispatched, got {actions:?}"
+            );
+
+            let close_pt = Point::new(
+                (close_rect.min.x + close_rect.max.x) * 0.5,
+                (close_rect.min.y + close_rect.max.y) * 0.5,
+            );
+            rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+                close_pt,
+                PointerPhase::Down,
+                PointerButton::Left,
+                1,
+            )));
+            rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+                close_pt,
+                PointerPhase::Up,
+                PointerButton::Left,
+                1,
+            )));
+            rt.update(Instant::now());
+            let actions = ui.drain_actions();
+            assert!(
+                actions
+                    .iter()
+                    .any(|r| r.command == AppCommand::Pane(PaneCommand::ClosePane(binding))),
+                "expected ClosePane dispatched, got {actions:?}"
+            );
+        }
+    }
 }

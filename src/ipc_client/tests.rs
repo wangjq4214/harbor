@@ -53,6 +53,7 @@ fn sample_snapshot() -> ServerMessage {
                     pane_id: PaneIdDto(1),
                     session_id: SessionIdDto(1),
                     is_remote_ssh: false,
+                    exit_state: None,
                 },
             }],
             active_tab: Some(TabIdDto(1)),

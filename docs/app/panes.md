@@ -24,11 +24,8 @@ workspaces cannot move between windows.
 - **Ctrl+W** closes only the focused pane. **Ctrl+Shift+W** closes the entire tab,
   as does its rail close control. Explicit `app.close-active-tab` overrides still
   mean whole-tab close; rebinding does not change command meaning.
-- A session shell exiting closes that pane; a foreground program finishing does
-  not. Closing the focused leaf selects the first surviving pane in creation order;
-  an unfocused exit preserves the survivor's actual focus (including rail/editor
-  focus). The last pane closes its tab; the final tab closes the window without a
-  replacement shell.
+- A session shell exiting closes that pane by default (`[shell].exit_behavior = "close"`); a foreground program finishing does not. Closing the focused leaf selects the first surviving pane in creation order; an unfocused exit preserves the survivor's actual focus (including rail/editor focus). The last pane closes its tab; the final tab closes the window without a replacement shell.
+- Setting `[shell].exit_behavior` (or per-profile `[profiles.<id>].exit_behavior`) to `"hold"` keeps exited panes visible with a bottom-center floating Liquid Glass pill (**Restart** / **Close** controls, compact `Exited · N` label, and unobscured terminal output) and full read-only inspection (scrollback, selection/copy, search, `shell.open-output-in-editor`, and `harbor ctl capture`). Setting `"hold_on_error"` closes clean `0` exits and holds nonzero or unknown exit codes. While a held-exited pane is focused (outside modals, search, and Vi Copy Mode), press **Enter**—or run `pane.restart` from the Command Palette—to restart it in place with the original launch configuration, preferring the last validated local CWD (`OSC 9;9` / `OSC 7`) with fallback to the initial directory. Held panes ignore `Broadcast Input` and reject `harbor ctl send`.
 
 Commands are also available through the palette and the configurable registry.
 See [all IDs/defaults](commands.md#built-in-shortcuts) before changing bindings.

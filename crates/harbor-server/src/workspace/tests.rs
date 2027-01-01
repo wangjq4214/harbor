@@ -30,6 +30,8 @@ fn test_workspace_with_headless_session() -> (ServerWorkspace, SessionIdDto) {
             id: sid,
             profile_id: None,
             is_resumed_session: false,
+            launch_command: harbor_pty::ShellCommand::default(),
+            exit_state: None,
             terminal: term,
             title: "pwsh".to_owned(),
             shell_fallback: "pwsh".to_owned(),
@@ -688,9 +690,11 @@ fn profile_launch_precedence_honors_explicit_configured_osc7_and_fallback() {
                 environment: BTreeMap::from([("PROF".into(), "yes".into())]),
                 directory: None,
                 integration: true,
+                exit_behavior: harbor_config::ExitBehavior::Close,
             },
             project: None,
             integration: None,
+            exit_behavior: None,
         },
     );
     ws.settings.profiles.insert(
@@ -703,9 +707,11 @@ fn profile_launch_precedence_honors_explicit_configured_osc7_and_fallback() {
                 environment: BTreeMap::new(),
                 directory: Some(configured_dir.clone()),
                 integration: true,
+                exit_behavior: harbor_config::ExitBehavior::Close,
             },
             project: None,
             integration: None,
+            exit_behavior: None,
         },
     );
     ws.settings.profiles.insert(
@@ -718,9 +724,11 @@ fn profile_launch_precedence_honors_explicit_configured_osc7_and_fallback() {
                 environment: BTreeMap::new(),
                 directory: Some(temp.path().join("missing-profile-dir")),
                 integration: true,
+                exit_behavior: harbor_config::ExitBehavior::Close,
             },
             project: None,
             integration: None,
+            exit_behavior: None,
         },
     );
     ws.settings.profiles.insert(
@@ -733,6 +741,7 @@ fn profile_launch_precedence_honors_explicit_configured_osc7_and_fallback() {
                 environment: BTreeMap::new(),
                 directory: None,
                 integration: true,
+                exit_behavior: harbor_config::ExitBehavior::Close,
             },
             project: Some(harbor_config::ProjectRecipe {
                 environment: harbor_config::ProjectEnvironment::LocalPwsh,
@@ -740,6 +749,7 @@ fn profile_launch_precedence_honors_explicit_configured_osc7_and_fallback() {
                 agent: None,
             }),
             integration: None,
+            exit_behavior: None,
         },
     );
 
@@ -821,9 +831,11 @@ fn quick_save_transaction_preserves_comments_and_rejects_conflicts() {
             environment: BTreeMap::new(),
             directory: None,
             integration: true,
+            exit_behavior: harbor_config::ExitBehavior::Close,
         },
         project: None,
         integration: None,
+        exit_behavior: None,
     };
 
     // External modification blocks commit without clobbering disk content.
@@ -866,6 +878,8 @@ fn add_headless_tab(
             id: sid,
             profile_id: None,
             is_resumed_session: false,
+            launch_command: harbor_pty::ShellCommand::default(),
+            exit_state: None,
             terminal: Terminal::new_headless(8, 20),
             title: format!("tab-{}", tab_id.0),
             shell_fallback: "pwsh".to_owned(),
@@ -1183,9 +1197,11 @@ fn profile_and_hover_merge_accept_osc99_with_existing_precedence() {
                 environment: BTreeMap::new(),
                 directory: None,
                 integration: true,
+                exit_behavior: harbor_config::ExitBehavior::Close,
             },
             project: None,
             integration: None,
+            exit_behavior: None,
         },
     );
 
@@ -1338,9 +1354,11 @@ fn split_profile_strictness_hot_reload_and_group_precedence() {
                 environment: BTreeMap::new(),
                 directory: None,
                 integration: true,
+                exit_behavior: harbor_config::ExitBehavior::Close,
             },
             project: None,
             integration: None,
+            exit_behavior: None,
         },
     );
     ws.settings.shell.directory = Some(shell_v1);
@@ -1520,9 +1538,11 @@ fn profile_launch_precedence_with_group_fallback_and_missing_group_dir_error() {
                 environment: BTreeMap::new(),
                 directory: Some(profile_dir.clone()),
                 integration: true,
+                exit_behavior: harbor_config::ExitBehavior::Close,
             },
             project: None,
             integration: None,
+            exit_behavior: None,
         },
     );
     ws.settings.profiles.insert(
@@ -1535,9 +1555,11 @@ fn profile_launch_precedence_with_group_fallback_and_missing_group_dir_error() {
                 environment: BTreeMap::new(),
                 directory: None,
                 integration: true,
+                exit_behavior: harbor_config::ExitBehavior::Close,
             },
             project: None,
             integration: None,
+            exit_behavior: None,
         },
     );
 
@@ -1941,6 +1963,8 @@ fn workspace_with_tree(tree: PaneTree, focused: PaneIdDto) -> ServerWorkspace {
                 id: sid,
                 profile_id: None,
                 is_resumed_session: false,
+                launch_command: harbor_pty::ShellCommand::default(),
+                exit_state: None,
                 terminal: Terminal::new_headless(8, 20),
                 title: format!("pane-{}", pane_id.0),
                 shell_fallback: "pwsh".to_owned(),
@@ -2521,6 +2545,8 @@ fn insert_io_session(ws: &mut ServerWorkspace, sid: SessionIdDto, writer: Shared
             id: sid,
             profile_id: None,
             is_resumed_session: false,
+            launch_command: harbor_pty::ShellCommand::default(),
+            exit_state: None,
             terminal,
             title: format!("s-{}", sid.0),
             shell_fallback: "pwsh".to_owned(),
@@ -2785,6 +2811,8 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
                 id: sid,
                 profile_id: None,
                 is_resumed_session: false,
+                launch_command: harbor_pty::ShellCommand::default(),
+                exit_state: None,
                 terminal: Terminal::new_headless(8, 20),
                 title: "pwsh".to_owned(),
                 shell_fallback: "pwsh".to_owned(),
@@ -3233,6 +3261,8 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
             id: extra_sid,
             profile_id: None,
             is_resumed_session: false,
+            launch_command: harbor_pty::ShellCommand::default(),
+            exit_state: None,
             terminal: Terminal::new_headless(8, 20),
             title: "pwsh".to_owned(),
             shell_fallback: "pwsh".to_owned(),
@@ -3271,6 +3301,8 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
             id: extra_sid_2,
             profile_id: None,
             is_resumed_session: false,
+            launch_command: harbor_pty::ShellCommand::default(),
+            exit_state: None,
             terminal: Terminal::new_headless(8, 20),
             title: "pwsh".to_owned(),
             shell_fallback: "pwsh".to_owned(),
@@ -3461,6 +3493,8 @@ fn multi_pane_severity_rollup_and_next_attention_pane_expands_collapsed_groups()
             id: s3,
             profile_id: None,
             is_resumed_session: false,
+            launch_command: harbor_pty::ShellCommand::default(),
+            exit_state: None,
             terminal: Terminal::new_headless(8, 20),
             title: "s3".to_owned(),
             shell_fallback: "pwsh".to_owned(),
@@ -3565,6 +3599,8 @@ fn cooperative_multi_pane_search_orders_wraps_scrolls_and_expands_collapsed_grou
             id: s1b,
             profile_id: None,
             is_resumed_session: false,
+            launch_command: harbor_pty::ShellCommand::default(),
+            exit_state: None,
             terminal: Terminal::new_headless(4, 24),
             title: "s1b".to_owned(),
             shell_fallback: "pwsh".to_owned(),
@@ -4134,6 +4170,7 @@ fn workspace_restore_cwd_fallback_chain_and_profile_resolution() {
         },
         project: None,
         integration: None,
+        exit_behavior: None,
     };
     settings
         .profiles
@@ -5182,6 +5219,8 @@ fn control_ls_excludes_scratchpad_and_reports_preorder_panes_and_focus_expands_g
             id: sid2,
             profile_id: Some(harbor_config::ProfileId::new("pwsh").unwrap()),
             is_resumed_session: false,
+            launch_command: harbor_pty::ShellCommand::default(),
+            exit_state: None,
             terminal: Terminal::new_headless(8, 20),
             title: "pane-2".to_owned(),
             shell_fallback: "pwsh".to_owned(),
@@ -5225,6 +5264,8 @@ fn control_ls_excludes_scratchpad_and_reports_preorder_panes_and_focus_expands_g
             id: sp_sid,
             profile_id: None,
             is_resumed_session: false,
+            launch_command: harbor_pty::ShellCommand::default(),
+            exit_state: None,
             terminal: Terminal::new_headless(8, 20),
             title: "scratchpad".to_owned(),
             shell_fallback: "scratchpad".to_owned(),
@@ -5341,6 +5382,8 @@ fn project_metadata_tracks_osc777_extensions_per_session_and_respects_reset_sema
             id: sid2,
             profile_id: None,
             is_resumed_session: false,
+            launch_command: harbor_pty::ShellCommand::default(),
+            exit_state: None,
             terminal: Terminal::new_headless(8, 20),
             title: "pwsh-2".to_owned(),
             shell_fallback: "pwsh".to_owned(),
@@ -5449,6 +5492,8 @@ fn insert_host_driven_headless_session(
             id: sid,
             profile_id: None,
             is_resumed_session: false,
+            launch_command: harbor_pty::ShellCommand::default(),
+            exit_state: None,
             terminal: term,
             title: "pwsh".to_owned(),
             shell_fallback: "pwsh".to_owned(),
@@ -5913,7 +5958,7 @@ fn quick_layout_presets_cover_2_to_6_panes_and_preserve_order_and_identity() {
         None,
     )
     .unwrap()
-    .to_dto(&|sid| sid == SessionIdDto(2));
+    .to_dto(&|sid| sid == SessionIdDto(2), &|_| None);
     let mut leaves = Vec::new();
     fn gather(n: &harbor_ipc::protocol::PaneNodeDto, out: &mut Vec<(PaneIdDto, bool)>) {
         match n {
@@ -5977,6 +6022,8 @@ fn apply_layout_preset_topology_invariants_and_gating() {
                 id: session_id,
                 profile_id: None,
                 is_resumed_session: false,
+                launch_command: harbor_pty::ShellCommand::default(),
+                exit_state: None,
                 terminal: Terminal::new_headless(8, 20),
                 title: "pwsh".to_owned(),
                 shell_fallback: "pwsh".to_owned(),
@@ -6140,6 +6187,8 @@ fn apply_settings_propagates_cursor_baseline_while_preserving_decscusr_override(
             id: sid_override,
             profile_id: None,
             is_resumed_session: false,
+            launch_command: harbor_pty::ShellCommand::default(),
+            exit_state: None,
             terminal: override_term,
             title: "vim".to_owned(),
             shell_fallback: "pwsh".to_owned(),
@@ -6387,6 +6436,8 @@ fn broadcast_input_isolates_backpressured_pane_and_keeps_session_alive() {
             id: SessionIdDto(1),
             profile_id: None,
             is_resumed_session: false,
+            launch_command: harbor_pty::ShellCommand::default(),
+            exit_state: None,
             terminal: blocked_terminal,
             title: "s-1".to_owned(),
             shell_fallback: "pwsh".to_owned(),
@@ -6697,4 +6748,324 @@ fn osc133_command_duration_syncs_across_snapshot_delta_scratchpad_and_ris() {
     sp.terminal.put_str("\x1bc");
     assert!(sp.reset_metadata());
     assert_eq!(ws.topology().scratchpad.unwrap().command_duration_ms, None);
+}
+
+#[test]
+fn hold_on_exit_policies_profile_override_non_retroactive_reload_and_scratchpad_exclusion() {
+    let mut ws = test_workspace();
+    let (tx, _rx) = mpsc::channel();
+    let cmd = harbor_pty::ShellCommand {
+        program: Some("cmd.exe".to_owned()),
+        args: vec!["/C".to_owned(), "exit 0".to_owned()],
+        ..Default::default()
+    };
+
+    // 1. Default Close removes pane immediately.
+    ws.settings.shell.exit_behavior = harbor_config::ExitBehavior::Close;
+    let (t1, s1) = ws.create_tab(Some(&cmd), &tx).unwrap();
+    assert_eq!(
+        ws.handle_session_exit(s1),
+        SessionExitDisposition::Removed { last_closed: true }
+    );
+    assert!(ws.topology.tabs.is_empty());
+    let _ = t1;
+
+    // 2. Hold keeps exited pane alive and clears progress / program_status.
+    ws.settings.shell.exit_behavior = harbor_config::ExitBehavior::Hold;
+    let (t2, s2) = ws.create_tab(Some(&cmd), &tx).unwrap();
+    {
+        let sess = ws.sessions.get_mut(&s2).unwrap();
+        sess.progress = ProgressState::Indeterminate;
+        sess.program_status = Some(ProgramStatusKind::Running);
+    }
+    assert_eq!(ws.handle_session_exit(s2), SessionExitDisposition::Held);
+    assert!(ws.is_session_exited(s2));
+    assert_eq!(ws.sessions[&s2].progress, ProgressState::Hidden);
+    assert_eq!(ws.sessions[&s2].program_status, None);
+    // Repeated exit notification is an idempotent no-op.
+    assert_eq!(
+        ws.handle_session_exit(s2),
+        SessionExitDisposition::AlreadyHandled
+    );
+    // Topology snapshot carries exit_state across detach/reattach.
+    let topo = ws.topology();
+    let tab_dto = topo.tabs.iter().find(|t| t.id == t2).unwrap();
+    assert!(tab_dto.tree.pane_exit_state(tab_dto.focused_pane).is_some());
+
+    // 3. Profile override beats [shell].exit_behavior and reload is non-retroactive.
+    ws.settings.profiles.insert(
+        harbor_config::ProfileId::new("err_only").unwrap(),
+        harbor_config::SessionProfile {
+            name: "ErrOnly".into(),
+            launch: harbor_config::ShellSettings::default(),
+            project: None,
+            integration: None,
+            exit_behavior: Some(harbor_config::ExitBehavior::HoldOnError),
+        },
+    );
+    let fail_cmd = harbor_pty::ShellCommand {
+        program: Some("cmd.exe".to_owned()),
+        args: vec!["/C".to_owned(), "exit 7".to_owned()],
+        ..Default::default()
+    };
+    let (_, _, s_fail) = ws
+        .create_tab_in_group_with_profile_ids(
+            None,
+            Some(&fail_cmd),
+            harbor_config::ProfileId::new("err_only"),
+            &tx,
+        )
+        .unwrap();
+    // Wait briefly until cmd exits with 7 so shell_exit_code() reports Some(7).
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while ws.sessions[&s_fail].terminal.shell_exit_code().is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(ws.sessions[&s_fail].terminal.shell_exit_code(), Some(7));
+    assert_eq!(ws.handle_session_exit(s_fail), SessionExitDisposition::Held);
+    assert_eq!(
+        ws.sessions[&s_fail].exit_state,
+        Some(harbor_ipc::protocol::PaneExitStateDto { exit_code: Some(7) })
+    );
+
+    // Reloading both [shell] and profile to Close does not retroactively close held panes.
+    ws.settings.shell.exit_behavior = harbor_config::ExitBehavior::Close;
+    ws.settings
+        .profiles
+        .get_mut("err_only")
+        .unwrap()
+        .exit_behavior = Some(harbor_config::ExitBehavior::Close);
+    assert!(ws.is_session_exited(s2));
+    assert!(ws.is_session_exited(s_fail));
+    assert_eq!(
+        ws.handle_session_exit(s_fail),
+        SessionExitDisposition::AlreadyHandled
+    );
+
+    // 4. HoldOnError closes on Some(0) and holds on unknown None exit code.
+    ws.settings.shell.exit_behavior = harbor_config::ExitBehavior::HoldOnError;
+    let (_, s_ok) = ws.create_tab(Some(&cmd), &tx).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while ws.sessions[&s_ok].terminal.shell_exit_code().is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(ws.sessions[&s_ok].terminal.shell_exit_code(), Some(0));
+    assert!(matches!(
+        ws.handle_session_exit(s_ok),
+        SessionExitDisposition::Removed { .. }
+    ));
+
+    let s_unknown = SessionIdDto(950);
+    insert_host_driven_headless_session(&mut ws, s_unknown, 12, 40);
+    ws.topology.tabs.push(ServerTab::single(
+        TabIdDto(950),
+        None,
+        PaneIdDto(950),
+        s_unknown,
+    ));
+    assert_eq!(ws.sessions[&s_unknown].terminal.shell_exit_code(), None);
+    assert_eq!(
+        ws.handle_session_exit(s_unknown),
+        SessionExitDisposition::Held
+    );
+    assert_eq!(
+        ws.sessions[&s_unknown].exit_state,
+        Some(harbor_ipc::protocol::PaneExitStateDto { exit_code: None })
+    );
+
+    // 5. Scratchpad always closes on exit even when [shell].exit_behavior = Hold.
+    ws.settings.shell.exit_behavior = harbor_config::ExitBehavior::Hold;
+    let sp_sid = SessionIdDto(951);
+    insert_host_driven_headless_session(&mut ws, sp_sid, 12, 40);
+    ws.topology.scratchpad_session = Some(sp_sid);
+    assert_eq!(
+        ws.handle_session_exit(sp_sid),
+        SessionExitDisposition::Removed { last_closed: false }
+    );
+    assert_eq!(ws.topology.scratchpad_session, None);
+}
+
+#[test]
+fn held_exited_pane_restart_cwd_precedence_failure_preservation_and_isolation() {
+    use harbor_terminal::input::{
+        TerminalEvent, TerminalKey, TerminalKeyMetadata, TerminalKeyboardEvent, TerminalModifiers,
+    };
+
+    let mut ws = test_workspace();
+    let (tx, _rx) = mpsc::channel();
+    let dir_a = std::env::temp_dir().join(format!("harbor-hold-a-{}", std::process::id()));
+    let dir_b = std::env::temp_dir().join(format!("harbor-hold-b-{}", std::process::id()));
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+
+    ws.settings.shell.exit_behavior = harbor_config::ExitBehavior::Hold;
+    let launch_a = harbor_pty::ShellCommand {
+        program: Some("cmd.exe".to_owned()),
+        args: vec!["/K".to_owned()],
+        directory: Some(dir_a.clone()),
+        ..Default::default()
+    };
+    let (tab_id, pane1, s1) = ws
+        .create_tab_in_group_with_profile_ids(None, Some(&launch_a), None, &tx)
+        .unwrap();
+    let (pane2, s2) = ws
+        .split_pane_with_profile(
+            panes::SplitSpec {
+                tab_id,
+                target_pane: pane1,
+                axis: SplitAxisDto::Vertical,
+                cmd: &launch_a,
+                profile_id: None,
+                size: TerminalSize { rows: 24, cols: 80 },
+            },
+            &tx,
+        )
+        .unwrap();
+    ws.topology.tabs[0].set_split_ratio(&[], 0.37);
+    ws.topology.tabs[0].broadcast_input = true;
+
+    // Report validated local CWD B on pane1, keep none on pane2.
+    let dir_b_str = dir_b.to_string_lossy().into_owned();
+    let wd_b = {
+        let mut t = harbor_terminal::Terminal::new_headless(4, 80);
+        t.put_str(&format!("\x1b]9;9;{dir_b_str}\x1b\\"));
+        t.drain_output_events()
+            .into_iter()
+            .find_map(|event| match event {
+                TerminalOutputEvent::WorkingDirectoryChanged(meta) => Some(meta),
+                _ => None,
+            })
+            .expect("valid OSC 9;9 working directory")
+    };
+    ws.sessions.get_mut(&s1).unwrap().working_directory = Some(wd_b);
+    ws.sessions
+        .get_mut(&s1)
+        .unwrap()
+        .terminal
+        .put_str("FINAL OUTPUT LINE");
+    assert_eq!(ws.handle_session_exit(s1), SessionExitDisposition::Held);
+
+    // 1. Plain Enter/NumpadEnter outside Copy Mode triggers restart; modified/repeat/other keys do not.
+    let enter = TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+        TerminalKey::Enter,
+        TerminalModifiers::default(),
+    ));
+    let numpad_enter = TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+        TerminalKey::NumpadEnter,
+        TerminalModifiers::default(),
+    ));
+    let shift_enter = TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+        TerminalKey::Enter,
+        TerminalModifiers {
+            shift: true,
+            ..Default::default()
+        },
+    ));
+    let repeat_enter = TerminalEvent::Keyboard(TerminalKeyboardEvent::KeyDown {
+        key: TerminalKey::Enter,
+        modifiers: TerminalModifiers::default(),
+        metadata: TerminalKeyMetadata {
+            repeat: true,
+            ..Default::default()
+        },
+    });
+    let char_a = TerminalEvent::Keyboard(TerminalKeyboardEvent::key_down(
+        TerminalKey::Character('a'),
+        TerminalModifiers::default(),
+    ));
+    assert_eq!(ws.restart_pane_for_input(s1, &enter), Some(pane1));
+    assert_eq!(ws.restart_pane_for_input(s1, &numpad_enter), Some(pane1));
+    assert_eq!(ws.restart_pane_for_input(s1, &shift_enter), None);
+    assert_eq!(ws.restart_pane_for_input(s1, &repeat_enter), None);
+    assert_eq!(ws.restart_pane_for_input(s1, &char_a), None);
+    assert_eq!(ws.restart_pane_for_input(s2, &enter), None);
+
+    // Vi Copy Mode blocks Enter restart.
+    ws.sessions.get_mut(&s1).unwrap().terminal.enter_copy_mode();
+    assert_eq!(ws.restart_pane_for_input(s1, &enter), None);
+    ws.sessions.get_mut(&s1).unwrap().terminal.exit_copy_mode();
+
+    // 2. Typing on held pane is ignored; Broadcast Input from live sibling excludes held pane.
+    let (updates, effects) = ws
+        .handle_terminal_input(s1, char_a.clone(), Instant::now())
+        .unwrap();
+    assert!(updates.is_empty());
+    assert!(effects.is_empty());
+    let (b_updates, _) = ws
+        .handle_terminal_input(s2, char_a, Instant::now())
+        .unwrap();
+    assert!(b_updates.iter().all(|m| match m {
+        ServerMessage::TerminalUpdate { session_id, .. } => *session_id != s1,
+        _ => true,
+    }));
+
+    // 3. harbor ctl capture succeeds on held pane; send returns explicit exited error.
+    let cap = ws
+        .control_capture(
+            Some(pane1),
+            harbor_ipc::protocol::ControlCaptureMode::Visible,
+        )
+        .unwrap();
+    assert!(cap.text.contains("FINAL OUTPUT LINE"));
+    let send_err = ws
+        .control_send(
+            Some(pane1),
+            harbor_ipc::protocol::ControlSendPayload::Text {
+                text: "echo hi".into(),
+                enter: true,
+                no_paste: true,
+            },
+            Instant::now(),
+        )
+        .unwrap_err();
+    assert!(send_err.to_string().contains("exited"));
+
+    // 4. Failed restart keeps held pane and previous output intact.
+    {
+        let sess = ws.sessions.get_mut(&s1).unwrap();
+        sess.launch_command.executable_policy = harbor_pty::ExecutablePolicy::Strict;
+        sess.launch_command.program = Some("harbor-nonexistent-binary-321.exe".to_owned());
+    }
+    assert!(ws.restart_pane(pane1, &tx).is_err());
+    assert!(ws.is_session_exited(s1));
+    assert!(
+        ws.control_capture(
+            Some(pane1),
+            harbor_ipc::protocol::ControlCaptureMode::Visible
+        )
+        .unwrap()
+        .text
+        .contains("FINAL OUTPUT LINE")
+    );
+
+    // 5. Successful restart preserves pane_id/split ratio, swaps session_id, prefers local CWD B.
+    ws.sessions.get_mut(&s1).unwrap().launch_command = launch_a.clone();
+    let new_s1 = ws.restart_pane(pane1, &tx).unwrap().expect("restarted s1");
+    assert_ne!(new_s1, s1);
+    assert!(!ws.sessions.contains_key(&s1));
+    assert!(!ws.is_session_exited(new_s1));
+    assert_eq!(
+        ws.sessions[&new_s1].launch_command.directory,
+        Some(dir_b.clone())
+    );
+    let tab = &ws.topology.tabs[0];
+    assert_eq!(tab.panes[0].id, pane1);
+    assert_eq!(tab.panes[0].session_id, new_s1);
+    assert_eq!(tab.panes[1].id, pane2);
+    match &tab.tree {
+        pane_tree::PaneTree::Split { ratio, .. } => assert!((*ratio - 0.37).abs() < 1e-5),
+        _ => panic!("expected split tree preserved"),
+    }
+
+    // 6. Restart without local CWD falls back to initial launch directory A.
+    assert_eq!(ws.handle_session_exit(s2), SessionExitDisposition::Held);
+    let new_s2 = ws.restart_pane(pane2, &tx).unwrap().expect("restarted s2");
+    assert_ne!(new_s2, s2);
+    assert_eq!(
+        ws.sessions[&new_s2].launch_command.directory,
+        Some(dir_a.clone())
+    );
+
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
 }

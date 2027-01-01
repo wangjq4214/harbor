@@ -67,6 +67,7 @@ impl TestTab {
             pane_count: 1,
             maximized: false,
             broadcast_input: false,
+            focused_pane_exited: false,
         }
     }
 

@@ -139,6 +139,8 @@ pub enum PaneActionDto {
         preset: PaneLayoutPresetDto,
         anchor_pane: Option<PaneIdDto>,
     },
+    Restart,
+    RestartPane(PaneIdDto),
 }
 
 /// Floating scratchpad lifecycle actions sent by the frontend.

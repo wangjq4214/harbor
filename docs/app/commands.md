@@ -28,6 +28,7 @@ other layouts.
 | `app.tab-group-toggle-persistent` | None | Toggle whether the active tab group definition persists to `tab-groups.json` |
 | `app.tab-group-delete` | None | Delete the active tab group definition without closing its member tabs (ungroups them) |
 | `app.close-pane` | Ctrl+W | Close focused pane; last pane closes its tab |
+| `pane.restart` | *(unbound)* | Restart focused held-exited pane in place (also triggered by `Enter` when focused) |
 | `app.close-active-tab` | Ctrl+Shift+W | Close the entire active tab and all its sessions; final tab closes the window |
 | `app.split-horizontal` | Ctrl+Shift+D | Independent left/right split in the source context, or default-shell fallback |
 | `app.split-vertical` | Ctrl+Shift+E | Independent top/bottom split |

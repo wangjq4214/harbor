@@ -96,7 +96,7 @@ fn reload_command_is_configurable_and_live_semantics_never_return_fallback() {
 #[test]
 fn registry_ids_and_defaults_are_unique_and_complete() {
     let registry = command_registry();
-    assert_eq!(registry.len(), 88);
+    assert_eq!(registry.len(), 89);
     let copy_mode_entry = registry
         .iter()
         .find(|entry| entry.id == "terminal.vi-copy-mode")
@@ -468,6 +468,7 @@ fn open_output_in_editor_is_palette_visible_unbound_and_alt_screen_enabled() {
         pane_count: 1,
         maximized: false,
         broadcast_input: false,
+        focused_pane_exited: false,
     }];
     for alternate_screen in [false, true] {
         assert!(
@@ -516,6 +517,7 @@ fn failed_command_navigation_commands_are_palette_visible_unbound_and_primary_on
         pane_count: 1,
         maximized: false,
         broadcast_input: false,
+        focused_pane_exited: false,
     }];
 
     for (id, label, command) in [
@@ -885,6 +887,7 @@ fn pane_navigation_resize_and_broadcast_commands_are_registered_and_scoped() {
         pane_count,
         maximized,
         broadcast_input: false,
+        focused_pane_exited: false,
     };
     let ctx = CommandContext::default();
     for cmd in [
@@ -941,6 +944,7 @@ fn quick_layout_preset_commands_are_registered_unbound_and_pane_count_scoped() {
         pane_count,
         maximized,
         broadcast_input: false,
+        focused_pane_exited: false,
     };
     let ctx = CommandContext::default();
     for (id, label, preset, valid_counts) in [
@@ -1285,6 +1289,66 @@ fn update_commands_are_palette_visible_unbound_and_availability_gated() {
                 update_available: true,
                 ..CommandContext::default()
             }
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn pane_restart_command_is_registered_palette_visible_and_exited_only() {
+    let registry = command_registry();
+    let entry = registry
+        .iter()
+        .find(|e| e.id == "pane.restart")
+        .expect("pane.restart registered");
+    assert_eq!(entry.command, AppCommand::Pane(PaneCommand::Restart));
+    assert!(entry.palette_visible);
+    assert!(entry.default_chords.is_empty());
+    assert_eq!(
+        availability_policy(entry.command),
+        AvailabilityPolicy::ActivePaneExited
+    );
+
+    let mut snap = crate::tab_model::TabSnapshot {
+        id: TabId(1),
+        group_id: None,
+        binding: crate::tab_model::PaneBinding {
+            workspace: TabId(1),
+            pane: crate::tab_model::PaneId(1),
+            session: crate::tab_model::SessionId(1),
+        },
+        title: "shell".into(),
+        working_directory: None,
+        shell_integration: None,
+        command_status: None,
+        command_duration_ms: None,
+        progress: crate::tab_model::ProgressState::Hidden,
+        program_status: None,
+        needs_attention: false,
+        unread: false,
+        draw_id: harbor_widget::ext::ExternalDrawId::new(1),
+        active: true,
+        pane_count: 1,
+        maximized: false,
+        broadcast_input: false,
+        focused_pane_exited: false,
+    };
+    assert!(command_availability(entry.command, &[], CommandContext::default()).is_err());
+    assert!(
+        command_availability(
+            entry.command,
+            std::slice::from_ref(&snap),
+            CommandContext::default(),
+        )
+        .is_err()
+    );
+
+    snap.focused_pane_exited = true;
+    assert_eq!(
+        command_availability(
+            entry.command,
+            std::slice::from_ref(&snap),
+            CommandContext::default(),
         ),
         Ok(())
     );

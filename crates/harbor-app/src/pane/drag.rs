@@ -467,6 +467,7 @@ mod tests {
             pane_count: if id == 1 { 2 } else { 1 },
             maximized: false,
             broadcast_input: false,
+            focused_pane_exited: false,
         }
     }
 

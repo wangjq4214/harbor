@@ -509,8 +509,10 @@ mod tests {
             }
         }
 
-        let mut theme = Theme::default();
-        theme.reduced_motion = true;
+        let theme = Theme {
+            reduced_motion: true,
+            ..Default::default()
+        };
         let child = AllControllers {
             active: a_c,
             flex_out: f_c,

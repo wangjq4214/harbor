@@ -6,9 +6,10 @@ use std::path::PathBuf;
 
 use harbor_config::{
     AccessibilityOverride, AgentInvocation, AppearanceMode, AppearanceSettings, Color,
-    CursorSettings, Diagnostic, DiagnosticLevel, EditorSettings, FontSettings, GpuPreference,
-    GpuSettings, Palette, ProfileId, ProjectEnvironment, ProjectRecipe, RawKeybinding,
-    RawKeybindings, Rgba, SessionProfile, ShellSettings, UiFontSettings, UnfocusedCursorStyle,
+    CursorSettings, Diagnostic, DiagnosticLevel, EditorSettings, ExitBehavior, FontSettings,
+    GpuPreference, GpuSettings, Palette, ProfileId, ProjectEnvironment, ProjectRecipe,
+    RawKeybinding, RawKeybindings, Rgba, SessionProfile, ShellSettings, UiFontSettings,
+    UnfocusedCursorStyle,
 };
 use harbor_terminal::events::{CommandStatus, ProgramStatusKind, ProgressState};
 use harbor_terminal::ext::CopyModeKey;
@@ -894,12 +895,19 @@ impl_struct_codec!(EditorSettings {
     args: Vec<String>,
 });
 
+impl_enum_codec!(ExitBehavior, "ExitBehavior" {
+    0 => Close,
+    1 => Hold,
+    2 => HoldOnError,
+});
+
 impl_struct_codec!(ShellSettings {
     program: Option<String>,
     args: Vec<String>,
     environment: BTreeMap<String, String>,
     directory: Option<PathBuf>,
     integration: bool,
+    exit_behavior: ExitBehavior,
 });
 
 impl_struct_codec!(AgentInvocation {
@@ -945,6 +953,7 @@ impl_struct_codec!(SessionProfile {
     launch: ShellSettings,
     project: Option<ProjectRecipe>,
     integration: Option<bool>,
+    exit_behavior: Option<ExitBehavior>,
 });
 
 impl RgbaImagePayload {
