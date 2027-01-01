@@ -248,7 +248,6 @@ pub(super) fn tab_row(
     let tooltip_style = GlassAppearance::tooltip_for(tokens.appearance);
     let row_view = harbor_widget::view! {
         Stack::new() => {
-            region;
             if !compact && let Some(tag) = color_tag {
                 SizedBox::height(34.0).expect("valid color accent row height")
                     => Align::new(Alignment2D::new(
@@ -269,6 +268,7 @@ pub(super) fn tab_row(
                             ),
                     );
             }
+            region.keyed(format!("{key_prefix}tab-region-{id}"));
         }
     };
     Tooltip::new(tooltip)
@@ -524,7 +524,6 @@ fn group_header_row(
     let tooltip_style = GlassAppearance::tooltip_for(tokens.appearance);
     let row_view = harbor_widget::view! {
         Stack::new() => {
-            region;
             if !compact && let Some(tag) = group_color {
                 SizedBox::height(30.0).expect("valid group color accent row height")
                     => Align::new(Alignment2D::new(
@@ -545,6 +544,7 @@ fn group_header_row(
                             ),
                     );
             }
+            region.keyed(format!("{key_prefix}tab-group-region-{gid}"));
         }
     };
     Tooltip::new(tooltip)

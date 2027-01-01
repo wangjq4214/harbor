@@ -3742,3 +3742,63 @@ fn expanded_tab_color_accent_bar_is_thin_centered_and_does_not_shift_row() {
     let tab1_plain = keyed_rect(&rt, "terminal-tab-1");
     assert_eq!(tab1_plain, tab1_colored);
 }
+
+#[test]
+fn color_tagged_expanded_tab_accepts_primary_and_secondary_clicks() {
+    use harbor_app::tab_model::TabColorTag;
+
+    let mut tagged = snapshot(2, false, false);
+    tagged.color_tag = Some(TabColorTag::Orange);
+
+    let ctrl = controller(1280.0, vec![snapshot(1, true, false), tagged], 1);
+    let mut rt = mount(ctrl.clone(), 1280, 480);
+    rt.update(Instant::now());
+
+    let tab2 = keyed_rect(&rt, "terminal-tab-2");
+    let bar = keyed_rect(&rt, "tab-color-tag-2");
+    let center = Point::new(
+        tab2.min.x + tab2.size().width / 2.0,
+        tab2.min.y + tab2.size().height / 2.0,
+    );
+    let on_bar = Point::new(bar.min.x + 1.0, (bar.min.y + bar.max.y) / 2.0);
+
+    for pos in [center, on_bar] {
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+                pos,
+                phase,
+                PointerButton::Left,
+                1,
+            )));
+        }
+        assert_eq!(
+            ctrl.drain_actions(),
+            [AppCommandRequest::rail(TabCommand::Activate(TabId(2)))],
+            "left-click at {pos:?} on color-tagged tab must activate it"
+        );
+    }
+
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            center,
+            phase,
+            PointerButton::Right,
+            2,
+        )));
+    }
+    let actions = ctrl.drain_actions();
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [AppCommandRequest {
+                command: AppCommand::Tab(TabCommand::OpenContextMenu {
+                    tab_id: TabId(2),
+                    ..
+                }),
+                focus: TabFocusPolicy::PreserveRail,
+                source: CommandSource::Direct,
+            }]
+        ),
+        "right-click on color-tagged tab must open context menu, got {actions:?}"
+    );
+}
