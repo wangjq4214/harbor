@@ -1,6 +1,6 @@
 [package]
 name = "harbor-ipc"
-version = "0.2.4"
+version = "0.2.6"
 edition = "2024"
 
 [dependencies]
