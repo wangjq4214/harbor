@@ -92,6 +92,24 @@ impl ScrollbarGeometry {
     }
 }
 
+/// Returns the physical right edge available for right-aligned terminal overlays
+/// without overlapping the visible scrollbar track.
+#[cfg(feature = "render-pipeline")]
+pub(crate) fn content_right_edge_for_overlays(
+    scrollbar_visible: bool,
+    viewport: &RenderViewport,
+) -> f32 {
+    let base_right =
+        viewport.allocation_origin.0 + viewport.allocation_size.0 as f32 - viewport.padding;
+    if !scrollbar_visible {
+        return base_right;
+    }
+    let scale = viewport.effective_scale_factor();
+    let sb_left = viewport.allocation_origin.0 + viewport.allocation_size.0 as f32
+        - (SCROLLBAR_MARGIN + SCROLLBAR_WIDTH) * scale;
+    base_right.min(sb_left - 4.0 * scale)
+}
+
 pub(crate) fn compute_mark_rect_metrics(
     metrics: ScrollbarMetrics,
     viewport: &RenderViewport,

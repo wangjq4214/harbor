@@ -228,6 +228,7 @@ struct ServerSession {
     shell_fallback: String,
     working_directory: Option<WorkingDirectoryMetadata>,
     command_status: Option<CommandStatus>,
+    command_duration_ms: Option<u64>,
     progress: ProgressState,
     program_status: Option<ProgramStatusKind>,
     needs_attention: bool,
@@ -272,6 +273,9 @@ impl ServerSession {
             changed = true;
         }
         if self.command_status.take().is_some() {
+            changed = true;
+        }
+        if self.command_duration_ms.take().is_some() {
             changed = true;
         }
         if self.progress != ProgressState::Hidden {

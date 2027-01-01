@@ -5,8 +5,9 @@ pub use crate::model::{
 };
 pub use crate::screen::{Cell, CellAttrs, CursorShape, SelectionBounds, SelectionMode};
 pub use crate::types::{
-    CommandMarkKind, MAX_STICKY_PROMPT_ROWS, MIN_STICKY_PROMPT_VIEWPORT_ROWS, ScrollbarCommandMark,
-    StickyPromptHeader,
+    CommandDurationStatus, CommandMarkKind, MAX_STICKY_PROMPT_ROWS,
+    MIN_STICKY_PROMPT_VIEWPORT_ROWS, ScrollbarCommandMark, StickyPromptHeader,
+    VisibleCommandDuration, format_command_duration,
 };
 pub use harbor_config::{Color, HistoryLimits, Palette};
 

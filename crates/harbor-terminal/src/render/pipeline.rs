@@ -632,17 +632,26 @@ impl TerminalRenderPipeline {
         };
         self.boxes
             .prepare_with_dirty(gpu, snap, box_ranges, &viewport);
-        // Prepare sticky header before the main text layer so shared-atlas
-        // additions from the header are visible on the single text prepare pass.
+        // Prepare sticky header and duration pills before the main text layer so
+        // shared-atlas additions are visible on the single text prepare pass.
+        let scrollbar_visible = !snap.is_alt && snap.scroll_count > 0;
         self.sticky_header.prepare(
             gpu,
             update.sticky_prompt.as_ref(),
             snap.cols,
             update.appearance.palette(),
             &viewport,
+            scrollbar_visible,
         );
         let after_sticky_scalar_rev = self.shared.scalar_atlas_revision();
         let after_sticky_color_rev = self.shared.color_atlas_revision();
+        self.text.prepare_command_durations(
+            gpu,
+            snap,
+            &update.command_durations,
+            &viewport,
+            scrollbar_visible,
+        );
         self.text.set_selection(visible_selection);
         self.text.set_block_cursor(block_cover);
         self.text.prepare_with_preedit_layout(
@@ -690,6 +699,14 @@ impl TerminalRenderPipeline {
                 snap.cols,
                 update.appearance.palette(),
                 &viewport,
+                scrollbar_visible,
+            );
+            self.text.prepare_command_durations(
+                gpu,
+                snap,
+                &update.command_durations,
+                &viewport,
+                scrollbar_visible,
             );
         }
         self.scrollbar.prepare_with_marks(
@@ -718,6 +735,7 @@ impl TerminalRenderPipeline {
         self.decoration.draw(pass);
         pass.set_bind_group(1, clip, &[]);
         self.images.draw_above_text(pass);
+        self.text.draw_command_durations(pass);
         self.text.draw_ime(pass);
         self.text.draw_quick_select(pass);
         pass.set_bind_group(0, clip, &[]);

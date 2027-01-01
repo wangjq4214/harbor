@@ -6,6 +6,7 @@ use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource, TabGroupCommand},
     tab_model::{
         CommandStatus, ProgramStatusKind, ProgressState, TabGroupId, TabGroupSnapshot, TabSnapshot,
+        format_command_duration,
     },
     tab_rail::drag::TabDropTarget,
     tab_rail::view::{RailPresentation, TabCommand, TabFocusPolicy},
@@ -47,6 +48,7 @@ pub(super) fn tab_row(
     let broadcast_input = snapshot.broadcast_input;
     let maximized = snapshot.maximized;
     let command_status = snapshot.command_status;
+    let command_duration_ms = snapshot.command_duration_ms;
     let program_status = snapshot
         .program_status
         .filter(|k| *k != ProgramStatusKind::Idle);
@@ -186,12 +188,12 @@ pub(super) fn tab_row(
                 }
             }
         });
-    let tooltip = match (program_status, command_status) {
-        (None, Some(CommandStatus::Finished(Some(code)))) if code != 0 => {
-            format!("{} (exit {code})", snapshot.title)
-        }
-        _ => snapshot.title.clone(),
-    };
+    let tooltip = tab_row_tooltip(
+        &snapshot.title,
+        program_status,
+        command_status,
+        command_duration_ms,
+    );
     let highlight_for_obs = rctx.highlight.clone();
     let tooltip_style = GlassAppearance::tooltip_for(tokens.appearance);
     Tooltip::new(tooltip)
@@ -616,6 +618,26 @@ fn rail_icon_badge(icon: LucideIcon, fg: Color, tokens: &ProductTokens) -> Badge
         .expect("valid rail badge color")
 }
 
+fn tab_row_tooltip(
+    title: &str,
+    program_status: Option<ProgramStatusKind>,
+    command_status: Option<CommandStatus>,
+    command_duration_ms: Option<u64>,
+) -> String {
+    match (program_status, command_status, command_duration_ms) {
+        (None, Some(CommandStatus::Finished(Some(code))), Some(ms)) if code != 0 => {
+            format!("{title} (exit {code} · {})", format_command_duration(ms))
+        }
+        (None, Some(CommandStatus::Finished(Some(code))), None) if code != 0 => {
+            format!("{title} (exit {code})")
+        }
+        (None, Some(CommandStatus::Finished(_)), Some(ms)) => {
+            format!("{title} ({})", format_command_duration(ms))
+        }
+        _ => title.to_owned(),
+    }
+}
+
 fn command_status_badge(
     status: CommandStatus,
     base_foreground: Color,
@@ -706,5 +728,58 @@ fn progress_bar(progress: ProgressState, tokens: &ProductTokens) -> View {
                     Expanded::new().factor(rem) => DecoratedBox::new(BoxDecoration::new());
                 }
             }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_row_tooltip_formats_duration_and_preserves_osc7501() {
+        assert_eq!(tab_row_tooltip("pwsh", None, None, None), "pwsh");
+        assert_eq!(
+            tab_row_tooltip("pwsh", None, Some(CommandStatus::Running), Some(500)),
+            "pwsh"
+        );
+        assert_eq!(
+            tab_row_tooltip("pwsh", None, Some(CommandStatus::Finished(Some(0))), None),
+            "pwsh"
+        );
+        assert_eq!(
+            tab_row_tooltip(
+                "pwsh",
+                None,
+                Some(CommandStatus::Finished(Some(0))),
+                Some(0)
+            ),
+            "pwsh (<1ms)"
+        );
+        assert_eq!(
+            tab_row_tooltip("pwsh", None, Some(CommandStatus::Finished(None)), Some(42)),
+            "pwsh (42ms)"
+        );
+        assert_eq!(
+            tab_row_tooltip("pwsh", None, Some(CommandStatus::Finished(Some(2))), None),
+            "pwsh (exit 2)"
+        );
+        assert_eq!(
+            tab_row_tooltip(
+                "pwsh",
+                None,
+                Some(CommandStatus::Finished(Some(2))),
+                Some(1_250)
+            ),
+            "pwsh (exit 2 · 1.3s)"
+        );
+        assert_eq!(
+            tab_row_tooltip(
+                "pwsh",
+                Some(ProgramStatusKind::WaitingInput),
+                Some(CommandStatus::Finished(Some(2))),
+                Some(1_250)
+            ),
+            "pwsh"
+        );
     }
 }

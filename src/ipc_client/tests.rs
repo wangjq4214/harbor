@@ -44,6 +44,7 @@ fn sample_snapshot() -> ServerMessage {
                 maximized_pane: None,
                 unread: false,
                 command_status: None,
+                command_duration_ms: None,
                 progress: harbor_terminal::events::ProgressState::Hidden,
                 program_status: None,
                 needs_attention: false,

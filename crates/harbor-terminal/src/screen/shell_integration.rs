@@ -8,7 +8,7 @@ use crate::revision::Revision;
 use crate::selection_model::GenPos;
 use crate::types::{
     MAX_STICKY_PROMPT_ROWS, MIN_STICKY_PROMPT_VIEWPORT_ROWS, ScrollbarCommandMark,
-    StickyPromptHeader,
+    StickyPromptHeader, VisibleCommandDuration,
 };
 use harbor_config::Color;
 
@@ -35,6 +35,37 @@ impl Screen {
     /// Returns the latest primary-buffer command status observed via OSC 133 (`C` / `D`).
     pub fn latest_command_status(&self) -> Option<CommandStatus> {
         self.primary_buffer().command_tracker.latest_status()
+    }
+
+    /// Returns the latest primary-buffer completed command duration in milliseconds.
+    pub fn latest_command_duration_ms(&self) -> Option<u64> {
+        self.primary_buffer().command_tracker.latest_duration_ms()
+    }
+
+    /// Returns visible primary-buffer completed command durations mapped to viewport rows.
+    pub(crate) fn visible_command_durations(&self) -> Vec<VisibleCommandDuration> {
+        if self.active.is_alternate() || self.active.command_tracker.is_empty() {
+            return Vec::new();
+        }
+        let rows = self.active.normal.rows();
+        if rows == 0 {
+            return Vec::new();
+        }
+        let Ok(projection) = self.content_projection() else {
+            return Vec::new();
+        };
+        let view_start_gen = self.active.normal.view_start_generation();
+        self.active.command_tracker.visible_command_durations(
+            &projection,
+            view_start_gen,
+            rows,
+            |generation| {
+                self.active
+                    .normal
+                    .retained_row(generation)
+                    .is_some_and(|retained| row_is_blank_spacer(retained.cells))
+            },
+        )
     }
 
     pub(crate) fn command_tracker_revision(&self) -> Revision {
@@ -130,6 +161,8 @@ impl Screen {
             start_generation: start_generation.unwrap_or(matched.prompt_start_gen),
             cols,
             rows,
+            duration_ms: matched.duration_ms,
+            duration_status: matched.duration_status,
         })
     }
 
@@ -155,6 +188,17 @@ impl Screen {
     }
 
     pub(crate) fn record_shell_integration_marker(&mut self, marker: ShellIntegrationMarker) {
+        let now = self
+            .command_timestamp_override
+            .unwrap_or_else(std::time::Instant::now);
+        self.record_shell_integration_marker_at(marker, now);
+    }
+
+    pub(crate) fn record_shell_integration_marker_at(
+        &mut self,
+        marker: ShellIntegrationMarker,
+        now: std::time::Instant,
+    ) {
         if self.active.is_alternate() {
             return;
         }
@@ -167,7 +211,7 @@ impl Screen {
         let mutation_len = self.active.anchor_mutations.len();
         self.active
             .command_tracker
-            .record_marker(marker, cursor_anchor, mutation_len);
+            .record_marker_at(marker, cursor_anchor, mutation_len, now);
     }
 
     pub(crate) fn reset_shell_integration(&mut self) {

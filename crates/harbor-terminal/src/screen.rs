@@ -136,6 +136,8 @@ pub struct Screen {
     progress_state: crate::events::ProgressState,
     /// Session-owned `OSC 7501` program status.
     program_status: Option<crate::types::ProgramStatus>,
+    /// Optional monotonic timestamp override for deterministic OSC 133 timing tests.
+    pub(crate) command_timestamp_override: Option<std::time::Instant>,
 }
 
 impl Screen {
@@ -184,6 +186,7 @@ impl Screen {
             default_cursor_style: (cursor_shape, cursor_blink),
             progress_state: crate::events::ProgressState::Hidden,
             program_status: None,
+            command_timestamp_override: None,
         }
     }
 

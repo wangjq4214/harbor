@@ -24,7 +24,10 @@ pub(super) use color::effective_glyph_color;
 #[cfg(test)]
 pub use color::glyph_color;
 pub use color::glyph_color_with_palette;
-use overlay::{CellOverlays, ImeOverlay, OverlayDamage, OverlayView, QuickSelectCellOverlay};
+use overlay::{
+    CellOverlays, CommandDurationOverlay, ImeOverlay, OverlayDamage, OverlayView,
+    QuickSelectCellOverlay, resolve_duration_pills,
+};
 #[cfg(test)]
 use upload::{
     AtlasGpuSync, atlas_gpu_sync, instance_to_quad, ordinary_glyph_instance, paint_chars,
@@ -114,6 +117,7 @@ pub struct Text {
     cell_overlays: CellOverlays,
     ime_overlay: ImeOverlay,
     quick_select_overlay: QuickSelectCellOverlay,
+    command_duration_overlay: Box<CommandDurationOverlay>,
     preedit_spans: Vec<crate::layout::PreeditSpan>,
     combined_damage: Vec<DirtyRange>,
     dirty: bool,
@@ -265,6 +269,7 @@ impl Text {
             cell_overlays: CellOverlays::default(),
             ime_overlay: ImeOverlay::default(),
             quick_select_overlay: QuickSelectCellOverlay::default(),
+            command_duration_overlay: Box::default(),
             preedit_spans: Vec::new(),
             instance_buffer,
             viewport_uniform,
@@ -881,6 +886,68 @@ impl Text {
             &state.text_pipeline,
             state.scalar_gpu.bind_group(),
         );
+    }
+
+    /// Prepares non-mutating right-aligned OSC 133 completed command duration pills.
+    pub(super) fn prepare_command_durations(
+        &mut self,
+        gpu: TerminalGpuAccess<'_>,
+        snap: &TerminalSnapshot,
+        durations: &[crate::types::VisibleCommandDuration],
+        viewport: &RenderViewport,
+        scrollbar_visible: bool,
+    ) {
+        let pills = resolve_duration_pills(snap, durations, viewport, scrollbar_visible);
+        if !pills.is_empty() {
+            let mut state_ref = self.shared.inner.borrow_mut();
+            let state = &mut *state_ref;
+            let mut missing = Vec::new();
+            for pill in &pills {
+                for ch in pill.label.chars() {
+                    if state.scalar_atlas.glyph_by_char(ch).is_none() && !missing.contains(&ch) {
+                        missing.push(ch);
+                    }
+                }
+            }
+            if !missing.is_empty() {
+                let result = state.scalar_atlas.rasterize_new(&state.fonts, &missing);
+                Self::apply_rasterize_result_with(
+                    &mut self.dirty,
+                    gpu,
+                    &state.scalar_atlas,
+                    &mut state.scalar_gpu,
+                    result,
+                );
+                self.last_scalar_revision = state.scalar_atlas.revision();
+            }
+        }
+        let state = self.shared.inner.borrow();
+        self.command_duration_overlay.prepare(
+            gpu,
+            pills,
+            OverlayView {
+                atlas: &state.scalar_atlas,
+                metrics: &self.metrics,
+                palette: &self.palette,
+                viewport,
+            },
+        );
+    }
+
+    pub(super) fn draw_command_durations(&self, pass: &mut wgpu::RenderPass) {
+        let state = self.shared.inner.borrow();
+        self.command_duration_overlay.draw(
+            pass,
+            &state.colored_quad_pipeline,
+            self.viewport_uniform.bind_group(),
+            &state.text_pipeline,
+            state.scalar_gpu.bind_group(),
+        );
+    }
+
+    #[cfg(test)]
+    pub(super) fn command_duration_pill_count(&self) -> usize {
+        self.command_duration_overlay.active_pill_count()
     }
 
     pub(super) fn draw_quick_select(&self, pass: &mut wgpu::RenderPass) {

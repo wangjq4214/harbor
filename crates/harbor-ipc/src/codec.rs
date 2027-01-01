@@ -20,7 +20,8 @@ use harbor_terminal::input::{
     TerminalPointerButton, TerminalPointerEvent, TerminalPointerPhase,
 };
 use harbor_terminal::snapshot::{
-    CommandMarkKind, CursorShape, DirtyRange, ScrollbarCommandMark, SelectionBounds, SelectionMode,
+    CommandDurationStatus, CommandMarkKind, CursorShape, DirtyRange, ScrollbarCommandMark,
+    SelectionBounds, SelectionMode, VisibleCommandDuration,
 };
 
 use crate::protocol::RgbaImagePayload;
@@ -624,6 +625,18 @@ impl_enum_codec!(CommandMarkKind, "CommandMarkKind" {
 impl_struct_codec!(ScrollbarCommandMark {
     generation: u64,
     kind: CommandMarkKind,
+});
+
+impl_enum_codec!(CommandDurationStatus, "CommandDurationStatus" {
+    0 => Pass,
+    1 => Fail,
+    2 => Neutral,
+});
+
+impl_struct_codec!(VisibleCommandDuration {
+    row: usize,
+    duration_ms: u64,
+    status: CommandDurationStatus,
 });
 
 impl_struct_codec!(Preedit {

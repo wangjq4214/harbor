@@ -6,7 +6,7 @@ use harbor_terminal::events::{CommandStatus, ProgramStatusKind, ProgressState};
 
 #[test]
 fn ipc_v18_resume_and_targeted_pane_messages_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 31);
+    assert_eq!(crate::PROTOCOL_VERSION, 32);
     let targeted = [
         ClientMessage::PaneAction(PaneActionDto::ApplyLayoutPreset {
             preset: PaneLayoutPresetDto::MainStack,
@@ -168,7 +168,7 @@ fn ipc_v18_resume_and_targeted_pane_messages_round_trip() {
 
 #[test]
 fn ipc_v17_scratchpad_messages_and_topology_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 31);
+    assert_eq!(crate::PROTOCOL_VERSION, 32);
     for action in [
         ScratchpadActionDto::EnsureOpen,
         ScratchpadActionDto::Close,
@@ -193,6 +193,7 @@ fn ipc_v17_scratchpad_messages_and_topology_round_trip() {
             title: "pwsh".to_owned(),
             unread: true,
             command_status: Some(CommandStatus::Finished(Some(0))),
+            command_duration_ms: Some(420),
             progress: ProgressState::Normal(Some(50)),
             program_status: Some(ProgramStatusKind::WaitingInput),
             needs_attention: true,
@@ -207,7 +208,7 @@ fn ipc_v17_scratchpad_messages_and_topology_round_trip() {
 
 #[test]
 fn ipc_v19_control_messages_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 31);
+    assert_eq!(crate::PROTOCOL_VERSION, 32);
     let hello = ClientHello {
         protocol_version: crate::PROTOCOL_VERSION,
         client_pid: 1234,
@@ -355,7 +356,7 @@ fn ipc_v19_control_messages_round_trip() {
 
 #[test]
 fn ipc_v31_copy_mode_actions_and_projection_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 31);
+    assert_eq!(crate::PROTOCOL_VERSION, 32);
     for action in [
         CopyModeActionDto::Enter,
         CopyModeActionDto::Exit,

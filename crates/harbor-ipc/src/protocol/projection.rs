@@ -8,9 +8,10 @@ use harbor_ipc_macros::{Decode, Encode};
 use harbor_terminal::graphics::ImagePlacementDescriptor;
 use harbor_terminal::input::{InputModes, Preedit};
 use harbor_terminal::snapshot::{
-    Cell, CellAttrs, CopyModePendingOperator, CopyModeProjection, CopyModeVisualKind, CursorShape,
-    DirtyRange, HyperlinkId, MAX_STICKY_PROMPT_ROWS, ScrollbarCommandMark, SelectionBounds,
-    SnapshotCells, StickyPromptHeader, TextUnitOverflow,
+    Cell, CellAttrs, CommandDurationStatus, CopyModePendingOperator, CopyModeProjection,
+    CopyModeVisualKind, CursorShape, DirtyRange, HyperlinkId, MAX_STICKY_PROMPT_ROWS,
+    ScrollbarCommandMark, SelectionBounds, SnapshotCells, StickyPromptHeader, TextUnitOverflow,
+    VisibleCommandDuration,
 };
 use harbor_terminal::{
     FrameDemand, TerminalAppearance, TerminalProjection, TerminalSnapshot, UpdateDamage,
@@ -98,6 +99,8 @@ pub struct StickyPromptHeaderDto {
     pub start_generation: u64,
     pub cols: usize,
     pub rows: Vec<Vec<CellDto>>,
+    pub duration_ms: Option<u64>,
+    pub duration_status: Option<CommandDurationStatus>,
 }
 
 impl StickyPromptHeaderDto {
@@ -111,10 +114,17 @@ impl StickyPromptHeaderDto {
                 .iter()
                 .map(|row| row.iter().map(CellDto::from_cell).collect())
                 .collect(),
+            duration_ms: header.duration_ms,
+            duration_status: header.duration_status,
         }
     }
 
     pub fn into_header(self, expected_cols: usize) -> Result<StickyPromptHeader, IpcError> {
+        if self.duration_ms.is_none() && self.duration_status.is_some() {
+            return Err(IpcError::Codec(
+                "sticky prompt duration_status set without duration_ms".to_owned(),
+            ));
+        }
         if self.rows.is_empty() || self.rows.len() > MAX_STICKY_PROMPT_ROWS {
             return Err(IpcError::Codec(format!(
                 "sticky prompt row count {} outside 1..={MAX_STICKY_PROMPT_ROWS}",
@@ -142,6 +152,8 @@ impl StickyPromptHeaderDto {
             start_generation: self.start_generation,
             cols: self.cols,
             rows,
+            duration_ms: self.duration_ms,
+            duration_status: self.duration_status,
         })
     }
 }
@@ -242,12 +254,16 @@ pub struct TerminalProjectionDto {
     pub image_placements: Vec<ImagePlacementDescriptor>,
     pub image_inventory_revision: u64,
     pub scrollbar_marks: Vec<ScrollbarCommandMark>,
+    pub command_durations: Vec<VisibleCommandDuration>,
     pub sticky_prompt: Option<StickyPromptHeaderDto>,
     pub copy_mode: Option<CopyModeProjectionDto>,
 }
 
 /// Maximum number of primary-buffer OSC 133 scrollbar marks permitted on the wire.
 const MAX_SCROLLBAR_MARKS: usize = 256;
+
+/// Maximum number of visible primary-buffer OSC 133 command durations permitted on the wire.
+const MAX_COMMAND_DURATIONS: usize = 256;
 
 impl TerminalProjectionDto {
     /// Converts an engine `TerminalProjection` into a wire DTO (full or incremental delta).
@@ -320,6 +336,7 @@ impl TerminalProjectionDto {
             image_placements: projection.image_placements.to_vec(),
             image_inventory_revision: projection.image_inventory_revision,
             scrollbar_marks: projection.scrollbar_marks.to_vec(),
+            command_durations: projection.command_durations.to_vec(),
             sticky_prompt: projection
                 .sticky_prompt
                 .as_deref()
@@ -405,6 +422,18 @@ impl TerminalProjectionDto {
                 self.scrollbar_marks.len()
             )));
         }
+        if self.command_durations.len() > MAX_COMMAND_DURATIONS {
+            return Err(IpcError::Codec(format!(
+                "command duration count {} exceeds maximum {MAX_COMMAND_DURATIONS}",
+                self.command_durations.len()
+            )));
+        }
+        if let Some(bad) = self.command_durations.iter().find(|d| d.row >= self.rows) {
+            return Err(IpcError::Codec(format!(
+                "command duration row {} outside projection rows 0..{}",
+                bad.row, self.rows
+            )));
+        }
 
         let sticky_prompt = self
             .sticky_prompt
@@ -428,6 +457,7 @@ impl TerminalProjectionDto {
             image_placements: self.image_placements.into(),
             image_inventory_revision: self.image_inventory_revision,
             scrollbar_marks: self.scrollbar_marks.into(),
+            command_durations: self.command_durations.into(),
             sticky_prompt,
             copy_mode: self.copy_mode.map(CopyModeProjectionDto::into_projection),
         };

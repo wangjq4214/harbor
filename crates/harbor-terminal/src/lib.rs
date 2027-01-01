@@ -49,7 +49,7 @@ pub mod events {
     pub use crate::types::{
         ClipboardDelivery, ClipboardWrite, CommandStatus, Osc7577Event, ProgramStatus,
         ProgramStatusKind, ProgressState, ShellIntegrationMarker, TerminalNotification,
-        TerminalOutputEvent, WorkingDirectoryMetadata,
+        TerminalOutputEvent, WorkingDirectoryMetadata, format_command_duration,
     };
 }
 

@@ -23,6 +23,7 @@ pub(super) struct TabStatusSummary {
     pub(super) unread: bool,
     pub(super) needs_attention: bool,
     pub(super) command_status: Option<harbor_terminal::events::CommandStatus>,
+    pub(super) command_duration_ms: Option<u64>,
     pub(super) progress: ProgressState,
     pub(super) program_status: Option<ProgramStatusKind>,
 }
@@ -98,6 +99,8 @@ impl ServerWorkspace {
             .map(|s| s.title.clone())
             .unwrap_or_else(|| "Harbor".to_owned());
         let command_status = focused_session.and_then(ServerSession::effective_command_status);
+        let command_duration_ms =
+            focused_session.and_then(ServerSession::effective_command_duration_ms);
         let progress = focused_session
             .map(|s| s.progress)
             .unwrap_or(ProgressState::Hidden);
@@ -117,6 +120,7 @@ impl ServerWorkspace {
             unread,
             needs_attention,
             command_status,
+            command_duration_ms,
             progress,
             program_status,
         }
@@ -380,6 +384,7 @@ impl ServerWorkspace {
                     maximized_pane: tab.maximized_pane,
                     unread: summary.unread,
                     command_status: summary.command_status,
+                    command_duration_ms: summary.command_duration_ms,
                     progress: summary.progress,
                     program_status: summary.program_status,
                     needs_attention: summary.needs_attention,
@@ -406,6 +411,7 @@ impl ServerWorkspace {
                 title: session.title.clone(),
                 unread: session.unread,
                 command_status: session.effective_command_status(),
+                command_duration_ms: session.effective_command_duration_ms(),
                 progress: session.progress,
                 program_status: session.program_status,
                 needs_attention: session.needs_attention,

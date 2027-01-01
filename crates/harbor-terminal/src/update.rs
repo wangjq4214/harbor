@@ -43,6 +43,7 @@ pub struct TerminalProjection {
     pub image_placements: std::sync::Arc<[ImagePlacementDescriptor]>,
     pub image_inventory_revision: u64,
     pub scrollbar_marks: std::sync::Arc<[crate::snapshot::ScrollbarCommandMark]>,
+    pub command_durations: std::sync::Arc<[crate::snapshot::VisibleCommandDuration]>,
     pub sticky_prompt: Option<std::sync::Arc<crate::snapshot::StickyPromptHeader>>,
     pub copy_mode: Option<CopyModeProjection>,
 }
