@@ -4,7 +4,7 @@ use crate::appearance::{
     GlassAppearance,
     design_system::{self as design, ControlRole, ProductTokens, TextRole},
 };
-use harbor_app::command::{AppCommand, AppCommandRequest};
+use harbor_app::command::{AppCommand, AppCommandRequest, ConfirmationCommand};
 use harbor_app::overlay::confirmation::ConfirmationOverlayState;
 use harbor_app::workspace::{ResolvedAppearance, WorkspaceUiController};
 use harbor_widget::ext::Key;
@@ -61,13 +61,13 @@ fn panel(
         match action {
             OverlayShortcut::Cancel => {
                 action_dispatch.dispatch(AppCommandRequest::popup(
-                    AppCommand::CancelConfirmation,
+                    AppCommand::Confirmation(ConfirmationCommand::Cancel),
                     generation,
                 ));
             }
             OverlayShortcut::Confirm => {
                 action_dispatch.dispatch(AppCommandRequest::popup(
-                    AppCommand::ConfirmConfirmation,
+                    AppCommand::Confirmation(ConfirmationCommand::Confirm),
                     generation,
                 ));
             }
@@ -183,7 +183,7 @@ fn panel(
                             .focus_handle(overlay.cancel_focus())
                             .on_click(move |_| {
                                 cancel_dispatch.dispatch(AppCommandRequest::popup(
-                                    AppCommand::CancelConfirmation,
+                                    AppCommand::Confirmation(ConfirmationCommand::Cancel),
                                     generation,
                                 ));
                             })
@@ -194,7 +194,7 @@ fn panel(
                             .focus_handle(overlay.confirm_focus())
                             .on_click(move |_| {
                                 confirm_dispatch.dispatch(AppCommandRequest::popup(
-                                    AppCommand::ConfirmConfirmation,
+                                    AppCommand::Confirmation(ConfirmationCommand::Confirm),
                                     generation,
                                 ));
                             })
@@ -336,21 +336,30 @@ mod tests {
             press(&mut runtime, Key::Enter, Modifiers::default());
             let actions = ui.drain_actions();
             assert_eq!(actions.len(), 1);
-            assert_eq!(actions[0].command, AppCommand::CancelConfirmation);
+            assert_eq!(
+                actions[0].command,
+                AppCommand::Confirmation(ConfirmationCommand::Cancel)
+            );
             assert!(ui.popup_request_is_current(actions[0]));
 
             // Space initially triggers Cancel/Deny too.
             press(&mut runtime, Key::Space, Modifiers::default());
             let actions = ui.drain_actions();
             assert_eq!(actions.len(), 1);
-            assert_eq!(actions[0].command, AppCommand::CancelConfirmation);
+            assert_eq!(
+                actions[0].command,
+                AppCommand::Confirmation(ConfirmationCommand::Cancel)
+            );
 
             // Tab moves focus to Paste/Allow; Enter triggers Confirm.
             press(&mut runtime, Key::Tab, Modifiers::default());
             press(&mut runtime, Key::Enter, Modifiers::default());
             let actions = ui.drain_actions();
             assert_eq!(actions.len(), 1);
-            assert_eq!(actions[0].command, AppCommand::ConfirmConfirmation);
+            assert_eq!(
+                actions[0].command,
+                AppCommand::Confirmation(ConfirmationCommand::Confirm)
+            );
 
             // Shift+Tab returns to Cancel/Deny.
             press(
@@ -364,16 +373,36 @@ mod tests {
             press(&mut runtime, Key::Enter, Modifiers::default());
             assert_eq!(
                 ui.drain_actions()[0].command,
-                AppCommand::CancelConfirmation
+                AppCommand::Confirmation(ConfirmationCommand::Cancel)
             );
 
             // Escape, n, N cancel; y, Y confirm.
             for (key, shift, expected) in [
-                (Key::Escape, false, AppCommand::CancelConfirmation),
-                (Key::Character('n'), false, AppCommand::CancelConfirmation),
-                (Key::Character('n'), true, AppCommand::CancelConfirmation),
-                (Key::Character('y'), false, AppCommand::ConfirmConfirmation),
-                (Key::Character('y'), true, AppCommand::ConfirmConfirmation),
+                (
+                    Key::Escape,
+                    false,
+                    AppCommand::Confirmation(ConfirmationCommand::Cancel),
+                ),
+                (
+                    Key::Character('n'),
+                    false,
+                    AppCommand::Confirmation(ConfirmationCommand::Cancel),
+                ),
+                (
+                    Key::Character('n'),
+                    true,
+                    AppCommand::Confirmation(ConfirmationCommand::Cancel),
+                ),
+                (
+                    Key::Character('y'),
+                    false,
+                    AppCommand::Confirmation(ConfirmationCommand::Confirm),
+                ),
+                (
+                    Key::Character('y'),
+                    true,
+                    AppCommand::Confirmation(ConfirmationCommand::Confirm),
+                ),
             ] {
                 press(
                     &mut runtime,
@@ -407,8 +436,10 @@ mod tests {
             );
 
             // Stale generation actions are rejected after replacement.
-            let stale_action =
-                AppCommandRequest::popup(AppCommand::ConfirmConfirmation, generation);
+            let stale_action = AppCommandRequest::popup(
+                AppCommand::Confirmation(ConfirmationCommand::Confirm),
+                generation,
+            );
             let (next_gen, next_focus) =
                 ui.open_confirmation(ConfirmationRequest::paste(1, "x".into()));
             assert_ne!(next_gen, generation);
@@ -572,13 +603,13 @@ mod tests {
             press(&mut runtime, Key::Enter, Modifiers::default());
             assert_eq!(
                 ui.drain_actions()[0].command,
-                AppCommand::CancelConfirmation
+                AppCommand::Confirmation(ConfirmationCommand::Cancel)
             );
             press(&mut runtime, Key::Tab, Modifiers::default());
             press(&mut runtime, Key::Enter, Modifiers::default());
             assert_eq!(
                 ui.drain_actions()[0].command,
-                AppCommand::ConfirmConfirmation
+                AppCommand::Confirmation(ConfirmationCommand::Confirm)
             );
         }
     }

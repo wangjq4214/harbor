@@ -4,7 +4,9 @@ use std::time::Instant;
 
 use harbor_app::ProfileLaunchIntent;
 use harbor_app::command::{
-    AppCommand, AppCommandRequest, CommandCompletion, CommandSource, PaneCommand, TabGroupCommand,
+    AppCommand, AppCommandRequest, CommandCompletion, CommandSource, ConfirmationCommand,
+    CopyModeCommand, PaneCommand, QuickSaveCommand, QuickSelectCommand, ResumeCommand,
+    TabGroupCommand,
 };
 use harbor_app::tab_model::SessionId;
 use harbor_app::tab_rail::view::TabCommand;
@@ -218,85 +220,24 @@ impl RemoteSessionCoordinator {
                 self.dispatch_copy_command(request.command, from_palette)
             }
             AppCommand::Paste => self.handle_paste_command(from_palette, request.command),
-            AppCommand::ConfirmConfirmation | AppCommand::CancelConfirmation => {
-                self.dispatch_confirmation_command(request)
+            AppCommand::Confirmation(_) => self.dispatch_confirmation_command(request),
+            AppCommand::ResumeSessions | AppCommand::Resume(_) => {
+                self.dispatch_resume_command(request, from_palette)
             }
-            AppCommand::ResumeSessions
-            | AppCommand::ResumePendingRecord(_)
-            | AppCommand::ResumeAllPendingRecords
-            | AppCommand::DiscardPendingRecord(_)
-            | AppCommand::DiscardAllPendingRecords
-            | AppCommand::CloseResumeOverlay => self.dispatch_resume_command(request, from_palette),
-            AppCommand::PageUp => self.dispatch_session_action(
-                request.command,
-                from_palette,
-                SessionActionDto::Scroll(ScrollActionDto::PageUp),
-                false,
-                false,
-            ),
-            AppCommand::PageDown => self.dispatch_session_action(
-                request.command,
-                from_palette,
-                SessionActionDto::Scroll(ScrollActionDto::PageDown),
-                false,
-                false,
-            ),
-            AppCommand::ScrollToTop => self.dispatch_session_action(
-                request.command,
-                from_palette,
-                SessionActionDto::Scroll(ScrollActionDto::Top),
-                false,
-                false,
-            ),
-            AppCommand::ScrollToBottom => self.dispatch_session_action(
-                request.command,
-                from_palette,
-                SessionActionDto::Scroll(ScrollActionDto::Bottom),
-                false,
-                false,
-            ),
-            AppCommand::PreviousPrompt => self.dispatch_session_action(
-                request.command,
-                from_palette,
-                SessionActionDto::PreviousPrompt,
-                true,
-                false,
-            ),
-            AppCommand::NextPrompt => self.dispatch_session_action(
-                request.command,
-                from_palette,
-                SessionActionDto::NextPrompt,
-                true,
-                false,
-            ),
-            AppCommand::PreviousFailedCommand => self.dispatch_session_action(
-                request.command,
-                from_palette,
-                SessionActionDto::PreviousFailedCommand,
-                true,
-                false,
-            ),
-            AppCommand::NextFailedCommand => self.dispatch_session_action(
-                request.command,
-                from_palette,
-                SessionActionDto::NextFailedCommand,
-                true,
-                false,
-            ),
-            AppCommand::CopyCommandOutput => self.dispatch_session_action(
-                request.command,
-                from_palette,
-                SessionActionDto::CopyCommandOutput,
-                true,
-                false,
-            ),
-            AppCommand::OpenOutputInEditor => self.dispatch_session_action(
-                request.command,
-                from_palette,
-                SessionActionDto::OpenOutputInEditor,
-                true,
-                true,
-            ),
+            AppCommand::PageUp
+            | AppCommand::PageDown
+            | AppCommand::ScrollToTop
+            | AppCommand::ScrollToBottom
+            | AppCommand::PreviousPrompt
+            | AppCommand::NextPrompt
+            | AppCommand::PreviousFailedCommand
+            | AppCommand::NextFailedCommand
+            | AppCommand::CopyCommandOutput
+            | AppCommand::OpenOutputInEditor
+            | AppCommand::ClearScrollback => {
+                let spec = simple_session_action(request.command).expect("matched session action");
+                self.dispatch_session_action(request.command, from_palette, spec)
+            }
             AppCommand::ZoomIn => {
                 self.dispatch_zoom_command(request.command, from_palette, FontZoomAction::In)
             }
@@ -306,24 +247,13 @@ impl RemoteSessionCoordinator {
             AppCommand::ZoomReset => {
                 self.dispatch_zoom_command(request.command, from_palette, FontZoomAction::Reset)
             }
-            AppCommand::ClearScrollback => self.dispatch_session_action(
-                request.command,
-                from_palette,
-                SessionActionDto::ClearScrollback,
-                true,
-                true,
-            ),
             AppCommand::ResetTerminal => {
                 let Some(sid) = self.panes.target_terminal_session_id(&self.workspace_ui) else {
                     return CommandEffect::default();
                 };
-                let focus = if self.workspace_ui.scratchpad().is_expanded() {
-                    self.cancel_search(super::SearchTarget::Scratchpad);
-                    self.workspace_ui.scratchpad().focus_handle()
-                } else {
-                    self.cancel_search(super::SearchTarget::Main);
-                    self.workspace_ui.terminal_focus()
-                };
+                let target = self.active_search_target();
+                self.cancel_search(target);
+                let focus = self.target_focus_handle(target);
                 self.ipc.send(&ClientMessage::SessionAction {
                     session_id: sid,
                     action: SessionActionDto::ResetTerminal,
@@ -347,14 +277,22 @@ impl RemoteSessionCoordinator {
                 self.dispatch_search_command(request.command, from_palette)
             }
             AppCommand::QuickSelectOpen => self.handle_quick_select_open(from_palette),
-            AppCommand::QuickSelectKey { ch, paste } => {
+            AppCommand::QuickSelect(QuickSelectCommand::Key { ch, paste }) => {
                 self.handle_quick_select_key(request.source, ch, paste)
             }
-            AppCommand::QuickSelectBackspace => self.handle_quick_select_backspace(request.source),
-            AppCommand::QuickSelectCancel => self.handle_quick_select_cancel(request.source),
+            AppCommand::QuickSelect(QuickSelectCommand::Backspace) => {
+                self.handle_quick_select_backspace(request.source)
+            }
+            AppCommand::QuickSelect(QuickSelectCommand::Cancel) => {
+                self.handle_quick_select_cancel(request.source)
+            }
             AppCommand::CopyModeOpen => self.handle_copy_mode_open(from_palette),
-            AppCommand::CopyModeKey(key) => self.handle_copy_mode_key(request.source, key),
-            AppCommand::CopyModeExit => self.handle_copy_mode_exit(request.source),
+            AppCommand::CopyMode(CopyModeCommand::Key(key)) => {
+                self.handle_copy_mode_key(request.source, key)
+            }
+            AppCommand::CopyMode(CopyModeCommand::Exit) => {
+                self.handle_copy_mode_exit(request.source)
+            }
             AppCommand::ReloadConfiguration => {
                 self.ipc.send(&ClientMessage::ReloadConfiguration);
                 CommandEffect::default()
@@ -403,11 +341,7 @@ impl RemoteSessionCoordinator {
                 self.workspace_ui.dismiss_notification(revision);
                 CommandEffect::frame()
             }
-            AppCommand::SaveCurrentSession
-            | AppCommand::AdvanceQuickSave
-            | AppCommand::EditQuickSave
-            | AppCommand::CommitQuickSave
-            | AppCommand::CancelQuickSave => {
+            AppCommand::SaveCurrentSession | AppCommand::QuickSave(_) => {
                 self.dispatch_quick_save_command(request, from_palette)
             }
             AppCommand::RestartServer | AppCommand::ExitHarbor => CommandEffect::default(),
@@ -479,24 +413,24 @@ impl RemoteSessionCoordinator {
                 self.complete_palette(request.command, from_palette, CommandCompletion::Applied);
                 CommandEffect::default()
             }
-            AppCommand::ResumePendingRecord(record_id) => {
+            AppCommand::Resume(ResumeCommand::ResumeRecord(record_id)) => {
                 self.ipc.send(&ClientMessage::ResumeRecord { record_id });
                 CommandEffect::default()
             }
-            AppCommand::ResumeAllPendingRecords => {
+            AppCommand::Resume(ResumeCommand::ResumeAll) => {
                 self.ipc.send(&ClientMessage::ResumeAllRecords);
                 CommandEffect::default()
             }
-            AppCommand::DiscardPendingRecord(record_id) => {
+            AppCommand::Resume(ResumeCommand::DiscardRecord(record_id)) => {
                 self.ipc
                     .send(&ClientMessage::DiscardResumeRecord { record_id });
                 CommandEffect::default()
             }
-            AppCommand::DiscardAllPendingRecords => {
+            AppCommand::Resume(ResumeCommand::DiscardAll) => {
                 self.ipc.send(&ClientMessage::DiscardAllResumeRecords);
                 CommandEffect::default()
             }
-            AppCommand::CloseResumeOverlay => {
+            AppCommand::Resume(ResumeCommand::Close) => {
                 let CommandSource::Popup { generation } = request.source else {
                     return CommandEffect::default();
                 };
@@ -512,11 +446,7 @@ impl RemoteSessionCoordinator {
         command: AppCommand,
         from_palette: bool,
     ) -> CommandEffect {
-        let target = if self.workspace_ui.scratchpad().is_expanded() {
-            super::SearchTarget::Scratchpad
-        } else {
-            super::SearchTarget::Main
-        };
+        let target = self.active_search_target();
         match command {
             AppCommand::SearchOpen => {
                 let focus = match target {
@@ -539,13 +469,7 @@ impl RemoteSessionCoordinator {
             }
             AppCommand::SearchClose => {
                 self.cancel_search(target);
-                let focus = match target {
-                    super::SearchTarget::Scratchpad => {
-                        self.workspace_ui.scratchpad().focus_handle()
-                    }
-                    super::SearchTarget::Main => self.workspace_ui.terminal_focus(),
-                };
-                CommandEffect::focus_and_frame(focus)
+                CommandEffect::focus_and_frame(self.target_focus_handle(target))
             }
             AppCommand::SearchChanged => {
                 self.send_current_search_query(target, None);
@@ -627,12 +551,12 @@ impl RemoteSessionCoordinator {
                     CommandEffect::frame()
                 }
             }
-            AppCommand::AdvanceQuickSave => self
+            AppCommand::QuickSave(QuickSaveCommand::Advance) => self
                 .workspace_ui
                 .navigate_quick_save(request)
                 .map(CommandEffect::focus_and_frame)
                 .unwrap_or_default(),
-            AppCommand::EditQuickSave => {
+            AppCommand::QuickSave(QuickSaveCommand::Edit) => {
                 if let Some(focus) = self.workspace_ui.navigate_quick_save(request) {
                     self.ipc.send(&ClientMessage::RefreshQuickSaveBaseline);
                     CommandEffect::focus_and_frame(focus)
@@ -640,7 +564,7 @@ impl RemoteSessionCoordinator {
                     CommandEffect::default()
                 }
             }
-            AppCommand::CommitQuickSave => {
+            AppCommand::QuickSave(QuickSaveCommand::Commit) => {
                 if let Some(sub) = self.workspace_ui.take_quick_save_submission(request) {
                     self.ipc.send(&ClientMessage::CommitQuickSave {
                         generation: sub.generation,
@@ -649,7 +573,7 @@ impl RemoteSessionCoordinator {
                 }
                 CommandEffect::default()
             }
-            AppCommand::CancelQuickSave => {
+            AppCommand::QuickSave(QuickSaveCommand::Cancel) => {
                 if self.workspace_ui.cancel_quick_save(request) {
                     self.ipc.send(&ClientMessage::CancelQuickSave);
                     CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus())
@@ -884,7 +808,10 @@ impl RemoteSessionCoordinator {
         let Some(pending) = self.confirmation.take_if_matching(generation) else {
             return CommandEffect::default();
         };
-        let confirmed = matches!(request.command, AppCommand::ConfirmConfirmation);
+        let confirmed = matches!(
+            request.command,
+            AppCommand::Confirmation(ConfirmationCommand::Confirm)
+        );
         self.workspace_ui.close_confirmation(generation);
         match pending {
             super::PendingConfirmation::Update {
@@ -925,21 +852,19 @@ impl RemoteSessionCoordinator {
         &self,
         command: AppCommand,
         from_palette: bool,
-        action: SessionActionDto,
-        complete_palette: bool,
-        restore_focus_on_palette: bool,
+        spec: SessionActionSpec,
     ) -> CommandEffect {
         let Some(sid) = self.panes.target_terminal_session_id(&self.workspace_ui) else {
             return CommandEffect::default();
         };
         self.ipc.send(&ClientMessage::SessionAction {
             session_id: sid,
-            action,
+            action: spec.action,
         });
-        if complete_palette {
+        if spec.complete_palette {
             self.complete_palette(command, from_palette, CommandCompletion::Applied);
         }
-        if restore_focus_on_palette && from_palette {
+        if spec.restore_focus_on_palette && from_palette {
             return CommandEffect {
                 focus: Some(self.workspace_ui.terminal_focus()),
                 ..CommandEffect::default()
@@ -971,4 +896,44 @@ impl RemoteSessionCoordinator {
             ..CommandEffect::default()
         }
     }
+}
+
+struct SessionActionSpec {
+    action: SessionActionDto,
+    complete_palette: bool,
+    restore_focus_on_palette: bool,
+}
+
+fn simple_session_action(command: AppCommand) -> Option<SessionActionSpec> {
+    let (action, complete_palette, restore_focus_on_palette) = match command {
+        AppCommand::PageUp => (
+            SessionActionDto::Scroll(ScrollActionDto::PageUp),
+            false,
+            false,
+        ),
+        AppCommand::PageDown => (
+            SessionActionDto::Scroll(ScrollActionDto::PageDown),
+            false,
+            false,
+        ),
+        AppCommand::ScrollToTop => (SessionActionDto::Scroll(ScrollActionDto::Top), false, false),
+        AppCommand::ScrollToBottom => (
+            SessionActionDto::Scroll(ScrollActionDto::Bottom),
+            false,
+            false,
+        ),
+        AppCommand::PreviousPrompt => (SessionActionDto::PreviousPrompt, true, false),
+        AppCommand::NextPrompt => (SessionActionDto::NextPrompt, true, false),
+        AppCommand::PreviousFailedCommand => (SessionActionDto::PreviousFailedCommand, true, false),
+        AppCommand::NextFailedCommand => (SessionActionDto::NextFailedCommand, true, false),
+        AppCommand::CopyCommandOutput => (SessionActionDto::CopyCommandOutput, true, false),
+        AppCommand::OpenOutputInEditor => (SessionActionDto::OpenOutputInEditor, true, true),
+        AppCommand::ClearScrollback => (SessionActionDto::ClearScrollback, true, true),
+        _ => return None,
+    };
+    Some(SessionActionSpec {
+        action,
+        complete_palette,
+        restore_focus_on_palette,
+    })
 }

@@ -63,15 +63,15 @@ impl crate::overlay::popups::Popup for ResumeOverlayState {
     }
 
     fn admits_command(&self, request: crate::command::AppCommandRequest) -> bool {
-        use crate::command::{AppCommand, CommandSource};
+        use crate::command::{AppCommand, CommandSource, ResumeCommand};
         matches!(request.source, CommandSource::Popup { .. })
             && matches!(
                 request.command,
-                AppCommand::ResumePendingRecord(_)
-                    | AppCommand::ResumeAllPendingRecords
-                    | AppCommand::DiscardPendingRecord(_)
-                    | AppCommand::DiscardAllPendingRecords
-                    | AppCommand::CloseResumeOverlay
+                AppCommand::Resume(ResumeCommand::ResumeRecord(_))
+                    | AppCommand::Resume(ResumeCommand::ResumeAll)
+                    | AppCommand::Resume(ResumeCommand::DiscardRecord(_))
+                    | AppCommand::Resume(ResumeCommand::DiscardAll)
+                    | AppCommand::Resume(ResumeCommand::Close)
             )
     }
 }

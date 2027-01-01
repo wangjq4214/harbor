@@ -2,7 +2,7 @@
 
 use crate::appearance::{GlassAppearance, design_system::ProductTokens};
 use harbor_app::{
-    command::{AppCommand, AppCommandRequest},
+    command::{AppCommand, AppCommandRequest, QuickSelectCommand},
     overlay::popups::Popup,
     overlay::quick_select::QuickSelectOverlayState,
     workspace::{ResolvedAppearance, WorkspaceUiController},
@@ -51,9 +51,13 @@ fn panel(
     let action_dispatch = dispatcher.clone();
     let actions = ActionHandler::new(move |action: QuickSelectShortcut| {
         let command = match action {
-            QuickSelectShortcut::Key { ch, paste } => AppCommand::QuickSelectKey { ch, paste },
-            QuickSelectShortcut::Backspace => AppCommand::QuickSelectBackspace,
-            QuickSelectShortcut::Cancel => AppCommand::QuickSelectCancel,
+            QuickSelectShortcut::Key { ch, paste } => {
+                AppCommand::QuickSelect(QuickSelectCommand::Key { ch, paste })
+            }
+            QuickSelectShortcut::Backspace => {
+                AppCommand::QuickSelect(QuickSelectCommand::Backspace)
+            }
+            QuickSelectShortcut::Cancel => AppCommand::QuickSelect(QuickSelectCommand::Cancel),
         };
         action_dispatch.dispatch(AppCommandRequest::popup(command, generation));
         ActionOutcome::Consumed
@@ -114,7 +118,7 @@ fn panel(
         },
         move || {
             dismiss_dispatch.dispatch(AppCommandRequest::popup(
-                AppCommand::QuickSelectCancel,
+                AppCommand::QuickSelect(QuickSelectCommand::Cancel),
                 generation,
             ));
         },
@@ -191,10 +195,10 @@ mod tests {
         assert_eq!(actions.len(), 1);
         assert_eq!(
             actions[0].command,
-            AppCommand::QuickSelectKey {
+            AppCommand::QuickSelect(QuickSelectCommand::Key {
                 ch: 'a',
                 paste: false,
-            }
+            })
         );
         assert!(ui.popup_request_is_current(actions[0]));
 
@@ -211,17 +215,20 @@ mod tests {
         assert_eq!(actions.len(), 1);
         assert_eq!(
             actions[0].command,
-            AppCommand::QuickSelectKey {
+            AppCommand::QuickSelect(QuickSelectCommand::Key {
                 ch: 'a',
                 paste: true,
-            }
+            })
         );
 
         // Backspace dispatches QuickSelectBackspace.
         press(&mut runtime, Key::Backspace, Modifiers::default());
         let actions = ui.drain_actions();
         assert_eq!(actions.len(), 1);
-        assert_eq!(actions[0].command, AppCommand::QuickSelectBackspace);
+        assert_eq!(
+            actions[0].command,
+            AppCommand::QuickSelect(QuickSelectCommand::Backspace)
+        );
 
         // Ctrl+C dispatches QuickSelectCancel.
         press(
@@ -234,7 +241,10 @@ mod tests {
         );
         let actions = ui.drain_actions();
         assert_eq!(actions.len(), 1);
-        assert_eq!(actions[0].command, AppCommand::QuickSelectCancel);
+        assert_eq!(
+            actions[0].command,
+            AppCommand::QuickSelect(QuickSelectCommand::Cancel)
+        );
 
         // Unmatched digit key does not dispatch any AppCommand and does not leak to terminal.
         press(&mut runtime, Key::Character('1'), Modifiers::default());

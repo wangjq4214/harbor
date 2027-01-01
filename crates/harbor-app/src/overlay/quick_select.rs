@@ -156,13 +156,13 @@ impl crate::overlay::popups::Popup for QuickSelectOverlayState {
     }
 
     fn admits_command(&self, request: crate::command::AppCommandRequest) -> bool {
-        use crate::command::{AppCommand, CommandSource};
+        use crate::command::{AppCommand, CommandSource, QuickSelectCommand};
         matches!(request.source, CommandSource::Popup { .. })
             && matches!(
                 request.command,
-                AppCommand::QuickSelectKey { .. }
-                    | AppCommand::QuickSelectBackspace
-                    | AppCommand::QuickSelectCancel
+                AppCommand::QuickSelect(QuickSelectCommand::Key { .. })
+                    | AppCommand::QuickSelect(QuickSelectCommand::Backspace)
+                    | AppCommand::QuickSelect(QuickSelectCommand::Cancel)
             )
     }
 }
@@ -227,7 +227,7 @@ impl crate::workspace::WorkspaceUiController {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::{AppCommand, AppCommandRequest, CommandSource};
+    use crate::command::{AppCommand, AppCommandRequest, CommandSource, QuickSelectCommand};
     use crate::overlay::popups::{ActivePopupRef, PopupSlot};
     use harbor_widget::prelude::Point;
 
@@ -308,18 +308,25 @@ mod tests {
         let popup = slot.active().expect("active popup");
         assert!(popup.blocks_shortcuts());
         assert!(popup.admits_command(AppCommandRequest::popup(
-            AppCommand::QuickSelectKey {
+            AppCommand::QuickSelect(QuickSelectCommand::Key {
                 ch: 'a',
                 paste: false,
-            },
+            }),
             1,
         )));
         assert!(popup.admits_command(AppCommandRequest::popup(
-            AppCommand::QuickSelectBackspace,
+            AppCommand::QuickSelect(QuickSelectCommand::Backspace),
             1,
         )));
-        assert!(popup.admits_command(AppCommandRequest::popup(AppCommand::QuickSelectCancel, 1,)));
-        assert!(!popup.admits_command(AppCommandRequest::shortcut(AppCommand::QuickSelectCancel,)));
+        assert!(popup.admits_command(AppCommandRequest::popup(
+            AppCommand::QuickSelect(QuickSelectCommand::Cancel),
+            1,
+        )));
+        assert!(
+            !popup.admits_command(AppCommandRequest::shortcut(AppCommand::QuickSelect(
+                QuickSelectCommand::Cancel
+            ),))
+        );
         assert!(!popup.admits_command(AppCommandRequest {
             command: AppCommand::Copy,
             focus: crate::tab_rail::view::TabFocusPolicy::Terminal,

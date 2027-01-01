@@ -256,11 +256,12 @@ impl crate::overlay::popups::Popup for ConfirmationOverlayState {
     }
 
     fn admits_command(&self, request: crate::command::AppCommandRequest) -> bool {
-        use crate::command::{AppCommand, CommandSource};
+        use crate::command::{AppCommand, CommandSource, ConfirmationCommand};
         (matches!(request.source, CommandSource::Popup { .. })
             && matches!(
                 request.command,
-                AppCommand::ConfirmConfirmation | AppCommand::CancelConfirmation
+                AppCommand::Confirmation(ConfirmationCommand::Confirm)
+                    | AppCommand::Confirmation(ConfirmationCommand::Cancel)
             ))
             || matches!(request.source, CommandSource::Palette { .. })
     }

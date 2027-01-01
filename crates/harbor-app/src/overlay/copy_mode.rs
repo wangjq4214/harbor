@@ -74,11 +74,12 @@ impl crate::overlay::popups::Popup for CopyModeOverlayState {
     }
 
     fn admits_command(&self, request: crate::command::AppCommandRequest) -> bool {
-        use crate::command::{AppCommand, CommandSource};
+        use crate::command::{AppCommand, CommandSource, CopyModeCommand};
         matches!(request.source, CommandSource::Popup { .. })
             && matches!(
                 request.command,
-                AppCommand::CopyModeKey(_) | AppCommand::CopyModeExit
+                AppCommand::CopyMode(CopyModeCommand::Key(_))
+                    | AppCommand::CopyMode(CopyModeCommand::Exit)
             )
     }
 }
@@ -151,7 +152,7 @@ impl crate::workspace::WorkspaceUiController {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::{AppCommand, AppCommandRequest};
+    use crate::command::{AppCommand, AppCommandRequest, CopyModeCommand};
     use crate::overlay::popups::{ActivePopupRef, PopupSlot};
     use harbor_widget::prelude::{Point, Size};
 
@@ -187,14 +188,18 @@ mod tests {
         let popup = slot.active().unwrap();
         assert!(popup.blocks_shortcuts());
         assert!(popup.admits_command(AppCommandRequest::popup(
-            AppCommand::CopyModeKey(CopyModeKey::Down),
+            AppCommand::CopyMode(CopyModeCommand::Key(CopyModeKey::Down)),
             generation,
         )));
         assert!(popup.admits_command(AppCommandRequest::popup(
-            AppCommand::CopyModeExit,
+            AppCommand::CopyMode(CopyModeCommand::Exit),
             generation,
         )));
-        assert!(!popup.admits_command(AppCommandRequest::shortcut(AppCommand::CopyModeExit)));
+        assert!(
+            !popup.admits_command(AppCommandRequest::shortcut(AppCommand::CopyMode(
+                CopyModeCommand::Exit
+            )))
+        );
         assert!(!popup.admits_command(AppCommandRequest::popup(AppCommand::Paste, generation)));
         assert!(AppCommand::CopyModeOpen.requires_primary_screen());
 

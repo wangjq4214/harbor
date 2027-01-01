@@ -39,24 +39,57 @@ pub enum UpdateCommand {
     SwitchToNightly,
 }
 
+/// Internal Quick Save wizard commands dispatched within an active popup lifetime.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum QuickSaveCommand {
+    Advance,
+    Commit,
+    Edit,
+    Cancel,
+}
+
+/// Internal confirmation modal commands dispatched within an active popup lifetime.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ConfirmationCommand {
+    Confirm,
+    Cancel,
+}
+
+/// Internal session-resume overlay commands dispatched within an active popup lifetime.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ResumeCommand {
+    ResumeRecord(u64),
+    ResumeAll,
+    DiscardRecord(u64),
+    DiscardAll,
+    Close,
+}
+
+/// Internal Quick Select overlay commands dispatched within an active popup lifetime.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum QuickSelectCommand {
+    Key { ch: char, paste: bool },
+    Backspace,
+    Cancel,
+}
+
+/// Internal Vi / Copy mode overlay commands dispatched within an active popup lifetime.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum CopyModeCommand {
+    Key(harbor_terminal::ext::CopyModeKey),
+    Exit,
+}
+
 /// An application operation that may be invoked by UI controls or keybindings.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum AppCommand {
     OpenCommandPalette,
     OpenProfileChooser,
     SaveCurrentSession,
-    AdvanceQuickSave,
-    CommitQuickSave,
-    EditQuickSave,
-    CancelQuickSave,
-    ConfirmConfirmation,
-    CancelConfirmation,
+    QuickSave(QuickSaveCommand),
+    Confirmation(ConfirmationCommand),
     ResumeSessions,
-    ResumePendingRecord(u64),
-    ResumeAllPendingRecords,
-    DiscardPendingRecord(u64),
-    DiscardAllPendingRecords,
-    CloseResumeOverlay,
+    Resume(ResumeCommand),
     /// Internal selection data lives in the generation-scoped palette, not a list index.
     LaunchProfile,
     BackToCommands(u64),
@@ -102,15 +135,9 @@ pub enum AppCommand {
     /// Internal coalesced query edit, absent from the configurable registry.
     SearchChanged,
     QuickSelectOpen,
-    QuickSelectKey {
-        ch: char,
-        paste: bool,
-    },
-    QuickSelectBackspace,
-    QuickSelectCancel,
+    QuickSelect(QuickSelectCommand),
     CopyModeOpen,
-    CopyModeKey(harbor_terminal::ext::CopyModeKey),
-    CopyModeExit,
+    CopyMode(CopyModeCommand),
     ReloadConfiguration,
     ExportDiagnostics,
     /// Internal presentation intent, deliberately absent from the command registry.

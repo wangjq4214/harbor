@@ -1,4 +1,5 @@
 use super::*;
+use harbor_app::command::ConfirmationCommand;
 use harbor_app::overlay::confirmation::{ConfirmationOverlayState, ConfirmationRequest};
 use harbor_app::overlay::notifications::ConfigurationNoticeSource;
 use harbor_config::{AccessibilityOverride, AppearanceMode, AppearanceSettings, Palette};
@@ -113,7 +114,7 @@ fn opaque_and_high_contrast_modes_degrade_all_surfaces_and_preserve_modal_safety
         assert_eq!(
             actions,
             [AppCommandRequest::popup(
-                AppCommand::CancelConfirmation,
+                AppCommand::Confirmation(ConfirmationCommand::Cancel),
                 generation,
             )]
         );

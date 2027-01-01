@@ -2,7 +2,7 @@
 
 use crate::appearance::{GlassAppearance, design_system::ProductTokens};
 use harbor_app::{
-    command::{AppCommand, AppCommandRequest},
+    command::{AppCommand, AppCommandRequest, CopyModeCommand},
     overlay::copy_mode::{
         CopyModeKey, CopyModeOverlayState, CopyModePendingOperator, CopyModeProjection,
         CopyModeVisualKind,
@@ -200,7 +200,7 @@ fn panel(
     let action_dispatch = dispatcher.clone();
     let actions = ActionHandler::new(move |key: CopyModeKey| {
         action_dispatch.dispatch(AppCommandRequest::popup(
-            AppCommand::CopyModeKey(key),
+            AppCommand::CopyMode(CopyModeCommand::Key(key)),
             generation,
         ));
         ActionOutcome::Consumed
@@ -225,7 +225,7 @@ fn panel(
         },
         move || {
             dismiss_dispatch.dispatch(AppCommandRequest::popup(
-                AppCommand::CopyModeExit,
+                AppCommand::CopyMode(CopyModeCommand::Exit),
                 generation,
             ));
         },
@@ -339,7 +339,10 @@ mod tests {
             press(&mut runtime, key, mods);
             let actions = ui.drain_actions();
             assert_eq!(actions.len(), 1, "expected 1 action for {expected:?}");
-            assert_eq!(actions[0].command, AppCommand::CopyModeKey(expected));
+            assert_eq!(
+                actions[0].command,
+                AppCommand::CopyMode(CopyModeCommand::Key(expected))
+            );
             assert!(ui.popup_request_is_current(actions[0]));
         }
 

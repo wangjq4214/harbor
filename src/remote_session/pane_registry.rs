@@ -24,7 +24,6 @@ use harbor_widget::ext::ExternalDrawId;
 use harbor_widget::prelude::Rect;
 use harbor_widget::winit::SharedGpu;
 
-use self::topology_sync::find_session_for_pane;
 pub(super) use super::font_state::FontZoomAction;
 use super::font_state::TerminalFontState;
 use crate::ipc_client::IpcClient;
@@ -217,13 +216,11 @@ impl RemotePaneRegistry {
     }
 
     fn active_tab(&self) -> Option<&harbor_ipc::protocol::TabSummaryDto> {
-        let active = self.topology.active_tab?;
-        self.topology.tabs.iter().find(|t| t.id == active)
+        self.topology.active_tab()
     }
 
     pub(super) fn active_session_id(&self) -> Option<SessionIdDto> {
-        let tab = self.active_tab()?;
-        find_session_for_pane(&tab.tree, tab.focused_pane)
+        self.topology.active_session_id()
     }
 
     pub(super) fn scratchpad_session_id(&self) -> Option<SessionIdDto> {

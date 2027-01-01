@@ -110,7 +110,8 @@ impl RemotePaneRegistry {
         workspace_ui: &WorkspaceUiController,
         now: Instant,
     ) -> harbor_app::scratchpad::ScratchpadSyncOutcome {
-        let live_ids = collect_topology_session_ids(&topology);
+        let mut live_ids = Vec::new();
+        topology.collect_session_ids(&mut live_ids);
         self.retain_live_panes(&live_ids);
         for sid in &live_ids {
             self.ensure_pane_entry(*sid, initial_for(*sid));
@@ -280,8 +281,10 @@ impl RemotePaneRegistry {
 
         for tab in &self.topology.tabs {
             let active = self.topology.active_tab == Some(tab.id);
-            let focused_session =
-                find_session_for_pane(&tab.tree, tab.focused_pane).unwrap_or(SessionIdDto(0));
+            let focused_session = tab
+                .tree
+                .find_session_for_pane(tab.focused_pane)
+                .unwrap_or(SessionIdDto(0));
             let draw_id = self
                 .panes
                 .get(&focused_session)
@@ -302,8 +305,9 @@ impl RemotePaneRegistry {
                     Vec::new(),
                 );
             }
-            let tree_sessions = collect_tree_sessions(&tab.tree);
-            for sid in &tree_sessions {
+            let mut tree_sessions = Vec::new();
+            tab.tree.collect_sessions(&mut tree_sessions);
+            for &(_, sid) in &tree_sessions {
                 live_sessions.push(SessionId(sid.0));
             }
             snapshots.push(TabSnapshot {
@@ -466,15 +470,16 @@ pub(super) fn collect_active_tab_session_ids(
         return HashSet::new();
     }
     let mut ids: HashSet<SessionIdDto> = topology
-        .active_tab
-        .and_then(|active_tab| topology.tabs.iter().find(|tab| tab.id == active_tab))
+        .active_tab()
         .map(|tab| {
             if let Some(max_pane) = tab.maximized_pane
-                && let Some(sid) = find_session_for_pane(&tab.tree, max_pane)
+                && let Some(sid) = tab.tree.find_session_for_pane(max_pane)
             {
                 std::iter::once(sid).collect()
             } else {
-                collect_tree_sessions(&tab.tree).into_iter().collect()
+                let mut leaves = Vec::new();
+                tab.tree.collect_sessions(&mut leaves);
+                leaves.into_iter().map(|(_, sid)| sid).collect()
             }
         })
         .unwrap_or_default();
@@ -482,42 +487,6 @@ pub(super) fn collect_active_tab_session_ids(
         ids.insert(sp.session_id);
     }
     ids
-}
-
-fn collect_topology_session_ids(topology: &WorkspaceTopologyDto) -> Vec<SessionIdDto> {
-    let mut ids = Vec::new();
-    for tab in &topology.tabs {
-        ids.extend(collect_tree_sessions(&tab.tree));
-    }
-    if let Some(sp) = &topology.scratchpad {
-        ids.push(sp.session_id);
-    }
-    ids
-}
-
-fn collect_tree_sessions(node: &PaneNodeDto) -> Vec<SessionIdDto> {
-    match node {
-        PaneNodeDto::Leaf { session_id, .. } => vec![*session_id],
-        PaneNodeDto::Split { first, second, .. } => {
-            let mut out = collect_tree_sessions(first);
-            out.extend(collect_tree_sessions(second));
-            out
-        }
-    }
-}
-
-pub(super) fn find_session_for_pane(node: &PaneNodeDto, target: PaneIdDto) -> Option<SessionIdDto> {
-    match node {
-        PaneNodeDto::Leaf {
-            pane_id,
-            session_id,
-            ..
-        } if *pane_id == target => Some(*session_id),
-        PaneNodeDto::Leaf { .. } => None,
-        PaneNodeDto::Split { first, second, .. } => {
-            find_session_for_pane(first, target).or_else(|| find_session_for_pane(second, target))
-        }
-    }
 }
 
 fn build_pane_layout(
@@ -528,7 +497,7 @@ fn build_pane_layout(
     path: Vec<bool>,
 ) -> Option<PaneLayout> {
     if let Some(max_pane) = maximized {
-        let sid = find_session_for_pane(node, max_pane)?;
+        let sid = node.find_session_for_pane(max_pane)?;
         let entry = panes.get(&sid)?;
         return Some(PaneLayout::Leaf {
             binding: PaneBinding {
