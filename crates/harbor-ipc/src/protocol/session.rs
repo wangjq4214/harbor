@@ -150,124 +150,12 @@ pub enum ScratchpadActionDto {
     ClearAttention,
 }
 
-/// Typed modal key command sent to server-owned Vi / Copy mode.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
-pub enum CopyModeKeyDto {
-    Left,
-    Down,
-    Up,
-    Right,
-    LineStart,
-    FirstNonBlank,
-    LineEnd,
-    WordForward,
-    WordBackward,
-    WordEnd,
-    BigWordForward,
-    BigWordBackward,
-    BigWordEnd,
-    ViewportTop,
-    ViewportMiddle,
-    ViewportBottom,
-    PendingG,
-    BottomOrLine,
-    HalfPageUp,
-    HalfPageDown,
-    PageUp,
-    PageDown,
-    Digit(u8),
-    ToggleVisualChar,
-    ToggleVisualLine,
-    ToggleVisualBlock,
-    SwapAnchor,
-    Yank,
-    ConfirmYank,
-    Escape,
-    Exit,
-}
-
-impl From<CopyModeKey> for CopyModeKeyDto {
-    fn from(value: CopyModeKey) -> Self {
-        match value {
-            CopyModeKey::Left => Self::Left,
-            CopyModeKey::Down => Self::Down,
-            CopyModeKey::Up => Self::Up,
-            CopyModeKey::Right => Self::Right,
-            CopyModeKey::LineStart => Self::LineStart,
-            CopyModeKey::FirstNonBlank => Self::FirstNonBlank,
-            CopyModeKey::LineEnd => Self::LineEnd,
-            CopyModeKey::WordForward => Self::WordForward,
-            CopyModeKey::WordBackward => Self::WordBackward,
-            CopyModeKey::WordEnd => Self::WordEnd,
-            CopyModeKey::BigWordForward => Self::BigWordForward,
-            CopyModeKey::BigWordBackward => Self::BigWordBackward,
-            CopyModeKey::BigWordEnd => Self::BigWordEnd,
-            CopyModeKey::ViewportTop => Self::ViewportTop,
-            CopyModeKey::ViewportMiddle => Self::ViewportMiddle,
-            CopyModeKey::ViewportBottom => Self::ViewportBottom,
-            CopyModeKey::PendingG => Self::PendingG,
-            CopyModeKey::BottomOrLine => Self::BottomOrLine,
-            CopyModeKey::HalfPageUp => Self::HalfPageUp,
-            CopyModeKey::HalfPageDown => Self::HalfPageDown,
-            CopyModeKey::PageUp => Self::PageUp,
-            CopyModeKey::PageDown => Self::PageDown,
-            CopyModeKey::Digit(d) => Self::Digit(d),
-            CopyModeKey::ToggleVisualChar => Self::ToggleVisualChar,
-            CopyModeKey::ToggleVisualLine => Self::ToggleVisualLine,
-            CopyModeKey::ToggleVisualBlock => Self::ToggleVisualBlock,
-            CopyModeKey::SwapAnchor => Self::SwapAnchor,
-            CopyModeKey::Yank => Self::Yank,
-            CopyModeKey::ConfirmYank => Self::ConfirmYank,
-            CopyModeKey::Escape => Self::Escape,
-            CopyModeKey::Exit => Self::Exit,
-        }
-    }
-}
-
-impl From<CopyModeKeyDto> for CopyModeKey {
-    fn from(value: CopyModeKeyDto) -> Self {
-        match value {
-            CopyModeKeyDto::Left => Self::Left,
-            CopyModeKeyDto::Down => Self::Down,
-            CopyModeKeyDto::Up => Self::Up,
-            CopyModeKeyDto::Right => Self::Right,
-            CopyModeKeyDto::LineStart => Self::LineStart,
-            CopyModeKeyDto::FirstNonBlank => Self::FirstNonBlank,
-            CopyModeKeyDto::LineEnd => Self::LineEnd,
-            CopyModeKeyDto::WordForward => Self::WordForward,
-            CopyModeKeyDto::WordBackward => Self::WordBackward,
-            CopyModeKeyDto::WordEnd => Self::WordEnd,
-            CopyModeKeyDto::BigWordForward => Self::BigWordForward,
-            CopyModeKeyDto::BigWordBackward => Self::BigWordBackward,
-            CopyModeKeyDto::BigWordEnd => Self::BigWordEnd,
-            CopyModeKeyDto::ViewportTop => Self::ViewportTop,
-            CopyModeKeyDto::ViewportMiddle => Self::ViewportMiddle,
-            CopyModeKeyDto::ViewportBottom => Self::ViewportBottom,
-            CopyModeKeyDto::PendingG => Self::PendingG,
-            CopyModeKeyDto::BottomOrLine => Self::BottomOrLine,
-            CopyModeKeyDto::HalfPageUp => Self::HalfPageUp,
-            CopyModeKeyDto::HalfPageDown => Self::HalfPageDown,
-            CopyModeKeyDto::PageUp => Self::PageUp,
-            CopyModeKeyDto::PageDown => Self::PageDown,
-            CopyModeKeyDto::Digit(d) => Self::Digit(d),
-            CopyModeKeyDto::ToggleVisualChar => Self::ToggleVisualChar,
-            CopyModeKeyDto::ToggleVisualLine => Self::ToggleVisualLine,
-            CopyModeKeyDto::ToggleVisualBlock => Self::ToggleVisualBlock,
-            CopyModeKeyDto::SwapAnchor => Self::SwapAnchor,
-            CopyModeKeyDto::Yank => Self::Yank,
-            CopyModeKeyDto::ConfirmYank => Self::ConfirmYank,
-            CopyModeKeyDto::Escape => Self::Escape,
-            CopyModeKeyDto::Exit => Self::Exit,
-        }
-    }
-}
-
 /// Vi / Copy mode lifecycle and key actions sent over IPC.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
 pub enum CopyModeActionDto {
     Enter,
     Exit,
-    Key(CopyModeKeyDto),
+    Key(CopyModeKey),
 }
 
 /// Single-session terminal actions sent over IPC.

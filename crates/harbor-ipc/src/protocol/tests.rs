@@ -360,9 +360,9 @@ fn ipc_v31_copy_mode_actions_and_projection_round_trip() {
     for action in [
         CopyModeActionDto::Enter,
         CopyModeActionDto::Exit,
-        CopyModeActionDto::Key(CopyModeKeyDto::ToggleVisualBlock),
-        CopyModeActionDto::Key(CopyModeKeyDto::Digit(5)),
-        CopyModeActionDto::Key(CopyModeKeyDto::Yank),
+        CopyModeActionDto::Key(harbor_terminal::ext::CopyModeKey::ToggleVisualBlock),
+        CopyModeActionDto::Key(harbor_terminal::ext::CopyModeKey::Digit(5)),
+        CopyModeActionDto::Key(harbor_terminal::ext::CopyModeKey::Yank),
     ] {
         let msg = ClientMessage::SessionAction {
             session_id: SessionIdDto(42),

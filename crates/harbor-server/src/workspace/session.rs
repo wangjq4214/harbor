@@ -452,20 +452,12 @@ impl ServerWorkspace {
                     if session.title != normalized {
                         session.title = normalized;
                         topology_changed = true;
-                        if is_focused_pane {
-                            host_effects
-                                .push(HostEffectDto::SetWindowTitle(session.window_title()));
-                        }
                     }
                 }
                 TerminalOutputEvent::TitleReset => {
                     if session.title != session.shell_fallback {
                         session.title.clone_from(&session.shell_fallback);
                         topology_changed = true;
-                        if is_focused_pane {
-                            host_effects
-                                .push(HostEffectDto::SetWindowTitle(session.window_title()));
-                        }
                     }
                 }
                 TerminalOutputEvent::WorkingDirectoryChanged(meta) => {

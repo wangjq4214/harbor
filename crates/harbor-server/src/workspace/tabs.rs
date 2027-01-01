@@ -424,15 +424,4 @@ impl ServerWorkspace {
             scratchpad,
         }
     }
-
-    pub fn active_window_title(&self) -> String {
-        if let Some(session) = self
-            .topology
-            .active_session_id()
-            .and_then(|sid| self.sessions.get(&sid))
-        {
-            return session.window_title();
-        }
-        "Harbor".to_owned()
-    }
 }

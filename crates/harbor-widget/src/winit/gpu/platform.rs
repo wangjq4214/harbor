@@ -66,20 +66,20 @@ mod imp {
         }
     }
 
-    pub(super) struct PlatformComposition {
+    pub(in crate::winit::gpu) struct PlatformComposition {
         host: Option<CompositionHost>,
         swapchain_committed: bool,
     }
 
     impl PlatformComposition {
-        pub(super) fn none() -> Self {
+        pub(in crate::winit::gpu) fn none() -> Self {
             Self {
                 host: None,
                 swapchain_committed: false,
             }
         }
 
-        pub(super) fn create_main_surface(
+        pub(in crate::winit::gpu) fn create_main_surface(
             instance: &wgpu::Instance,
             window: &Arc<Window>,
             backends: wgpu::Backends,
@@ -142,14 +142,14 @@ mod imp {
             ))
         }
 
-        pub(super) fn commit_initial(&mut self) {
+        pub(in crate::winit::gpu) fn commit_initial(&mut self) {
             if let Some(host) = self.host.as_ref() {
                 host.commit();
                 self.swapchain_committed = true;
             }
         }
 
-        pub(super) fn commit_after_configure(&mut self) {
+        pub(in crate::winit::gpu) fn commit_after_configure(&mut self) {
             if dcomp_commit_needed(&mut self.swapchain_committed, false)
                 && let Some(host) = self.host.as_ref()
             {
@@ -157,7 +157,7 @@ mod imp {
             }
         }
 
-        pub(super) fn reset_commit(&mut self) {
+        pub(in crate::winit::gpu) fn reset_commit(&mut self) {
             self.swapchain_committed = false;
         }
 
@@ -165,7 +165,7 @@ mod imp {
         /// `ResizeBuffers` ignores `alpha_mode`. Returns `Some(true)` on success,
         /// `Some(false)` on failure (caller must keep existing surface/mode), or
         /// `None` when no DirectComposition host is attached.
-        pub(super) fn reconfigure_alpha_mode(
+        pub(in crate::winit::gpu) fn reconfigure_alpha_mode(
             &mut self,
             instance: &wgpu::Instance,
             device: &wgpu::Device,
@@ -211,7 +211,7 @@ mod imp {
         String::from_utf16_lossy(&wide[..len])
     }
 
-    pub(super) fn query_window_display_adapter(
+    pub(in crate::winit::gpu) fn query_window_display_adapter(
         window: &Window,
         backends: wgpu::Backends,
     ) -> Option<DisplayAdapterId> {
@@ -349,11 +349,11 @@ mod imp {
     pub(super) struct PlatformComposition;
 
     impl PlatformComposition {
-        pub(super) fn none() -> Self {
+        pub(in crate::winit::gpu) fn none() -> Self {
             Self
         }
 
-        pub(super) fn create_main_surface(
+        pub(in crate::winit::gpu) fn create_main_surface(
             instance: &wgpu::Instance,
             window: &Arc<Window>,
             _backends: wgpu::Backends,
@@ -366,11 +366,11 @@ mod imp {
             ))
         }
 
-        pub(super) fn commit_initial(&mut self) {}
-        pub(super) fn commit_after_configure(&mut self) {}
-        pub(super) fn reset_commit(&mut self) {}
+        pub(in crate::winit::gpu) fn commit_initial(&mut self) {}
+        pub(in crate::winit::gpu) fn commit_after_configure(&mut self) {}
+        pub(in crate::winit::gpu) fn reset_commit(&mut self) {}
 
-        pub(super) fn reconfigure_alpha_mode(
+        pub(in crate::winit::gpu) fn reconfigure_alpha_mode(
             &mut self,
             _instance: &wgpu::Instance,
             _device: &wgpu::Device,
@@ -382,7 +382,7 @@ mod imp {
         }
     }
 
-    pub(super) fn query_window_display_adapter(
+    pub(in crate::winit::gpu) fn query_window_display_adapter(
         _window: &Window,
         _backends: wgpu::Backends,
     ) -> Option<DisplayAdapterId> {

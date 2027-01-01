@@ -252,13 +252,9 @@ impl ServerState {
         }
     }
 
-    fn send_topology_and_title(&mut self) -> bool {
+    fn send_topology(&mut self) -> bool {
         let topology = self.workspace.topology();
-        let title = self.workspace.active_window_title();
         self.send(&ServerMessage::WorkspaceTopologyChanged(topology))
-            && self.send(&ServerMessage::HostEffect(HostEffectDto::SetWindowTitle(
-                title,
-            )))
     }
 
     fn sync_session_to_client(&mut self, session_id: SessionIdDto, now: Instant) -> bool {
@@ -316,7 +312,7 @@ impl ServerState {
         match result {
             Ok(spawned) => {
                 if self.has_writable_client() {
-                    self.send_topology_and_title();
+                    self.send_topology();
                     self.sync_session_to_client(spawned.session_id, now);
                 }
                 wrap(spawned)
@@ -334,7 +330,7 @@ impl ServerState {
                 client.close();
             }
         } else if changed && self.has_writable_client() {
-            self.send_topology_and_title();
+            self.send_topology();
         }
     }
 

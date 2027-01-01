@@ -1,10 +1,59 @@
 //! Pure topology state owner for tab groups, rail ordering, tabs, focus, and scratchpad slot.
 
 use anyhow::{Result, anyhow};
-use harbor_ipc::protocol::{GroupIdDto, PaneIdDto, RailItemDto, SessionIdDto, TabIdDto};
+use harbor_ipc::protocol::{
+    GroupIdDto, PaneIdDto, RailItemDto, SessionIdDto, SplitAxisDto, TabIdDto,
+};
 
 use super::{ServerTab, ServerTabGroup};
 use crate::group_state::PersistedTabGroup;
+
+/// Outcome of a pure topology mutation, applied uniformly by `ServerWorkspace`.
+#[derive(Default)]
+pub(super) struct TopologyMutation {
+    pub(super) changed: bool,
+    pub(super) dirty_workspace_state: bool,
+    pub(super) sync_persisted_groups: bool,
+    pub(super) newly_focused_session: Option<SessionIdDto>,
+}
+
+impl TopologyMutation {
+    pub(super) const fn unchanged() -> Self {
+        Self {
+            changed: false,
+            dirty_workspace_state: false,
+            sync_persisted_groups: false,
+            newly_focused_session: None,
+        }
+    }
+
+    pub(super) const fn changed_dirty() -> Self {
+        Self {
+            changed: true,
+            dirty_workspace_state: true,
+            sync_persisted_groups: false,
+            newly_focused_session: None,
+        }
+    }
+
+    pub(super) const fn changed_transient() -> Self {
+        Self {
+            changed: true,
+            dirty_workspace_state: false,
+            sync_persisted_groups: false,
+            newly_focused_session: None,
+        }
+    }
+
+    pub(super) fn changed_if_dirty(changed: bool) -> Self {
+        Self {
+            changed,
+            dirty_workspace_state: changed,
+            sync_persisted_groups: false,
+            newly_focused_session: None,
+        }
+    }
+}
 
 /// Cohesive owner of server tab/group/pane topology and ID counters.
 pub(super) struct WorkspaceTopology {
@@ -313,5 +362,173 @@ impl WorkspaceTopology {
         }
         let was_maximized = tab.maximized_pane.take().is_some();
         Some((tab, was_maximized))
+    }
+
+    pub(super) fn create_group_from_tabs(
+        &mut self,
+        dragged_tab: TabIdDto,
+        target_tab: TabIdDto,
+        inferred_dir: Option<String>,
+    ) -> Result<TopologyMutation> {
+        if dragged_tab == target_tab {
+            return Err(anyhow!("cannot create a tab group from a single tab"));
+        }
+        let Some(dragged) = self.tabs.iter().find(|t| t.id == dragged_tab) else {
+            return Err(anyhow!("tab {} does not exist", dragged_tab.0));
+        };
+        let Some(target) = self.tabs.iter().find(|t| t.id == target_tab) else {
+            return Err(anyhow!("tab {} does not exist", target_tab.0));
+        };
+        if dragged.group_id.is_some() || target.group_id.is_some() {
+            return Err(anyhow!("hover-merge requires two ungrouped tabs"));
+        }
+
+        let gid = self.alloc_group_id();
+        let inferred_name = inferred_dir
+            .as_deref()
+            .and_then(|p| std::path::Path::new(p).file_name())
+            .and_then(|n| n.to_str())
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("Group {}", gid.0));
+
+        self.groups.push(ServerTabGroup {
+            id: gid,
+            name: inferred_name,
+            default_directory: inferred_dir,
+            collapsed: false,
+            persistent: false,
+        });
+
+        self.rail_order
+            .retain(|item| *item != RailItemDto::Tab(dragged_tab));
+        let mut replaced = false;
+        for item in &mut self.rail_order {
+            if *item == RailItemDto::Tab(target_tab) {
+                *item = RailItemDto::Group(gid);
+                replaced = true;
+                break;
+            }
+        }
+        if !replaced {
+            self.rail_order.push(RailItemDto::Group(gid));
+        }
+
+        let target_pos = self
+            .tabs
+            .iter()
+            .position(|t| t.id == target_tab)
+            .expect("target tab verified above");
+        let mut target_entry = self.tabs.remove(target_pos);
+        let dragged_pos = self
+            .tabs
+            .iter()
+            .position(|t| t.id == dragged_tab)
+            .expect("dragged tab verified above");
+        let mut dragged_entry = self.tabs.remove(dragged_pos);
+
+        target_entry.group_id = Some(gid);
+        dragged_entry.group_id = Some(gid);
+        self.tabs.push(target_entry);
+        self.tabs.push(dragged_entry);
+        self.normalize_tab_order();
+        Ok(TopologyMutation::changed_dirty())
+    }
+
+    pub(super) fn detach_pane_to_new_tab(
+        &mut self,
+        active_id: TabIdDto,
+        pane: PaneIdDto,
+        group_id: Option<GroupIdDto>,
+        index: Option<usize>,
+    ) -> TopologyMutation {
+        if let Some(gid) = group_id
+            && !self.groups.iter().any(|g| g.id == gid)
+        {
+            return TopologyMutation::unchanged();
+        }
+        let Some(source_idx) = self.tabs.iter().position(|t| t.id == active_id) else {
+            return TopologyMutation::unchanged();
+        };
+        if self.tabs[source_idx].panes.len() <= 1 || self.tabs[source_idx].maximized_pane.is_some()
+        {
+            return TopologyMutation::unchanged();
+        }
+        let Some(moved_pane) = self.tabs[source_idx].remove_pane(pane) else {
+            return TopologyMutation::unchanged();
+        };
+        let moved_session_id = moved_pane.session_id;
+        let new_tab_id = self.alloc_tab_id();
+        let (_, expanded_persistent) = self.expand_group_if_collapsed(group_id);
+        let new_tab = ServerTab::single(new_tab_id, group_id, moved_pane.id, moved_session_id);
+        self.insert_tab_at(new_tab, group_id, index);
+        self.active_tab = Some(new_tab_id);
+        TopologyMutation {
+            changed: true,
+            dirty_workspace_state: true,
+            sync_persisted_groups: expanded_persistent,
+            newly_focused_session: Some(moved_session_id),
+        }
+    }
+
+    pub(super) fn merge_pane_into_tab(
+        &mut self,
+        active_id: TabIdDto,
+        pane: PaneIdDto,
+        target_tab: TabIdDto,
+    ) -> TopologyMutation {
+        if target_tab == active_id {
+            return TopologyMutation::unchanged();
+        }
+        let Some(source_idx) = self.tabs.iter().position(|t| t.id == active_id) else {
+            return TopologyMutation::unchanged();
+        };
+        let Some(target_idx) = self.tabs.iter().position(|t| t.id == target_tab) else {
+            return TopologyMutation::unchanged();
+        };
+        if self.tabs[source_idx].panes.len() <= 1 || self.tabs[source_idx].maximized_pane.is_some()
+        {
+            return TopologyMutation::unchanged();
+        }
+        let Some(moved_pane) = self.tabs[source_idx].remove_pane(pane) else {
+            return TopologyMutation::unchanged();
+        };
+        let target_group = self.tabs[target_idx].group_id;
+        let (_, expanded_persistent) = self.expand_group_if_collapsed(target_group);
+        let target = &mut self.tabs[target_idx];
+        // Auto-restore target tab if maximized before splitting horizontally beside its focused pane.
+        let anchor = target.focused_pane;
+        target.split_pane(
+            anchor,
+            moved_pane.id,
+            moved_pane.session_id,
+            SplitAxisDto::Horizontal,
+        );
+        self.active_tab = Some(target_tab);
+        TopologyMutation {
+            changed: true,
+            dirty_workspace_state: true,
+            sync_persisted_groups: expanded_persistent,
+            newly_focused_session: Some(moved_pane.session_id),
+        }
+    }
+
+    pub(super) fn promote_scratchpad_to_tab(&mut self) -> Option<(SessionIdDto, TopologyMutation)> {
+        let sid = self.scratchpad_session.take()?;
+        let tab_id = self.alloc_tab_id();
+        let pane_id = self.alloc_pane_id();
+        let tab = ServerTab::single(tab_id, None, pane_id, sid);
+        self.insert_tab_at(tab, None, None);
+        self.active_tab = Some(tab_id);
+        Some((
+            sid,
+            TopologyMutation {
+                changed: true,
+                dirty_workspace_state: true,
+                sync_persisted_groups: false,
+                newly_focused_session: None,
+            },
+        ))
     }
 }

@@ -126,35 +126,42 @@ impl ServerState {
                 if client.send(&snapshot) {
                     self.attached = Some(client);
                     self.client_window_focused = true;
-                    let images = self.workspace.collect_all_image_sync_messages();
-                    if !self.send_all(&images) {
-                        return;
-                    }
-                    let title = self.workspace.active_window_title();
-                    self.send(&ServerMessage::HostEffect(HostEffectDto::SetWindowTitle(
-                        title,
-                    )));
-                    let notices = self.workspace.take_pending_startup_notices();
-                    if !notices.is_empty() {
-                        self.send_effects(notices);
-                    }
-                    let pending = self.workspace.pending_resume_dtos();
-                    if !pending.is_empty()
-                        && self.workspace.resume_policy() != harbor_config::ResumePolicy::Deny
-                    {
-                        self.send(&ServerMessage::PendingResumes {
-                            records: pending,
-                            open_overlay: true,
-                        });
-                    }
-                    self.send_update_status();
-                    if let Some(confirm) = self.updater.pending_confirmation_dto() {
-                        self.send(&ServerMessage::UpdateConfirmationRequested(confirm));
-                    }
+                    self.send_initial_attach_state();
                 } else {
                     client.close();
                 }
             }
+        }
+    }
+
+    fn send_initial_attach_state(&mut self) {
+        let images = self.workspace.collect_all_image_sync_messages();
+        if !self.send_all(&images) {
+            return;
+        }
+        let notices = self.workspace.take_pending_startup_notices();
+        if !notices.is_empty() {
+            self.send_effects(notices);
+        }
+        let pending = self.workspace.pending_resume_dtos();
+        if !pending.is_empty()
+            && self.workspace.resume_policy() != harbor_config::ResumePolicy::Deny
+        {
+            self.send(&ServerMessage::PendingResumes {
+                records: pending,
+                open_overlay: true,
+            });
+        }
+        self.send_update_status();
+        if let Some(confirm) = self.updater.pending_confirmation_dto() {
+            self.send(&ServerMessage::UpdateConfirmationRequested(confirm));
+        }
+    }
+
+    fn finish_topology_result(&mut self, label: &str, result: anyhow::Result<(bool, bool)>) {
+        match result {
+            Ok((changed, last_closed)) => self.broadcast_topology_or_close(changed, last_closed),
+            Err(err) => self.send_error_notice(format!("{label} failed: {err:#}")),
         }
     }
 
@@ -217,24 +224,12 @@ impl ServerState {
                 self.sync_session_to_client(session_id, now);
             }
             ClientMessage::TabAction(action) => {
-                match self.workspace.execute_tab_action(action, &self.control_tx) {
-                    Ok((changed, last_closed)) => {
-                        self.broadcast_topology_or_close(changed, last_closed);
-                    }
-                    Err(err) => {
-                        self.send_error_notice(format!("Tab action failed: {err:#}"));
-                    }
-                }
+                let res = self.workspace.execute_tab_action(action, &self.control_tx);
+                self.finish_topology_result("Tab action", res);
             }
             ClientMessage::PaneAction(action) => {
-                match self.workspace.execute_pane_action(action, &self.control_tx) {
-                    Ok((changed, last_closed)) => {
-                        self.broadcast_topology_or_close(changed, last_closed);
-                    }
-                    Err(err) => {
-                        self.send_error_notice(format!("Pane action failed: {err:#}"));
-                    }
-                }
+                let res = self.workspace.execute_pane_action(action, &self.control_tx);
+                self.finish_topology_result("Pane action", res);
             }
             ClientMessage::ScratchpadAction(action) => {
                 match self
@@ -365,14 +360,11 @@ impl ServerState {
                 self.workspace.cancel_quick_save();
             }
             ClientMessage::GroupAction(action) => {
-                match self.workspace.execute_group_action(action) {
-                    Ok(changed) => {
-                        self.broadcast_topology_or_close(changed, false);
-                    }
-                    Err(err) => {
-                        self.send_error_notice(format!("Group action failed: {err:#}"));
-                    }
-                }
+                let res = self
+                    .workspace
+                    .execute_group_action(action)
+                    .map(|changed| (changed, false));
+                self.finish_topology_result("Group action", res);
             }
             ClientMessage::SetWindowFocused(focused) => {
                 self.client_window_focused = focused;
@@ -576,7 +568,7 @@ impl ServerState {
                 Ok((result, changed)) => {
                     if self.has_writable_client() {
                         if changed {
-                            self.send_topology_and_title();
+                            self.send_topology();
                         }
                         self.send(&ServerMessage::FocusWindow);
                     }
@@ -603,7 +595,7 @@ impl ServerState {
         let changed = self.workspace.focus_session(session_id);
         let mut notified = true;
         if changed {
-            notified &= self.send_topology_and_title();
+            notified &= self.send_topology();
         }
         notified &= self.send(&ServerMessage::FocusWindow);
         if !notified {
@@ -613,10 +605,10 @@ impl ServerState {
 
     pub(super) fn handle_tray_new_tab(&mut self) {
         if let Err(err) = self.workspace.create_tab(None, &self.control_tx) {
-            tracing::warn!(%err, "tray new tab failed");
+            tracing::warn!(%err, "tray new tab");
             return;
         }
-        let notified = self.send_topology_and_title() && self.send(&ServerMessage::FocusWindow);
+        let notified = self.send_topology() && self.send(&ServerMessage::FocusWindow);
         if !notified {
             spawn_sibling_frontend(&self.endpoint);
         }

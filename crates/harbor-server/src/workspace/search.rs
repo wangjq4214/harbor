@@ -1,5 +1,6 @@
 //! Cooperative, tick-driven multi-pane/tab scrollback search scheduler.
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use harbor_ipc::protocol::{
@@ -14,7 +15,9 @@ use harbor_terminal::{
     read_model::{ReadBudget, ReadScope},
 };
 
-use super::ServerWorkspace;
+use super::pane_tree::collect_preorder_sessions as collect_preorder;
+use super::topology_state::WorkspaceTopology;
+use super::{ServerSession, ServerWorkspace};
 
 /// Result of handling a `ClientMessage::SearchQuery`.
 pub struct SearchQueryOutcome {
@@ -36,7 +39,7 @@ struct ActiveScan {
 }
 
 #[derive(Default)]
-pub(super) struct WorkspaceSearch {
+struct WorkspaceSearch {
     query: String,
     options: SearchOptionsDto,
     scope: SearchScopeDto,
@@ -55,13 +58,21 @@ pub(super) struct WorkspaceSearch {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum SearchSlot {
-    Main,
-    Scratchpad,
+pub(super) enum SearchSlot {
+    Main = 0,
+    Scratchpad = 1,
+}
+
+impl SearchSlot {
+    const ALL: [Self; 2] = [Self::Main, Self::Scratchpad];
+
+    const fn index(self) -> usize {
+        self as usize
+    }
 }
 
 impl WorkspaceSearch {
-    pub(super) fn cancel(&mut self) {
+    fn cancel(&mut self) {
         if let Some(mut scan) = self.active_scan.take() {
             scan.gate.cancel();
         }
@@ -81,7 +92,7 @@ impl WorkspaceSearch {
         self.fallback_session_id = None;
     }
 
-    pub(super) fn has_pending(&self) -> bool {
+    fn has_pending(&self) -> bool {
         self.active_scan.is_some()
     }
 
@@ -110,6 +121,465 @@ impl WorkspaceSearch {
         } else {
             self.active_index = Some(0);
             self.active_session_id = self.results.first().map(|r| r.session_id);
+        }
+    }
+
+    fn build_matches_message(
+        &self,
+        sessions: &HashMap<SessionIdDto, ServerSession>,
+        fallback_session_id: SessionIdDto,
+    ) -> ServerMessage {
+        let session_id = self
+            .origin_session
+            .or(self.fallback_session_id)
+            .unwrap_or(fallback_session_id);
+        let mut session_spans = Vec::new();
+        for entry in &self.results {
+            let Some(session) = sessions.get(&entry.session_id) else {
+                continue;
+            };
+            let slice = &entry.accepted.ranges()[..entry.visible_count];
+            let spans = session
+                .terminal
+                .project_content_ranges(slice)
+                .into_iter()
+                .map(|span| (span.row as u64, span.start_col, span.end_col))
+                .collect::<Vec<_>>();
+            if !spans.is_empty() {
+                session_spans.push(SessionSearchSpansDto {
+                    session_id: entry.session_id,
+                    spans,
+                });
+            }
+        }
+        ServerMessage::SearchMatches {
+            session_id,
+            status: self.status,
+            active_session_id: self.active_session_id,
+            active_index: self.active_index,
+            total: self.total,
+            session_spans,
+        }
+    }
+
+    fn queue_next_session(&mut self, sessions: &HashMap<SessionIdDto, ServerSession>) {
+        if self.total >= MAX_SEARCH_RESULTS {
+            self.next_session_idx = self.ordered_sessions.len();
+            self.status = SearchStatusDto::Partial;
+            return;
+        }
+        let options = to_terminal_options(self.options);
+        while self.next_session_idx < self.ordered_sessions.len() {
+            let sid = self.ordered_sessions[self.next_session_idx];
+            self.next_session_idx += 1;
+            if !sessions.contains_key(&sid) {
+                continue;
+            }
+            match start_session_scan(sessions, sid, &self.query, options) {
+                Ok(scan) => {
+                    self.active_scan = Some(scan);
+                    self.status = SearchStatusDto::Searching;
+                    return;
+                }
+                Err(err) => {
+                    self.status = map_query_error(err);
+                    return;
+                }
+            }
+        }
+        self.status = if self.partial {
+            SearchStatusDto::Partial
+        } else {
+            SearchStatusDto::Complete
+        };
+    }
+
+    fn prune_session(
+        &mut self,
+        sessions: &HashMap<SessionIdDto, ServerSession>,
+        session_id: SessionIdDto,
+    ) -> bool {
+        let mut changed = false;
+        if self
+            .active_scan
+            .as_ref()
+            .is_some_and(|scan| scan.session_id == session_id)
+            && let Some(mut scan) = self.active_scan.take()
+        {
+            scan.gate.cancel();
+            changed = true;
+        }
+        let before_ordered = self.ordered_sessions.len();
+        self.ordered_sessions.retain(|&sid| sid != session_id);
+        if self.ordered_sessions.len() != before_ordered {
+            self.next_session_idx = self.next_session_idx.min(self.ordered_sessions.len());
+            changed = true;
+        }
+        let before_results = self.results.len();
+        self.results.retain_mut(|entry| {
+            if entry.session_id == session_id {
+                entry.gate.cancel();
+                false
+            } else {
+                true
+            }
+        });
+        if self.results.len() != before_results {
+            changed = true;
+        }
+        if self.origin_session == Some(session_id) {
+            if self.ordered_sessions.is_empty() && self.results.is_empty() {
+                self.cancel();
+                self.fallback_session_id = Some(session_id);
+                self.dirty = true;
+                return true;
+            }
+            self.origin_session = self
+                .ordered_sessions
+                .first()
+                .copied()
+                .or_else(|| self.results.first().map(|r| r.session_id));
+            changed = true;
+        }
+        if changed {
+            self.recompute_totals();
+            if self.active_scan.is_none() && self.status == SearchStatusDto::Searching {
+                self.queue_next_session(sessions);
+            }
+            self.dirty = true;
+        }
+        changed
+    }
+
+    fn advance(
+        &mut self,
+        sessions: &HashMap<SessionIdDto, ServerSession>,
+    ) -> Option<ServerMessage> {
+        let mut scan = self.active_scan.take()?;
+        let fallback_sid = self.origin_session.unwrap_or(scan.session_id);
+        let Some(session) = sessions.get(&scan.session_id) else {
+            scan.gate.cancel();
+            self.queue_next_session(sessions);
+            return Some(self.build_matches_message(sessions, fallback_sid));
+        };
+        let step_status = scan.job.step(&session.terminal);
+        if step_status == SearchStatus::Running {
+            self.active_scan = Some(scan);
+            return None;
+        }
+        if matches!(step_status, SearchStatus::Partial(_)) {
+            self.partial = true;
+        }
+        if let Ok(accepted) = scan.gate.accept(&session.terminal, scan.job.into_results()) {
+            if matches!(accepted.results().status(), SearchStatus::Partial(_)) {
+                self.partial = true;
+            }
+            let remaining = MAX_SEARCH_RESULTS.saturating_sub(self.total);
+            let found = accepted.ranges().len();
+            if found > remaining {
+                self.partial = true;
+            }
+            let visible_count = found.min(remaining);
+            if visible_count > 0 {
+                self.results.push(SessionSearchResults {
+                    session_id: scan.session_id,
+                    gate: scan.gate,
+                    accepted,
+                    visible_count,
+                });
+                self.recompute_totals();
+            }
+        }
+        self.queue_next_session(sessions);
+        Some(self.build_matches_message(sessions, fallback_sid))
+    }
+
+    fn take_dirty(
+        &mut self,
+        sessions: &HashMap<SessionIdDto, ServerSession>,
+    ) -> Option<ServerMessage> {
+        if !self.dirty {
+            return None;
+        }
+        let fallback = self
+            .origin_session
+            .or(self.fallback_session_id)
+            .unwrap_or(SessionIdDto(0));
+        let msg = self.build_matches_message(sessions, fallback);
+        self.dirty = false;
+        if self.origin_session.is_none() {
+            self.fallback_session_id = None;
+        }
+        Some(msg)
+    }
+}
+
+/// Owns both isolated search slots (main workspace and floating scratchpad, ADR 0137).
+#[derive(Default)]
+pub(super) struct SearchCoordinator {
+    slots: [WorkspaceSearch; 2],
+}
+
+impl SearchCoordinator {
+    #[cfg(test)]
+    pub(super) fn slot_has_pending(&self, slot: SearchSlot) -> bool {
+        self.slots[slot.index()].has_pending()
+    }
+
+    pub(super) fn has_pending(&self) -> bool {
+        self.slots.iter().any(WorkspaceSearch::has_pending)
+    }
+
+    pub(super) fn cancel_all(&mut self) {
+        for slot in &mut self.slots {
+            slot.cancel();
+        }
+    }
+
+    pub(super) fn cancel_slot(&mut self, slot: SearchSlot) {
+        self.slots[slot.index()].cancel();
+    }
+
+    pub(super) fn take_dirty(
+        &mut self,
+        sessions: &HashMap<SessionIdDto, ServerSession>,
+    ) -> Option<ServerMessage> {
+        for slot in &mut self.slots {
+            if let Some(msg) = slot.take_dirty(sessions) {
+                return Some(msg);
+            }
+        }
+        None
+    }
+
+    pub(super) fn prune_session(
+        &mut self,
+        sessions: &HashMap<SessionIdDto, ServerSession>,
+        session_id: SessionIdDto,
+    ) -> bool {
+        let mut changed = false;
+        for slot in &mut self.slots {
+            changed |= slot.prune_session(sessions, session_id);
+        }
+        changed
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        sessions: &HashMap<SessionIdDto, ServerSession>,
+    ) -> Vec<ServerMessage> {
+        let mut messages = Vec::new();
+        for slot in SearchSlot::ALL {
+            if let Some(msg) = self.slots[slot.index()].advance(sessions) {
+                messages.push(msg);
+            }
+        }
+        messages
+    }
+
+    /// Executes a query or step against the appropriate slot. Returns `(messages, focus_target)`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn execute(
+        &mut self,
+        topology: &WorkspaceTopology,
+        sessions: &mut HashMap<SessionIdDto, ServerSession>,
+        session_id: SessionIdDto,
+        query: Option<&str>,
+        options: SearchOptionsDto,
+        scope: SearchScopeDto,
+        step: Option<SearchStepDto>,
+        now: Instant,
+    ) -> (Vec<ServerMessage>, Option<SessionIdDto>) {
+        let (slot, effective_scope) = if topology.scratchpad_session == Some(session_id) {
+            (SearchSlot::Scratchpad, SearchScopeDto::CurrentPane)
+        } else {
+            (SearchSlot::Main, scope)
+        };
+        let state = &mut self.slots[slot.index()];
+
+        let Some(query) = query.filter(|q| !q.is_empty()) else {
+            state.cancel();
+            return (
+                vec![empty_search_matches(session_id, SearchStatusDto::Idle)],
+                None,
+            );
+        };
+
+        let is_same_active = state.origin_session.is_some()
+            && state.query == query
+            && state.options == options
+            && state.scope == effective_scope
+            && state.ordered_sessions.contains(&session_id);
+
+        if let Some(step) = step.filter(|_| is_same_active) {
+            return step_search(state, slot, sessions, session_id, step, now);
+        }
+
+        state.cancel();
+        if query.len() > MAX_QUERY_BYTES {
+            return (
+                vec![empty_search_matches(session_id, SearchStatusDto::TooLong)],
+                None,
+            );
+        }
+        let ordered = collect_scoped_sessions(topology, sessions, session_id, effective_scope);
+        let Some(&first_sid) = ordered.first() else {
+            return (
+                vec![empty_search_matches(session_id, SearchStatusDto::Idle)],
+                None,
+            );
+        };
+        let scan =
+            match start_session_scan(sessions, first_sid, query, to_terminal_options(options)) {
+                Ok(scan) => scan,
+                Err(err) => {
+                    return (
+                        vec![empty_search_matches(session_id, map_query_error(err))],
+                        None,
+                    );
+                }
+            };
+        state.query = query.to_owned();
+        state.options = options;
+        state.scope = effective_scope;
+        state.origin_session = Some(session_id);
+        state.ordered_sessions = ordered;
+        state.next_session_idx = 1;
+        state.active_scan = Some(scan);
+        state.status = SearchStatusDto::Searching;
+        (
+            vec![state.build_matches_message(sessions, session_id)],
+            None,
+        )
+    }
+}
+
+fn step_search(
+    search: &mut WorkspaceSearch,
+    slot: SearchSlot,
+    sessions: &mut HashMap<SessionIdDto, ServerSession>,
+    fallback_session_id: SessionIdDto,
+    step: SearchStepDto,
+    now: Instant,
+) -> (Vec<ServerMessage>, Option<SessionIdDto>) {
+    let total = search.total;
+    if total == 0 {
+        return (
+            vec![search.build_matches_message(sessions, fallback_session_id)],
+            None,
+        );
+    }
+    let reverse = matches!(step, SearchStepDto::Previous);
+    let start = match search.active_index {
+        Some(idx) if reverse => (idx + total - 1) % total,
+        Some(idx) => (idx + 1) % total,
+        None if reverse => total - 1,
+        None => 0,
+    };
+    for offset in 0..total {
+        let candidate = if reverse {
+            (start + total - offset) % total
+        } else {
+            (start + offset) % total
+        };
+        let Some((vec_idx, local_idx)) = search.locate_global(candidate) else {
+            continue;
+        };
+        let target_sid = search.results[vec_idx].session_id;
+        let Some(session) = sessions.get_mut(&target_sid) else {
+            continue;
+        };
+        let Some(target) = search.results[vec_idx].gate.target(
+            &session.terminal,
+            &search.results[vec_idx].accepted,
+            local_idx,
+        ) else {
+            continue;
+        };
+        if !session.terminal.navigate_content_target(&target) {
+            continue;
+        }
+        let update_msg = session.capture_terminal_update(now, false);
+        search.active_index = Some(candidate);
+        search.active_session_id = Some(target_sid);
+        let focus_target = (slot == SearchSlot::Main).then_some(target_sid);
+        let matches_msg = search.build_matches_message(sessions, fallback_session_id);
+        return (vec![update_msg, matches_msg], focus_target);
+    }
+
+    // All cached targets failed revalidation (stale text / evicted history).
+    for mut entry in search.results.drain(..) {
+        entry.gate.cancel();
+    }
+    search.recompute_totals();
+    if search.status == SearchStatusDto::Complete {
+        search.status = SearchStatusDto::Partial;
+    }
+    (
+        vec![search.build_matches_message(sessions, fallback_session_id)],
+        None,
+    )
+}
+
+fn start_session_scan(
+    sessions: &HashMap<SessionIdDto, ServerSession>,
+    session_id: SessionIdDto,
+    query: &str,
+    options: harbor_terminal::search::SearchOptions,
+) -> Result<ActiveScan, QueryError> {
+    let session = sessions.get(&session_id).ok_or(QueryError::Empty)?;
+    let mut gate = LiteralSearch::default();
+    let job = gate.start_with_options(
+        &session.terminal,
+        query,
+        options,
+        ReadScope::Retained {
+            start_row: 0,
+            row_count: usize::MAX,
+        },
+        ReadBudget::default(),
+    )?;
+    Ok(ActiveScan {
+        session_id,
+        gate,
+        job,
+    })
+}
+
+fn collect_scoped_sessions(
+    topology: &WorkspaceTopology,
+    sessions: &HashMap<SessionIdDto, ServerSession>,
+    origin: SessionIdDto,
+    scope: SearchScopeDto,
+) -> Vec<SessionIdDto> {
+    match scope {
+        SearchScopeDto::CurrentPane => {
+            if sessions.contains_key(&origin) {
+                vec![origin]
+            } else {
+                Vec::new()
+            }
+        }
+        SearchScopeDto::CurrentTab => {
+            let Some(tab) = topology
+                .tabs
+                .iter()
+                .find(|t| t.panes.iter().any(|p| p.session_id == origin))
+            else {
+                return Vec::new();
+            };
+            let mut out = Vec::new();
+            collect_preorder(&tab.tree, &mut out);
+            out.retain(|sid| sessions.contains_key(sid));
+            out
+        }
+        SearchScopeDto::AllTabs => {
+            let mut out = Vec::new();
+            for tab in &topology.tabs {
+                collect_preorder(&tab.tree, &mut out);
+            }
+            out.retain(|sid| sessions.contains_key(sid));
+            out
         }
     }
 }
@@ -144,285 +614,35 @@ pub(crate) fn empty_search_matches(
     }
 }
 
-use super::pane_tree::collect_preorder_sessions as collect_preorder;
-
 impl ServerWorkspace {
-    fn search_slot(&self, slot: SearchSlot) -> &WorkspaceSearch {
-        match slot {
-            SearchSlot::Main => &self.search,
-            SearchSlot::Scratchpad => &self.scratchpad_search,
-        }
-    }
-
-    fn search_slot_mut(&mut self, slot: SearchSlot) -> &mut WorkspaceSearch {
-        match slot {
-            SearchSlot::Main => &mut self.search,
-            SearchSlot::Scratchpad => &mut self.scratchpad_search,
-        }
-    }
-
-    fn start_session_scan(
-        &self,
-        session_id: SessionIdDto,
-        query: &str,
-        options: harbor_terminal::search::SearchOptions,
-    ) -> Result<ActiveScan, QueryError> {
-        let session = self.sessions.get(&session_id).ok_or(QueryError::Empty)?;
-        let mut gate = LiteralSearch::default();
-        let job = gate.start_with_options(
-            &session.terminal,
-            query,
-            options,
-            ReadScope::Retained {
-                start_row: 0,
-                row_count: usize::MAX,
-            },
-            ReadBudget::default(),
-        )?;
-        Ok(ActiveScan {
-            session_id,
-            gate,
-            job,
-        })
-    }
-    fn collect_scoped_sessions(
-        &self,
-        origin: SessionIdDto,
-        scope: SearchScopeDto,
-    ) -> Vec<SessionIdDto> {
-        match scope {
-            SearchScopeDto::CurrentPane => {
-                if self.sessions.contains_key(&origin) {
-                    vec![origin]
-                } else {
-                    Vec::new()
-                }
-            }
-            SearchScopeDto::CurrentTab => {
-                let Some(tab) = self
-                    .topology
-                    .tabs
-                    .iter()
-                    .find(|t| t.panes.iter().any(|p| p.session_id == origin))
-                else {
-                    return Vec::new();
-                };
-                let mut out = Vec::new();
-                collect_preorder(&tab.tree, &mut out);
-                out.retain(|sid| self.sessions.contains_key(sid));
-                out
-            }
-            SearchScopeDto::AllTabs => {
-                let mut out = Vec::new();
-                for tab in &self.topology.tabs {
-                    collect_preorder(&tab.tree, &mut out);
-                }
-                out.retain(|sid| self.sessions.contains_key(sid));
-                out
-            }
-        }
-    }
-
-    fn build_search_matches_message(
-        &self,
-        slot: SearchSlot,
-        fallback_session_id: SessionIdDto,
-    ) -> ServerMessage {
-        let search = self.search_slot(slot);
-        let session_id = search
-            .origin_session
-            .or(search.fallback_session_id)
-            .unwrap_or(fallback_session_id);
-        let mut session_spans = Vec::new();
-        for entry in &search.results {
-            let Some(session) = self.sessions.get(&entry.session_id) else {
-                continue;
-            };
-            let slice = &entry.accepted.ranges()[..entry.visible_count];
-            let spans = session
-                .terminal
-                .project_content_ranges(slice)
-                .into_iter()
-                .map(|span| (span.row as u64, span.start_col, span.end_col))
-                .collect::<Vec<_>>();
-            if !spans.is_empty() {
-                session_spans.push(SessionSearchSpansDto {
-                    session_id: entry.session_id,
-                    spans,
-                });
-            }
-        }
-        ServerMessage::SearchMatches {
-            session_id,
-            status: search.status,
-            active_session_id: search.active_session_id,
-            active_index: search.active_index,
-            total: search.total,
-            session_spans,
-        }
-    }
-
-    fn queue_next_search_session(&mut self, slot: SearchSlot) {
-        if self.search_slot(slot).total >= MAX_SEARCH_RESULTS {
-            let search = self.search_slot_mut(slot);
-            search.next_session_idx = search.ordered_sessions.len();
-            search.status = SearchStatusDto::Partial;
-            return;
-        }
-        let options = to_terminal_options(self.search_slot(slot).options);
-        while self.search_slot(slot).next_session_idx
-            < self.search_slot(slot).ordered_sessions.len()
-        {
-            let sid = {
-                let search = self.search_slot_mut(slot);
-                let sid = search.ordered_sessions[search.next_session_idx];
-                search.next_session_idx += 1;
-                sid
-            };
-            if !self.sessions.contains_key(&sid) {
-                continue;
-            }
-            let query = self.search_slot(slot).query.clone();
-            match self.start_session_scan(sid, &query, options) {
-                Ok(scan) => {
-                    let search = self.search_slot_mut(slot);
-                    search.active_scan = Some(scan);
-                    search.status = SearchStatusDto::Searching;
-                    return;
-                }
-                Err(err) => {
-                    self.search_slot_mut(slot).status = map_query_error(err);
-                    return;
-                }
-            }
-        }
-        let search = self.search_slot_mut(slot);
-        search.status = if search.partial {
-            SearchStatusDto::Partial
-        } else {
-            SearchStatusDto::Complete
-        };
-    }
-
     pub fn has_pending_search(&self) -> bool {
-        self.search.has_pending() || self.scratchpad_search.has_pending()
+        self.search.has_pending()
     }
 
     pub fn cancel_search(&mut self) {
-        self.search.cancel();
-        self.scratchpad_search.cancel();
+        self.search.cancel_all();
     }
 
     pub(super) fn cancel_scratchpad_search(&mut self) {
-        self.scratchpad_search.cancel();
+        self.search.cancel_slot(SearchSlot::Scratchpad);
     }
 
     pub(super) fn cancel_search_for_session(&mut self, session_id: SessionIdDto) {
-        if self.topology.scratchpad_session == Some(session_id) {
-            self.scratchpad_search.cancel();
+        let slot = if self.topology.scratchpad_session == Some(session_id) {
+            SearchSlot::Scratchpad
         } else {
-            self.search.cancel();
-        }
-    }
-
-    fn take_dirty_search_update_for(&mut self, slot: SearchSlot) -> Option<ServerMessage> {
-        if !self.search_slot(slot).dirty {
-            return None;
-        }
-        let msg = {
-            let search = self.search_slot(slot);
-            let fallback = search
-                .origin_session
-                .or(search.fallback_session_id)
-                .unwrap_or(SessionIdDto(0));
-            self.build_search_matches_message(slot, fallback)
+            SearchSlot::Main
         };
-        let search = self.search_slot_mut(slot);
-        search.dirty = false;
-        if search.origin_session.is_none() {
-            search.fallback_session_id = None;
-        }
-        Some(msg)
+        self.search.cancel_slot(slot);
     }
 
     pub fn take_dirty_search_update(&mut self) -> Option<ServerMessage> {
-        self.take_dirty_search_update_for(SearchSlot::Main)
-            .or_else(|| self.take_dirty_search_update_for(SearchSlot::Scratchpad))
-    }
-
-    fn prune_search_slot(&mut self, slot: SearchSlot, session_id: SessionIdDto) -> bool {
-        let mut changed = false;
-        let cleared_all = {
-            let search = self.search_slot_mut(slot);
-            if search
-                .active_scan
-                .as_ref()
-                .is_some_and(|scan| scan.session_id == session_id)
-                && let Some(mut scan) = search.active_scan.take()
-            {
-                scan.gate.cancel();
-                changed = true;
-            }
-            let before_ordered = search.ordered_sessions.len();
-            search.ordered_sessions.retain(|&sid| sid != session_id);
-            if search.ordered_sessions.len() != before_ordered {
-                search.next_session_idx =
-                    search.next_session_idx.min(search.ordered_sessions.len());
-                changed = true;
-            }
-            let before_results = search.results.len();
-            search.results.retain_mut(|entry| {
-                if entry.session_id == session_id {
-                    entry.gate.cancel();
-                    false
-                } else {
-                    true
-                }
-            });
-            if search.results.len() != before_results {
-                changed = true;
-            }
-            if search.origin_session == Some(session_id) {
-                if search.ordered_sessions.is_empty() && search.results.is_empty() {
-                    search.cancel();
-                    search.fallback_session_id = Some(session_id);
-                    search.dirty = true;
-                    true
-                } else {
-                    search.origin_session = search
-                        .ordered_sessions
-                        .first()
-                        .copied()
-                        .or_else(|| search.results.first().map(|r| r.session_id));
-                    changed = true;
-                    false
-                }
-            } else {
-                false
-            }
-        };
-        if cleared_all {
-            return true;
-        }
-        if changed {
-            let needs_next = {
-                let search = self.search_slot_mut(slot);
-                search.recompute_totals();
-                search.active_scan.is_none() && search.status == SearchStatusDto::Searching
-            };
-            if needs_next {
-                self.queue_next_search_session(slot);
-            }
-            self.search_slot_mut(slot).dirty = true;
-        }
-        changed
+        self.search.take_dirty(&self.sessions)
     }
 
     /// Prunes a closed/replaced session from any active or completed search state.
     pub(super) fn prune_search_session(&mut self, session_id: SessionIdDto) -> bool {
-        let main_changed = self.prune_search_slot(SearchSlot::Main, session_id);
-        let scratchpad_changed = self.prune_search_slot(SearchSlot::Scratchpad, session_id);
-        main_changed || scratchpad_changed
+        self.search.prune_session(&self.sessions, session_id)
     }
 
     pub fn search_query(
@@ -434,216 +654,25 @@ impl ServerWorkspace {
         step: Option<SearchStepDto>,
         now: Instant,
     ) -> SearchQueryOutcome {
-        let (slot, effective_scope) = if self.topology.scratchpad_session == Some(session_id) {
-            (SearchSlot::Scratchpad, SearchScopeDto::CurrentPane)
-        } else {
-            (SearchSlot::Main, scope)
-        };
-
-        let Some(query) = query.filter(|q| !q.is_empty()) else {
-            self.search_slot_mut(slot).cancel();
-            return SearchQueryOutcome {
-                messages: vec![empty_search_matches(session_id, SearchStatusDto::Idle)],
-                topology_changed: false,
-            };
-        };
-
-        let is_same_active = {
-            let search = self.search_slot(slot);
-            search.origin_session.is_some()
-                && search.query == query
-                && search.options == options
-                && search.scope == effective_scope
-                && search.ordered_sessions.contains(&session_id)
-        };
-
-        if let Some(step) = step.filter(|_| is_same_active) {
-            return self.step_search(slot, session_id, step, now);
-        }
-
-        self.search_slot_mut(slot).cancel();
-        if query.len() > MAX_QUERY_BYTES {
-            return SearchQueryOutcome {
-                messages: vec![empty_search_matches(session_id, SearchStatusDto::TooLong)],
-                topology_changed: false,
-            };
-        }
-        let ordered = self.collect_scoped_sessions(session_id, effective_scope);
-        let Some(&first_sid) = ordered.first() else {
-            return SearchQueryOutcome {
-                messages: vec![empty_search_matches(session_id, SearchStatusDto::Idle)],
-                topology_changed: false,
-            };
-        };
-        if !self.sessions.contains_key(&first_sid) {
-            return SearchQueryOutcome {
-                messages: vec![empty_search_matches(session_id, SearchStatusDto::Idle)],
-                topology_changed: false,
-            };
-        }
-        let scan = match self.start_session_scan(first_sid, query, to_terminal_options(options)) {
-            Ok(scan) => scan,
-            Err(err) => {
-                return SearchQueryOutcome {
-                    messages: vec![empty_search_matches(session_id, map_query_error(err))],
-                    topology_changed: false,
-                };
-            }
-        };
-        let ActiveScan { gate, job, .. } = scan;
-
-        {
-            let search = self.search_slot_mut(slot);
-            search.query = query.to_owned();
-            search.options = options;
-            search.scope = effective_scope;
-            search.origin_session = Some(session_id);
-            search.ordered_sessions = ordered;
-            search.next_session_idx = 1;
-            search.active_scan = Some(ActiveScan {
-                session_id: first_sid,
-                gate,
-                job,
-            });
-            search.status = SearchStatusDto::Searching;
-        }
-
+        let (messages, focus_target) = self.search.execute(
+            &self.topology,
+            &mut self.sessions,
+            session_id,
+            query,
+            options,
+            scope,
+            step,
+            now,
+        );
+        let topology_changed = focus_target.is_some_and(|sid| self.focus_session(sid));
         SearchQueryOutcome {
-            messages: vec![self.build_search_matches_message(slot, session_id)],
-            topology_changed: false,
+            messages,
+            topology_changed,
         }
-    }
-
-    fn step_search(
-        &mut self,
-        slot: SearchSlot,
-        fallback_session_id: SessionIdDto,
-        step: SearchStepDto,
-        now: Instant,
-    ) -> SearchQueryOutcome {
-        let total = self.search_slot(slot).total;
-        if total == 0 {
-            return SearchQueryOutcome {
-                messages: vec![self.build_search_matches_message(slot, fallback_session_id)],
-                topology_changed: false,
-            };
-        }
-        let reverse = matches!(step, SearchStepDto::Previous);
-        let start = match self.search_slot(slot).active_index {
-            Some(idx) if reverse => (idx + total - 1) % total,
-            Some(idx) => (idx + 1) % total,
-            None if reverse => total - 1,
-            None => 0,
-        };
-        for offset in 0..total {
-            let candidate = if reverse {
-                (start + total - offset) % total
-            } else {
-                (start + offset) % total
-            };
-            let Some((vec_idx, local_idx)) = self.search_slot(slot).locate_global(candidate) else {
-                continue;
-            };
-            let target_sid = self.search_slot(slot).results[vec_idx].session_id;
-            let search = match slot {
-                SearchSlot::Main => &mut self.search,
-                SearchSlot::Scratchpad => &mut self.scratchpad_search,
-            };
-            let Some(session) = self.sessions.get_mut(&target_sid) else {
-                continue;
-            };
-            let Some(target) = search.results[vec_idx].gate.target(
-                &session.terminal,
-                &search.results[vec_idx].accepted,
-                local_idx,
-            ) else {
-                continue;
-            };
-            if !session.terminal.navigate_content_target(&target) {
-                continue;
-            }
-            let update_msg = session.capture_terminal_update(now, false);
-            search.active_index = Some(candidate);
-            search.active_session_id = Some(target_sid);
-            let topology_changed = if slot == SearchSlot::Main {
-                self.focus_session(target_sid)
-            } else {
-                false
-            };
-            let matches_msg = self.build_search_matches_message(slot, fallback_session_id);
-            return SearchQueryOutcome {
-                messages: vec![update_msg, matches_msg],
-                topology_changed,
-            };
-        }
-
-        // All cached targets failed revalidation (stale text / evicted history).
-        {
-            let search = self.search_slot_mut(slot);
-            for mut entry in search.results.drain(..) {
-                entry.gate.cancel();
-            }
-            search.recompute_totals();
-            if search.status == SearchStatusDto::Complete {
-                search.status = SearchStatusDto::Partial;
-            }
-        }
-        SearchQueryOutcome {
-            messages: vec![self.build_search_matches_message(slot, fallback_session_id)],
-            topology_changed: false,
-        }
-    }
-
-    fn advance_search_slot(&mut self, slot: SearchSlot) -> Vec<ServerMessage> {
-        let search = match slot {
-            SearchSlot::Main => &mut self.search,
-            SearchSlot::Scratchpad => &mut self.scratchpad_search,
-        };
-        let Some(mut scan) = search.active_scan.take() else {
-            return Vec::new();
-        };
-        let fallback_sid = search.origin_session.unwrap_or(scan.session_id);
-        let Some(session) = self.sessions.get(&scan.session_id) else {
-            scan.gate.cancel();
-            self.queue_next_search_session(slot);
-            return vec![self.build_search_matches_message(slot, fallback_sid)];
-        };
-        let step_status = scan.job.step(&session.terminal);
-        if step_status == SearchStatus::Running {
-            search.active_scan = Some(scan);
-            return Vec::new();
-        }
-        if matches!(step_status, SearchStatus::Partial(_)) {
-            search.partial = true;
-        }
-        if let Ok(accepted) = scan.gate.accept(&session.terminal, scan.job.into_results()) {
-            if matches!(accepted.results().status(), SearchStatus::Partial(_)) {
-                search.partial = true;
-            }
-            let remaining = MAX_SEARCH_RESULTS.saturating_sub(search.total);
-            let found = accepted.ranges().len();
-            if found > remaining {
-                search.partial = true;
-            }
-            let visible_count = found.min(remaining);
-            if visible_count > 0 {
-                search.results.push(SessionSearchResults {
-                    session_id: scan.session_id,
-                    gate: scan.gate,
-                    accepted,
-                    visible_count,
-                });
-                search.recompute_totals();
-            }
-        }
-        self.queue_next_search_session(slot);
-        vec![self.build_search_matches_message(slot, fallback_sid)]
     }
 
     /// Advances at most one cooperative `ReadBudget` page across each active scan slot.
     pub fn advance_search(&mut self) -> Vec<ServerMessage> {
-        let mut messages = self.advance_search_slot(SearchSlot::Main);
-        messages.extend(self.advance_search_slot(SearchSlot::Scratchpad));
-        messages
+        self.search.advance(&self.sessions)
     }
 }

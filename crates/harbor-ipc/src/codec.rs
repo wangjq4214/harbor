@@ -11,6 +11,7 @@ use harbor_config::{
     RawKeybindings, Rgba, SessionProfile, ShellSettings, UiFontSettings, UnfocusedCursorStyle,
 };
 use harbor_terminal::events::{CommandStatus, ProgramStatusKind, ProgressState};
+use harbor_terminal::ext::CopyModeKey;
 use harbor_terminal::graphics::{
     ImagePlacementDescriptor, MAX_DECODED_RGBA_BYTES, MAX_IMAGE_DIMENSION, PlacementZBand,
 };
@@ -531,6 +532,40 @@ impl_enum_codec!(ProgramStatusKind, "ProgramStatusKind" {
     1 => WaitingInput,
     2 => Idle,
     3 => Error,
+});
+
+impl_enum_codec!(CopyModeKey, "CopyModeKey" {
+    0 => Left,
+    1 => Down,
+    2 => Up,
+    3 => Right,
+    4 => LineStart,
+    5 => FirstNonBlank,
+    6 => LineEnd,
+    7 => WordForward,
+    8 => WordBackward,
+    9 => WordEnd,
+    10 => BigWordForward,
+    11 => BigWordBackward,
+    12 => BigWordEnd,
+    13 => ViewportTop,
+    14 => ViewportMiddle,
+    15 => ViewportBottom,
+    16 => PendingG,
+    17 => BottomOrLine,
+    18 => HalfPageUp,
+    19 => HalfPageDown,
+    20 => PageUp,
+    21 => PageDown,
+    22 => Digit(u8),
+    23 => ToggleVisualChar,
+    24 => ToggleVisualLine,
+    25 => ToggleVisualBlock,
+    26 => SwapAnchor,
+    27 => Yank,
+    28 => ConfirmYank,
+    29 => Escape,
+    30 => Exit,
 });
 
 impl_enum_codec!(Color, "Color" {
