@@ -31,7 +31,7 @@ use pane_overlays::{
     PANE_DRAG_GHOST_HEIGHT, PANE_DRAG_GHOST_MARGIN, PANE_DRAG_GHOST_OFFSET, PANE_DRAG_GHOST_WIDTH,
 };
 use pane_overlays::{
-    PaneDragGhostOverlay, PaneDropPreviewOverlay, PaneFileDropOverlay, PaneHoverPill,
+    PaneDragGhostOverlay, PaneDropPreviewOverlay, PaneExitPill, PaneFileDropOverlay, PaneHoverPill,
 };
 #[cfg(test)]
 use std::time::Duration;
@@ -257,7 +257,11 @@ fn build_pane_layout(
         maximize_shortcut,
     } = options;
     match layout {
-        PaneLayout::Leaf { binding, bridge } => {
+        PaneLayout::Leaf {
+            binding,
+            bridge,
+            exit_state,
+        } => {
             let observer = ui
                 .pane_layout_observer(*binding, bridge.draw_id())
                 .keyed(format!(
@@ -307,6 +311,12 @@ fn build_pane_layout(
                 ui: ui.clone(),
                 appearance,
             };
+            let exit_pill = exit_state.map(|state| PaneExitPill {
+                binding: *binding,
+                exit_code: state.exit_code,
+                ui: ui.clone(),
+                appearance,
+            });
             harbor_widget::view! {
                 observer => Stack::new() => {
                     container => leaf;
@@ -316,6 +326,9 @@ fn build_pane_layout(
                     }
                     if let Some(pill) = pill {
                         pill.keyed(format!("pane-hover-pill-{}", binding.pane.0));
+                    }
+                    if let Some(exit_pill) = exit_pill {
+                        exit_pill.keyed(format!("pane-exit-overlay-{}", binding.pane.0));
                     }
                 }
             }

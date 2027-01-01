@@ -149,6 +149,7 @@ fn client_and_server_messages_round_trip_all_variants() {
                 )]),
                 directory: Some(std::path::PathBuf::from(r"D:\Code\harbor")),
                 integration: false,
+                exit_behavior: harbor_config::ExitBehavior::HoldOnError,
             },
             project: Some(harbor_config::ProjectRecipe {
                 environment: harbor_config::ProjectEnvironment::LocalPwsh,
@@ -159,6 +160,7 @@ fn client_and_server_messages_round_trip_all_variants() {
                 }),
             }),
             integration: Some(true),
+            exit_behavior: Some(harbor_config::ExitBehavior::Hold),
         },
     );
     let config = ConfigUpdateDto {
@@ -236,11 +238,13 @@ fn client_and_server_messages_round_trip_all_variants() {
                     pane_id: PaneIdDto(1),
                     session_id: SessionIdDto(1),
                     is_remote_ssh: false,
+                    exit_state: None,
                 }),
                 second: Box::new(PaneNodeDto::Leaf {
                     pane_id: PaneIdDto(2),
                     session_id: SessionIdDto(2),
                     is_remote_ssh: true,
+                    exit_state: Some(PaneExitStateDto { exit_code: Some(1) }),
                 }),
             },
         }],
@@ -384,6 +388,7 @@ fn client_and_server_messages_round_trip_all_variants() {
                 launch: harbor_config::ShellSettings::default(),
                 project: None,
                 integration: Some(false),
+                exit_behavior: None,
             },
         },
         ClientMessage::CancelQuickSave,
@@ -528,6 +533,7 @@ fn client_and_server_messages_round_trip_all_variants() {
                     environment: std::collections::BTreeMap::new(),
                     directory: None,
                     integration: true,
+                    exit_behavior: harbor_config::ExitBehavior::Close,
                 },
                 project: None,
             }),
@@ -577,7 +583,7 @@ fn client_and_server_messages_round_trip_all_variants() {
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::input::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 33);
+    assert_eq!(crate::PROTOCOL_VERSION, 34);
 
     for progress in [
         ProgressState::Hidden,

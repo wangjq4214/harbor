@@ -318,9 +318,11 @@ mod tests {
                 directory: None,
                 environment: env.clone(),
                 integration: true,
+                exit_behavior: harbor_config::ExitBehavior::Close,
             },
             project: None,
             integration: None,
+            exit_behavior: None,
         };
         let (cmd, pid) = base_split_command(Some(&work_id), Some(&named), false, default.clone());
         assert_eq!(cmd.executable_policy, ExecutablePolicy::Strict);
@@ -345,6 +347,7 @@ mod tests {
                 directory: None,
                 environment: env.clone(),
                 integration: true,
+                exit_behavior: harbor_config::ExitBehavior::Close,
             },
             project: Some(ProjectRecipe {
                 environment,
@@ -355,6 +358,7 @@ mod tests {
                 }),
             }),
             integration: None,
+            exit_behavior: None,
         };
 
         let (pwsh_cmd, pwsh_pid) = base_split_command(

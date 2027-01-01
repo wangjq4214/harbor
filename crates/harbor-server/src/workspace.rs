@@ -9,8 +9,8 @@ use crate::runtime::ServerControl;
 
 use harbor_config::{Diagnostic, Osc52WritePolicy, ProfileId, Settings, SettingsLoad};
 use harbor_ipc::protocol::{
-    ConfigUpdateDto, GroupIdDto, HostEffectDto, PaneIdDto, ServerMessage, SessionIdDto,
-    TabGroupDto, TabIdDto,
+    ConfigUpdateDto, GroupIdDto, HostEffectDto, PaneExitStateDto, PaneIdDto, ServerMessage,
+    SessionIdDto, TabGroupDto, TabIdDto,
 };
 use harbor_terminal::events::{
     ClipboardDelivery, CommandStatus, ProgramStatusKind, ProgressState, WorkingDirectoryMetadata,
@@ -167,6 +167,16 @@ impl ServerTab {
         true
     }
 
+    pub(super) fn replace_pane_session(
+        &mut self,
+        target_pane: PaneIdDto,
+        new_session: SessionIdDto,
+    ) -> Option<SessionIdDto> {
+        let old_session = pane_tree::replace_session(&mut self.tree, target_pane, new_session)?;
+        self.sync_panes_from_tree();
+        Some(old_session)
+    }
+
     pub(super) fn replace_tree(&mut self, new_tree: pane_tree::PaneTree) {
         self.tree = new_tree;
         self.sync_panes_from_tree();
@@ -277,6 +287,8 @@ struct ServerSession {
     id: SessionIdDto,
     profile_id: Option<ProfileId>,
     is_resumed_session: bool,
+    launch_command: harbor_pty::ShellCommand,
+    exit_state: Option<PaneExitStateDto>,
     terminal: Terminal,
     title: String,
     shell_fallback: String,
@@ -296,7 +308,28 @@ struct ServerSession {
     resize_retry_attempts: u8,
 }
 
+/// Outcome of evaluating a session exit against the effective `ExitBehavior` policy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SessionExitDisposition {
+    AlreadyHandled,
+    Held,
+    Removed { last_closed: bool },
+}
+
 impl ServerSession {
+    pub(super) fn is_exited(&self) -> bool {
+        self.exit_state.is_some()
+    }
+
+    pub(super) fn mark_exited(&mut self, exit_code: Option<u32>) {
+        self.exit_state = Some(PaneExitStateDto { exit_code });
+        self.progress = ProgressState::Hidden;
+        self.program_status = None;
+        self.pending_resize_retry = None;
+        self.resize_retry_attempts = 0;
+        self.terminal.retire_session();
+    }
+
     pub(super) fn clear_attention(&mut self) -> bool {
         if self.needs_attention {
             self.needs_attention = false;

@@ -101,6 +101,7 @@ mod tests {
             pane_count: 1,
             maximized: false,
             broadcast_input: false,
+            focused_pane_exited: false,
         };
         let controller = WorkspaceUiController::new(vec![snapshot], Some(bridge), 1_200.0);
 

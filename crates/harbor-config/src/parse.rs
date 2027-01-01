@@ -31,7 +31,7 @@ use sections::{
     parse_history, parse_resume, parse_update, parse_workspace,
 };
 use shell::parse_shell;
-pub(crate) use shell::{ShellLaunchPolicy, resolve_shell_launch};
+pub(crate) use shell::{ShellLaunchPolicy, parse_exit_behavior, resolve_shell_launch};
 
 /// Loads startup settings from the portable directory when marked, otherwise
 /// from Harbor's default per-user path.

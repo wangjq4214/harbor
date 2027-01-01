@@ -99,6 +99,12 @@ pub struct PaneBinding {
 
 pub use harbor_terminal::events::format_command_duration;
 
+/// Exit status attached to a held-exited pane leaf.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PaneExitState {
+    pub exit_code: Option<u32>,
+}
+
 /// Read-only product state for a tab rail or Host test.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TabSnapshot {
@@ -119,6 +125,7 @@ pub struct TabSnapshot {
     pub pane_count: usize,
     pub maximized: bool,
     pub broadcast_input: bool,
+    pub focused_pane_exited: bool,
 }
 
 impl TabSnapshot {

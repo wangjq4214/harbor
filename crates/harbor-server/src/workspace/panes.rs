@@ -408,8 +408,104 @@ impl ServerWorkspace {
                     .merge_pane_into_tab(active_id, pane, target_tab),
                 false,
             ),
+            PaneActionDto::Restart => {
+                let Some(pane_id) = self
+                    .topology
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == active_id)
+                    .map(|t| t.focused_pane)
+                else {
+                    return Ok((false, false));
+                };
+                let restarted = self.restart_pane(pane_id, wake_tx)?.is_some();
+                return Ok((restarted, false));
+            }
+            PaneActionDto::RestartPane(pane_id) => {
+                let restarted = self.restart_pane(pane_id, wake_tx)?.is_some();
+                return Ok((restarted, false));
+            }
         };
         Ok((self.apply_topology_mutation(mutation), last_closed))
+    }
+
+    /// Restarts a held-exited pane in place, keeping its `pane_id`, tree position,
+    /// and split ratios while swapping in a fresh `ServerSession`.
+    ///
+    /// Returns `Ok(Some(new_session_id))` when restarted, `Ok(None)` when the pane
+    /// does not exist or is not exited, or `Err(err)` when spawning fails (leaving
+    /// the held pane and its previous output completely intact).
+    pub fn restart_pane(
+        &mut self,
+        pane_id: PaneIdDto,
+        wake_tx: &mpsc::Sender<ServerControl>,
+    ) -> Result<Option<SessionIdDto>> {
+        let Some((tab_id, old_session_id)) = self.topology.find_pane(pane_id) else {
+            return Ok(None);
+        };
+        let (size, mut restart_cmd, profile_id, working_directory, local_cwd) = {
+            let Some(old_session) = self.sessions.get(&old_session_id) else {
+                return Ok(None);
+            };
+            if !old_session.is_exited() {
+                return Ok(None);
+            }
+            (
+                old_session.size,
+                old_session.launch_command.clone(),
+                old_session.profile_id.clone(),
+                old_session.working_directory.clone(),
+                old_session.local_cwd_path(),
+            )
+        };
+
+        if super::shell_inherit::is_wsl_program(restart_cmd.program.as_deref()) {
+            if let Some(meta) = working_directory.as_ref() {
+                super::shell_inherit::apply_wsl_working_directory(&mut restart_cmd.args, meta);
+            }
+        } else if let Some(path) = local_cwd
+            && path.is_dir()
+        {
+            restart_cmd.directory = Some(path);
+        }
+
+        let new_session_id = self.spawn_session_with_profile(
+            size,
+            &restart_cmd,
+            profile_id,
+            Some(pane_id),
+            wake_tx,
+        )?;
+        let Some(tab) = self.topology.tabs.iter_mut().find(|t| t.id == tab_id) else {
+            self.retire_session(new_session_id, true);
+            return Err(anyhow!("tab {} missing", tab_id.0));
+        };
+        let Some(swapped_old) = tab.replace_pane_session(pane_id, new_session_id) else {
+            self.retire_session(new_session_id, true);
+            return Err(anyhow!("pane {} missing", pane_id.0));
+        };
+        self.retire_session(swapped_old, true);
+        self.mark_workspace_state_dirty(Instant::now());
+        Ok(Some(new_session_id))
+    }
+
+    pub fn restart_focused_pane(
+        &mut self,
+        wake_tx: &mpsc::Sender<ServerControl>,
+    ) -> Result<Option<SessionIdDto>> {
+        let Some(active_id) = self.topology.active_tab else {
+            return Ok(None);
+        };
+        let Some(pane_id) = self
+            .topology
+            .tabs
+            .iter()
+            .find(|t| t.id == active_id)
+            .map(|t| t.focused_pane)
+        else {
+            return Ok(None);
+        };
+        self.restart_pane(pane_id, wake_tx)
     }
 
     pub fn remove_session_pane(&mut self, session_id: SessionIdDto) -> (bool, bool) {

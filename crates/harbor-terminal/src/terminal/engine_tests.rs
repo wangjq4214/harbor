@@ -604,7 +604,7 @@ mod retain_geometry_tests {
         terminal.screen.scroll_to_bottom();
         terminal.command_scroll_up(6);
         let before_wheel = terminal.screen().view_offset();
-        let _ = terminal
+        terminal
             .handle_event(TerminalEvent::Pointer(TerminalPointerEvent::new(
                 (20.0, viewport.padding + 4.0),
                 input::TerminalPointerPhase::WheelLine { dx: 0.0, dy: 1.0 },

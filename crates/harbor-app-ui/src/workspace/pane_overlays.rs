@@ -609,3 +609,169 @@ impl Component for PaneDragGhostOverlay {
         }
     }
 }
+
+pub(super) fn exit_status_label(exit_code: Option<u32>) -> String {
+    match exit_code {
+        Some(0) => "Exited · 0".to_owned(),
+        Some(code) => format!("Exited · {code}"),
+        None => "Exited".to_owned(),
+    }
+}
+
+pub(super) struct PaneExitPill {
+    pub(super) binding: PaneBinding,
+    pub(super) exit_code: Option<u32>,
+    pub(super) ui: WorkspaceUiController,
+    pub(super) appearance: ResolvedAppearance,
+}
+
+impl Component for PaneExitPill {
+    fn build(&self, cx: &mut BuildCx) -> View {
+        let appearance =
+            terminal_overlay_appearance(self.appearance, self.ui.terminal_palette().background);
+        let tokens = ProductTokens::resolve(appearance);
+        let glass = GlassAppearance::pane_pill_for(appearance);
+        let tooltip_style = GlassAppearance::tooltip_for(appearance);
+        let is_high_contrast = appearance.preset == ResolvedAppearancePreset::HighContrast;
+
+        let (icon, icon_color) = match self.exit_code {
+            Some(0) => (LucideIcon::Check, tokens.status_success),
+            Some(_) => (LucideIcon::TriangleAlert, tokens.status_error),
+            None => (LucideIcon::TriangleAlert, tokens.warning),
+        };
+        let label = exit_status_label(self.exit_code);
+
+        let mut base_style = cx.theme().icon_button.clone();
+        base_style.min_height = 24.0;
+        base_style.icon_size = 13.0;
+        base_style.horizontal_padding = 5.0;
+        base_style.radius = 12.0;
+        base_style.border_width = 0.0;
+        base_style.normal.background = Color::TRANSPARENT;
+        base_style.selected.background = Color::TRANSPARENT;
+        base_style.disabled.background = Color::TRANSPARENT;
+        base_style.normal.foreground = Color {
+            a: tokens.foreground.a * 0.85,
+            ..tokens.foreground
+        };
+        base_style.disabled.foreground = tokens.muted;
+        base_style.focus_ring = tokens.focus_ring;
+        base_style.normal_backdrop = None;
+        base_style.hovered_backdrop = None;
+        base_style.pressed_backdrop = None;
+        base_style.selected_backdrop = None;
+        if is_high_contrast {
+            base_style.hovered.background = tokens.surface_elevated;
+            base_style.pressed.background = tokens.accent;
+        } else {
+            base_style.hovered.background = Color {
+                a: 0.10,
+                ..tokens.foreground
+            };
+            base_style.pressed.background = Color {
+                a: 0.16,
+                ..tokens.foreground
+            };
+        }
+
+        let mut restart_style = base_style.clone();
+        if is_high_contrast {
+            restart_style.hovered.foreground = tokens.foreground;
+            restart_style.pressed.foreground = tokens.foreground;
+        } else {
+            restart_style.hovered.foreground = tokens.accent;
+            restart_style.pressed.foreground = tokens.accent;
+        }
+
+        let mut close_style = base_style;
+        close_style.hovered.foreground = tokens.status_error;
+        close_style.pressed.foreground = tokens.status_error;
+        if !is_high_contrast {
+            close_style.hovered.background = Color {
+                a: 0.12,
+                ..tokens.status_error
+            };
+            close_style.pressed.background = Color {
+                a: 0.20,
+                ..tokens.status_error
+            };
+        }
+
+        let divider_deco = BoxDecoration::new()
+            .try_color(tokens.divider)
+            .expect("valid exit pill divider fill");
+
+        let pane_id = self.binding.pane.0;
+        let binding = self.binding;
+        let restart_dispatch = self.ui.dispatcher();
+        let close_dispatch = self.ui.dispatcher();
+
+        harbor_widget::view! {
+            Align::new(Alignment2D::new(
+                PositionAlignment::Center,
+                PositionAlignment::End,
+            ))
+                .loose()
+                .insets(Insets::trbl(0.0, 12.0, 14.0, 12.0))
+                .expect("valid exit pill alignment insets")
+                => glass
+                    .glass_panel()
+                    .padding(Insets::trbl(4.0, 6.0, 4.0, 12.0))
+                    .keyed(format!("pane-exit-pill-{pane_id}"))
+                    => Row::with_options(FlexOptions {
+                        gap: 6.0,
+                        cross_axis_alignment: CrossAxisAlignment::Center,
+                        ..Default::default()
+                    }) => {
+                        Icon::new(icon)
+                            .size(13.0)
+                            .expect("valid exit pill icon size")
+                            .foreground(icon_color)
+                            .expect("valid exit pill icon color");
+                        TextLabel::new(label)
+                            .scale(0.85)
+                            .expect("valid exit pill label scale")
+                            .foreground(tokens.foreground)
+                            .expect("valid exit pill label color")
+                            .keyed(format!("pane-exit-label-{pane_id}"));
+                        SizedBox::new(Size::new(1.0, 14.0))
+                            .expect("valid exit pill divider size")
+                            => DecoratedBox::new(divider_deco);
+                        Tooltip::new("Restart pane (Enter)")
+                            .style(tooltip_style)
+                            => IconButton::new(LucideIcon::RotateCw, "Restart pane")
+                                .style(restart_style)
+                                .expect("valid exit pill restart style")
+                                .icon_size(13.0)
+                                .expect("valid exit pill restart icon size")
+                                .focusable(false)
+                                .on_click(move |_| {
+                                    restart_dispatch.dispatch(AppCommandRequest {
+                                        command: AppCommand::Pane(PaneCommand::RestartPane(
+                                            binding,
+                                        )),
+                                        focus: TabFocusPolicy::Terminal,
+                                        source: CommandSource::Direct,
+                                    });
+                                })
+                                .keyed(format!("pane-exit-restart-{pane_id}"));
+                        Tooltip::new("Close pane")
+                            .style(tooltip_style)
+                            => IconButton::new(LucideIcon::X, "Close pane")
+                                .style(close_style)
+                                .expect("valid exit pill close style")
+                                .icon_size(13.0)
+                                .expect("valid exit pill close icon size")
+                                .focusable(false)
+                                .on_click(move |_| {
+                                    close_dispatch.dispatch(AppCommandRequest {
+                                        command: AppCommand::Pane(PaneCommand::ClosePane(binding)),
+                                        focus: TabFocusPolicy::Terminal,
+                                        source: CommandSource::Direct,
+                                    });
+                                })
+                                .keyed(format!("pane-exit-close-{pane_id}"));
+                    }
+        }
+    }
+}

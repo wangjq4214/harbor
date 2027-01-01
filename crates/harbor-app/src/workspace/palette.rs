@@ -689,6 +689,7 @@ mod tests {
                 SessionProfile {
                     project: None,
                     integration: None,
+                    exit_behavior: None,
                     name: name.into(),
                     launch: ShellSettings::default(),
                 },

@@ -414,9 +414,11 @@ extra_args = ["-NoProfile"]
             directory: None,
             environment: Default::default(),
             integration: true,
+            exit_behavior: harbor_config::ExitBehavior::Close,
         },
         project: None,
         integration: None,
+        exit_behavior: None,
     };
     let (updated, saved_loaded) = append_profile(&config.0, source, &new_profile).unwrap();
     assert!(updated.contains("# keep header"));

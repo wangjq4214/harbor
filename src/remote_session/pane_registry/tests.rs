@@ -424,6 +424,7 @@ mod gpu {
             pane_id: PaneIdDto(pane),
             session_id: SessionIdDto(session),
             is_remote_ssh: false,
+            exit_state: None,
         }
     }
 

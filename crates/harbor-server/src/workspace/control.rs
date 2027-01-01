@@ -261,6 +261,9 @@ impl ServerWorkspace {
         let Some(session) = self.sessions.get_mut(&session_id) else {
             return Err(anyhow!("session {} does not exist", session_id.0));
         };
+        if session.is_exited() {
+            return Err(anyhow!("pane {} has exited", pane_id.0));
+        }
         let mut updates = Vec::new();
         match payload {
             ControlSendPayload::Text {

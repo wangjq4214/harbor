@@ -43,6 +43,13 @@ pub enum SplitAxisDto {
     Vertical,
 }
 
+/// Wire exit status attached to a held-exited pane leaf.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+pub struct PaneExitStateDto {
+    /// Child process exit code, or `None` if unavailable.
+    pub exit_code: Option<u32>,
+}
+
 /// Recursive binary pane split tree.
 #[derive(Clone, Debug, PartialEq, Encode, Decode)]
 pub enum PaneNodeDto {
@@ -51,6 +58,8 @@ pub enum PaneNodeDto {
         session_id: SessionIdDto,
         /// `true` when the backing session was launched via `ssh` / `ssh.exe`.
         is_remote_ssh: bool,
+        /// Present when the session has exited and is held for inspection / restart.
+        exit_state: Option<PaneExitStateDto>,
     },
     Split {
         axis: SplitAxisDto,
@@ -101,6 +110,20 @@ impl PaneNodeDto {
             Self::Split { first, second, .. } => first
                 .session_is_remote_ssh(target_session)
                 .or_else(|| second.session_is_remote_ssh(target_session)),
+        }
+    }
+
+    /// Returns the held-exited state for `target_pane`, if present and exited.
+    pub fn pane_exit_state(&self, target_pane: PaneIdDto) -> Option<PaneExitStateDto> {
+        match self {
+            Self::Leaf {
+                pane_id,
+                exit_state,
+                ..
+            } => (*pane_id == target_pane).then_some(*exit_state).flatten(),
+            Self::Split { first, second, .. } => first
+                .pane_exit_state(target_pane)
+                .or_else(|| second.pane_exit_state(target_pane)),
         }
     }
 }

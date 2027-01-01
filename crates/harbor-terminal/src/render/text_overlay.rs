@@ -668,107 +668,6 @@ fn quick_select_cell_colors(palette: &Palette) -> ([f32; 4], [f32; 4], [f32; 4],
     (unmatched_bg, ink, matched_bg, matched_fg)
 }
 
-#[cfg(test)]
-mod duration_overlay_tests {
-    use super::*;
-    use crate::input::InputModes;
-    use crate::model::CursorShape;
-    use crate::snapshot::SnapshotCells;
-    use crate::types::{CommandDurationStatus, VisibleCommandDuration};
-
-    fn snapshot_with_rows(rows: &[&str], cols: usize) -> TerminalSnapshot {
-        let mut cells = Vec::with_capacity(rows.len() * cols);
-        for line in rows {
-            let mut row = vec![crate::model::Cell::default(); cols];
-            for (i, ch) in line.chars().take(cols).enumerate() {
-                row[i].ch = ch;
-            }
-            cells.extend(row);
-        }
-        TerminalSnapshot {
-            rows: rows.len(),
-            cols,
-            cells: SnapshotCells::from_grid(cells, cols),
-            cursor_x: 0,
-            cursor_y: 0,
-            cursor_visible: false,
-            cursor_blink: false,
-            cursor_shape: CursorShape::Block,
-            scroll_count: 10,
-            view_offset: 0,
-            history_start: 0,
-            wrapped: vec![false; rows.len()],
-            is_alt: false,
-            input_modes: InputModes::default(),
-            dirty_ranges: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn resolve_duration_pills_enforces_scrollbar_clearance_and_non_overlap() {
-        let vp = RenderViewport {
-            cell_width: 10.0,
-            line_height: 20.0,
-            padding: 8.0,
-            scale_factor: 1.0,
-            allocation_origin: (0.0, 0.0),
-            allocation_size: (320, 120),
-            surface_size: (320, 120),
-            rounded_clip: None,
-            rounded_clip_hard_edge: false,
-        };
-        // Row 0 short prompt fits; Row 1 long prompt collides and must hide.
-        let snap = snapshot_with_rows(&["$ ok", "very-long-command-line-filling-row"], 30);
-        let durations = [
-            VisibleCommandDuration {
-                row: 0,
-                duration_ms: 42,
-                status: CommandDurationStatus::Pass,
-            },
-            VisibleCommandDuration {
-                row: 1,
-                duration_ms: 1_250,
-                status: CommandDurationStatus::Fail,
-            },
-        ];
-
-        let with_sb = resolve_duration_pills(&snap, &durations, &vp, true);
-        assert_eq!(with_sb.len(), 1);
-        assert_eq!(with_sb[0].row, 0);
-        assert_eq!(with_sb[0].label, "42ms");
-        let sb_right_edge = crate::scrollbar_geometry::content_right_edge_for_overlays(true, &vp);
-        let no_sb_right_edge =
-            crate::scrollbar_geometry::content_right_edge_for_overlays(false, &vp);
-        assert!(sb_right_edge < no_sb_right_edge);
-        assert_eq!(with_sb[0].right, sb_right_edge);
-
-        let without_sb = resolve_duration_pills(&snap, &durations, &vp, false);
-        assert_eq!(without_sb.len(), 1);
-        assert_eq!(without_sb[0].right, no_sb_right_edge);
-    }
-
-    #[test]
-    fn duration_pill_colors_follow_palette_with_readable_contrast() {
-        let palette = Palette::default();
-        for status in [
-            CommandDurationStatus::Pass,
-            CommandDurationStatus::Fail,
-            CommandDurationStatus::Neutral,
-        ] {
-            let (bg, fg) = command_duration_pill_colors(&palette, status);
-            assert_eq!(bg[3], 1.0);
-            assert_eq!(fg[3], 1.0);
-            assert!(
-                crate::render::color_math::contrast_ratio(
-                    crate::render::color_math::relative_luminance(bg),
-                    crate::render::color_math::relative_luminance(fg),
-                ) >= 4.5,
-                "low contrast for {status:?}"
-            );
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ResolvedDurationPill {
     pub row: usize,
@@ -984,5 +883,106 @@ impl CommandDurationOverlay {
             text_pipeline,
             atlas_group,
         );
+    }
+}
+
+#[cfg(test)]
+mod duration_overlay_tests {
+    use super::*;
+    use crate::input::InputModes;
+    use crate::model::CursorShape;
+    use crate::snapshot::SnapshotCells;
+    use crate::types::{CommandDurationStatus, VisibleCommandDuration};
+
+    fn snapshot_with_rows(rows: &[&str], cols: usize) -> TerminalSnapshot {
+        let mut cells = Vec::with_capacity(rows.len() * cols);
+        for line in rows {
+            let mut row = vec![crate::model::Cell::default(); cols];
+            for (i, ch) in line.chars().take(cols).enumerate() {
+                row[i].ch = ch;
+            }
+            cells.extend(row);
+        }
+        TerminalSnapshot {
+            rows: rows.len(),
+            cols,
+            cells: SnapshotCells::from_grid(cells, cols),
+            cursor_x: 0,
+            cursor_y: 0,
+            cursor_visible: false,
+            cursor_blink: false,
+            cursor_shape: CursorShape::Block,
+            scroll_count: 10,
+            view_offset: 0,
+            history_start: 0,
+            wrapped: vec![false; rows.len()],
+            is_alt: false,
+            input_modes: InputModes::default(),
+            dirty_ranges: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn resolve_duration_pills_enforces_scrollbar_clearance_and_non_overlap() {
+        let vp = RenderViewport {
+            cell_width: 10.0,
+            line_height: 20.0,
+            padding: 8.0,
+            scale_factor: 1.0,
+            allocation_origin: (0.0, 0.0),
+            allocation_size: (320, 120),
+            surface_size: (320, 120),
+            rounded_clip: None,
+            rounded_clip_hard_edge: false,
+        };
+        // Row 0 short prompt fits; Row 1 long prompt collides and must hide.
+        let snap = snapshot_with_rows(&["$ ok", "very-long-command-line-filling-row"], 30);
+        let durations = [
+            VisibleCommandDuration {
+                row: 0,
+                duration_ms: 42,
+                status: CommandDurationStatus::Pass,
+            },
+            VisibleCommandDuration {
+                row: 1,
+                duration_ms: 1_250,
+                status: CommandDurationStatus::Fail,
+            },
+        ];
+
+        let with_sb = resolve_duration_pills(&snap, &durations, &vp, true);
+        assert_eq!(with_sb.len(), 1);
+        assert_eq!(with_sb[0].row, 0);
+        assert_eq!(with_sb[0].label, "42ms");
+        let sb_right_edge = crate::scrollbar_geometry::content_right_edge_for_overlays(true, &vp);
+        let no_sb_right_edge =
+            crate::scrollbar_geometry::content_right_edge_for_overlays(false, &vp);
+        assert!(sb_right_edge < no_sb_right_edge);
+        assert_eq!(with_sb[0].right, sb_right_edge);
+
+        let without_sb = resolve_duration_pills(&snap, &durations, &vp, false);
+        assert_eq!(without_sb.len(), 1);
+        assert_eq!(without_sb[0].right, no_sb_right_edge);
+    }
+
+    #[test]
+    fn duration_pill_colors_follow_palette_with_readable_contrast() {
+        let palette = Palette::default();
+        for status in [
+            CommandDurationStatus::Pass,
+            CommandDurationStatus::Fail,
+            CommandDurationStatus::Neutral,
+        ] {
+            let (bg, fg) = command_duration_pill_colors(&palette, status);
+            assert_eq!(bg[3], 1.0);
+            assert_eq!(fg[3], 1.0);
+            assert!(
+                crate::render::color_math::contrast_ratio(
+                    crate::render::color_math::relative_luminance(bg),
+                    crate::render::color_math::relative_luminance(fg),
+                ) >= 4.5,
+                "low contrast for {status:?}"
+            );
+        }
     }
 }

@@ -384,6 +384,23 @@ fn lucide_distance(p: vec2<f32>, mode: u32) -> f32 {
             segment_distance(p, vec2<f32>(5.0, 15.0), vec2<f32>(19.0, 15.0)),
         );
     }
+    if mode == 24u {
+        // RotateCw: circular clockwise arrow for pane restart
+        let v = p - vec2<f32>(12.0, 12.0);
+        let in_gap = v.x > 0.0 && v.y < 0.0 && v.x > -v.y;
+        let d_arc = select(
+            abs(length(v) - 9.0) - 1.0,
+            min(
+                length(p - vec2<f32>(21.0, 12.0)),
+                length(p - vec2<f32>(18.364, 5.636)),
+            ) - 1.0,
+            in_gap,
+        );
+        let d_tip = segment_distance(p, vec2<f32>(18.364, 5.636), vec2<f32>(21.0, 8.0));
+        let d_v = segment_distance(p, vec2<f32>(21.0, 3.0), vec2<f32>(21.0, 8.0));
+        let d_h = segment_distance(p, vec2<f32>(21.0, 8.0), vec2<f32>(16.0, 8.0));
+        return min(d_arc, min(d_tip, min(d_v, d_h)));
+    }
     // Lucide dot's r=1, stroke-width=2 circle, filled at its zero-radius center.
     return length(p - vec2<f32>(12.0)) - 2.0;
 }

@@ -608,7 +608,10 @@ impl RemoteSessionCoordinator {
         command: AppCommand,
         from_palette: bool,
     ) -> CommandEffect {
-        let always_focus_and_frame = matches!(cmd, PaneCommand::ToggleBroadcastInput);
+        let always_focus_and_frame = matches!(
+            cmd,
+            PaneCommand::ToggleBroadcastInput | PaneCommand::Restart | PaneCommand::RestartPane(_)
+        );
         let focus_on_palette = matches!(
             cmd,
             PaneCommand::FocusLeft

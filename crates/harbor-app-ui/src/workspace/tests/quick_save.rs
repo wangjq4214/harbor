@@ -23,6 +23,7 @@ fn draft() -> QuickSaveDraft {
             ]
             .into(),
             integration: true,
+            exit_behavior: harbor_config::ExitBehavior::Close,
         },
     }
 }
@@ -525,6 +526,7 @@ fn quick_save_invalid_names_ime_and_repeated_enter_never_commit_or_leak() {
             SessionProfile {
                 project: None,
                 integration: None,
+                exit_behavior: None,
                 name: "Duplicate".into(),
                 launch: ShellSettings {
                     program: Some("cmd.exe".into()),

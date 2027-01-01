@@ -328,6 +328,7 @@ impl RemotePaneRegistry {
                 pane_count: tree_sessions.len(),
                 maximized: tab.maximized_pane.is_some(),
                 broadcast_input: tab.broadcast_input,
+                focused_pane_exited: tab.tree.pane_exit_state(tab.focused_pane).is_some(),
             });
         }
 
@@ -506,12 +507,16 @@ fn build_pane_layout(
                 session: SessionId(sid.0),
             },
             bridge: entry.bridge.clone(),
+            exit_state: node
+                .pane_exit_state(max_pane)
+                .map(convert::pane_exit_state_from_dto),
         });
     }
     match node {
         PaneNodeDto::Leaf {
             pane_id,
             session_id,
+            exit_state,
             ..
         } => {
             let entry = panes.get(session_id)?;
@@ -522,6 +527,7 @@ fn build_pane_layout(
                     session: SessionId(session_id.0),
                 },
                 bridge: entry.bridge.clone(),
+                exit_state: exit_state.map(convert::pane_exit_state_from_dto),
             })
         }
         PaneNodeDto::Split {

@@ -30,6 +30,7 @@ pub enum LucideIcon {
     Grid2x2,
     LayoutPanelLeft,
     Equal,
+    RotateCw,
 }
 
 impl LucideIcon {
@@ -57,6 +58,7 @@ impl LucideIcon {
             Self::Grid2x2 => include_str!("../assets/lucide/grid-2x2.svg"),
             Self::LayoutPanelLeft => include_str!("../assets/lucide/layout-panel-left.svg"),
             Self::Equal => include_str!("../assets/lucide/equal.svg"),
+            Self::RotateCw => include_str!("../assets/lucide/rotate-cw.svg"),
         }
     }
 
@@ -84,6 +86,7 @@ impl LucideIcon {
             Self::Grid2x2 => 21,
             Self::LayoutPanelLeft => 22,
             Self::Equal => 23,
+            Self::RotateCw => 24,
         }
     }
 }

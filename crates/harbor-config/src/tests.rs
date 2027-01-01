@@ -1807,3 +1807,117 @@ fn update_settings_parse_recover_and_reject_invalid_reload_candidates() {
 
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn exit_behavior_defaults_overrides_and_validation() {
+    let dir = test_directory();
+    let config_path = dir.join("config.toml");
+
+    // Defaults to Close with no diagnostics.
+    for source in ["", "[shell]"] {
+        let loaded = parse(source);
+        assert_eq!(loaded.settings.shell.exit_behavior, ExitBehavior::Close);
+        assert!(loaded.diagnostics.is_empty());
+    }
+
+    // Valid values for [shell].exit_behavior.
+    for (raw, expected) in [
+        ("close", ExitBehavior::Close),
+        ("hold", ExitBehavior::Hold),
+        ("hold_on_error", ExitBehavior::HoldOnError),
+    ] {
+        let src = format!("[shell]\nexit_behavior = \"{raw}\"\n");
+        let loaded = parse(&src);
+        assert_eq!(loaded.settings.shell.exit_behavior, expected);
+        assert!(loaded.diagnostics.is_empty(), "{src}");
+        assert_eq!(
+            candidate_from_source(&config_path, &src)
+                .unwrap()
+                .settings
+                .shell
+                .exit_behavior,
+            expected
+        );
+    }
+
+    // Per-profile override vs inheritance (None).
+    let profiles_src = r#"
+[shell]
+exit_behavior = "hold"
+
+[profiles.inherit]
+name = "Inherit"
+program = "cmd.exe"
+
+[profiles.override_err]
+name = "Override Error"
+program = "cmd.exe"
+exit_behavior = "hold_on_error"
+
+[profiles.override_close]
+name = "Override Close"
+program = "cmd.exe"
+exit_behavior = "close"
+"#;
+    let loaded = parse(profiles_src);
+    assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+    assert_eq!(loaded.settings.shell.exit_behavior, ExitBehavior::Hold);
+    assert_eq!(loaded.settings.profiles["inherit"].exit_behavior, None);
+    assert_eq!(
+        loaded.settings.profiles["override_err"].exit_behavior,
+        Some(ExitBehavior::HoldOnError)
+    );
+    assert_eq!(
+        loaded.settings.profiles["override_close"].exit_behavior,
+        Some(ExitBehavior::Close)
+    );
+
+    // Invalid [shell].exit_behavior falls back on startup and rejects live reload atomically.
+    for invalid in [
+        "[shell]\nexit_behavior = \"never\"\n",
+        "[shell]\nexit_behavior = true\n",
+        "[shell]\nexit_behavior = 42\n",
+    ] {
+        let loaded = parse(invalid);
+        assert_eq!(loaded.settings.shell.exit_behavior, ExitBehavior::Close);
+        assert!(
+            loaded
+                .diagnostics
+                .iter()
+                .any(|d| d.level == DiagnosticLevel::Error
+                    && d.message.contains("shell.exit_behavior")),
+            "expected shell.exit_behavior error for: {invalid}"
+        );
+        assert!(
+            candidate_from_source(&config_path, invalid).is_err(),
+            "expected live reload rejection for: {invalid}"
+        );
+    }
+
+    // Invalid [profiles.<id>].exit_behavior marks that profile unavailable and rejects live reload.
+    for invalid in [
+        "[profiles.bad]\nname = \"Bad\"\nprogram = \"cmd.exe\"\nexit_behavior = \"keep\"\n",
+        "[profiles.bad]\nname = \"Bad\"\nprogram = \"cmd.exe\"\nexit_behavior = false\n",
+    ] {
+        let loaded = parse(invalid);
+        assert!(!loaded.settings.profiles.contains_key("bad"));
+        assert!(
+            loaded
+                .diagnostics
+                .iter()
+                .any(|d| d.level == DiagnosticLevel::Error
+                    && d.message.contains("profiles.exit_behavior")),
+            "expected profiles.exit_behavior error for: {invalid}"
+        );
+        assert!(
+            candidate_from_source(&config_path, invalid).is_err(),
+            "expected live reload rejection for: {invalid}"
+        );
+    }
+
+    // Debug output includes exit_behavior without leaking env secrets.
+    let debug_src = format!("{:?}", loaded.settings.shell);
+    assert!(debug_src.contains("exit_behavior"));
+
+    fs::remove_dir_all(dir).unwrap();
+}

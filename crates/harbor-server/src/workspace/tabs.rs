@@ -389,16 +389,23 @@ impl ServerWorkspace {
                     program_status: summary.program_status,
                     needs_attention: summary.needs_attention,
                     broadcast_input: tab.broadcast_input,
-                    tree: tab.tree.to_dto(&|session_id| {
-                        self.sessions.get(&session_id).is_some_and(|session| {
-                            super::path_escape::is_ssh_program(
-                                session
-                                    .terminal
-                                    .launch_provenance()
-                                    .and_then(|p| p.program.to_str()),
-                            )
-                        })
-                    }),
+                    tree: tab.tree.to_dto(
+                        &|session_id| {
+                            self.sessions.get(&session_id).is_some_and(|session| {
+                                super::path_escape::is_ssh_program(
+                                    session
+                                        .terminal
+                                        .launch_provenance()
+                                        .and_then(|p| p.program.to_str()),
+                                )
+                            })
+                        },
+                        &|session_id| {
+                            self.sessions
+                                .get(&session_id)
+                                .and_then(|session| session.exit_state)
+                        },
+                    ),
                 }
             })
             .collect();

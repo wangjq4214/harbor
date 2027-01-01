@@ -435,9 +435,9 @@ fn clear_scrollback_shrinks_storage_while_preserving_live_rows_and_ids() {
     assert_eq!(buf.history_start(), expected_history_start);
     assert_eq!(buf.live_top_generation(), expected_live_top);
     assert!(buf.allocated_cell_capacity() <= initial_capacity);
-    for row in 0..4 {
+    for (row, &expected_id) in live_ids.iter().enumerate().take(4) {
         assert_eq!(buf.cell(row, 0).ch, char::from(b'0' + row as u8));
-        assert_eq!(buf.live_row_metadata(row).logical_line_id, live_ids[row]);
+        assert_eq!(buf.live_row_metadata(row).logical_line_id, expected_id);
     }
 
     buf.scroll_up_full_screen(2, Cell::default());

@@ -6,7 +6,7 @@ use harbor_terminal::events::{CommandStatus, ProgramStatusKind, ProgressState};
 
 #[test]
 fn ipc_v18_resume_and_targeted_pane_messages_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 33);
+    assert_eq!(crate::PROTOCOL_VERSION, 34);
     let targeted = [
         ClientMessage::PaneAction(PaneActionDto::ApplyLayoutPreset {
             preset: PaneLayoutPresetDto::MainStack,
@@ -14,6 +14,8 @@ fn ipc_v18_resume_and_targeted_pane_messages_round_trip() {
         }),
         ClientMessage::PaneAction(PaneActionDto::MaximizePane(PaneIdDto(4))),
         ClientMessage::PaneAction(PaneActionDto::ClosePane(PaneIdDto(5))),
+        ClientMessage::PaneAction(PaneActionDto::Restart),
+        ClientMessage::PaneAction(PaneActionDto::RestartPane(PaneIdDto(6))),
         ClientMessage::PaneAction(PaneActionDto::SwapPanes {
             source: PaneIdDto(1),
             target: PaneIdDto(2),
@@ -168,7 +170,7 @@ fn ipc_v18_resume_and_targeted_pane_messages_round_trip() {
 
 #[test]
 fn ipc_v17_scratchpad_messages_and_topology_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 33);
+    assert_eq!(crate::PROTOCOL_VERSION, 34);
     for action in [
         ScratchpadActionDto::EnsureOpen,
         ScratchpadActionDto::Close,
@@ -208,7 +210,7 @@ fn ipc_v17_scratchpad_messages_and_topology_round_trip() {
 
 #[test]
 fn ipc_v19_control_messages_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 33);
+    assert_eq!(crate::PROTOCOL_VERSION, 34);
     let hello = ClientHello {
         protocol_version: crate::PROTOCOL_VERSION,
         client_pid: 1234,
@@ -356,7 +358,7 @@ fn ipc_v19_control_messages_round_trip() {
 
 #[test]
 fn ipc_v31_copy_mode_actions_and_projection_round_trip() {
-    assert_eq!(crate::PROTOCOL_VERSION, 33);
+    assert_eq!(crate::PROTOCOL_VERSION, 34);
     for action in [
         CopyModeActionDto::Enter,
         CopyModeActionDto::Exit,
@@ -390,5 +392,47 @@ fn ipc_v31_copy_mode_actions_and_projection_round_trip() {
     let decoded: CopyModeProjectionDto =
         read_message(&mut buf.as_slice()).expect("decode copy mode projection");
     assert_eq!(decoded, dto);
+
+    let tree = PaneNodeDto::Split {
+        axis: SplitAxisDto::Vertical,
+        ratio: 0.5,
+        first: Box::new(PaneNodeDto::Leaf {
+            pane_id: PaneIdDto(1),
+            session_id: SessionIdDto(10),
+            is_remote_ssh: false,
+            exit_state: Some(PaneExitStateDto { exit_code: Some(0) }),
+        }),
+        second: Box::new(PaneNodeDto::Split {
+            axis: SplitAxisDto::Horizontal,
+            ratio: 0.5,
+            first: Box::new(PaneNodeDto::Leaf {
+                pane_id: PaneIdDto(2),
+                session_id: SessionIdDto(20),
+                is_remote_ssh: false,
+                exit_state: Some(PaneExitStateDto { exit_code: None }),
+            }),
+            second: Box::new(PaneNodeDto::Leaf {
+                pane_id: PaneIdDto(3),
+                session_id: SessionIdDto(30),
+                is_remote_ssh: false,
+                exit_state: None,
+            }),
+        }),
+    };
+    let mut tree_buf = Vec::new();
+    write_message(&mut tree_buf, &tree).expect("encode pane tree");
+    let decoded_tree: PaneNodeDto =
+        read_message(&mut tree_buf.as_slice()).expect("decode pane tree");
+    assert_eq!(decoded_tree, tree);
+    assert_eq!(
+        decoded_tree.pane_exit_state(PaneIdDto(1)),
+        Some(PaneExitStateDto { exit_code: Some(0) })
+    );
+    assert_eq!(
+        decoded_tree.pane_exit_state(PaneIdDto(2)),
+        Some(PaneExitStateDto { exit_code: None })
+    );
+    assert_eq!(decoded_tree.pane_exit_state(PaneIdDto(3)), None);
+    assert_eq!(decoded_tree.pane_exit_state(PaneIdDto(99)), None);
     assert_eq!(decoded.into_projection(), dto.into_projection());
 }

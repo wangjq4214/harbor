@@ -1356,7 +1356,7 @@ fn glass_highlight_over_transparent_srgb_target_preserves_valid_premultiplied_al
 
         let mut max_overflow = 0i32;
         let mut glass_pixels = 0usize;
-        for chunk in px.chunks_exact(4) {
+        for chunk in px.as_chunks::<4>().0 {
             let [b, g, r, a] = [
                 i32::from(chunk[0]),
                 i32::from(chunk[1]),

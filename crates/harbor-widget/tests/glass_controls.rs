@@ -536,8 +536,10 @@ fn reduced_motion_snaps_glass_controls_with_zero_poll_frames() {
     let tab_c = tab_sig.clone();
     let open_c = open_sig.clone();
 
-    let mut theme = Theme::default();
-    theme.reduced_motion = true;
+    let theme = Theme {
+        reduced_motion: true,
+        ..Default::default()
+    };
 
     let mut rt = Runtime::new();
     rt.set_viewport(Viewport::new(600, 400, 1.0));
