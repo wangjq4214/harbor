@@ -37,7 +37,7 @@ use self::{
         BYTES_PER_PIXEL, CACHED_OUTPUT_FLAG, CachedFilterOutput, FilterEntry, FilterPipelines,
         FilterRegion, FrameTarget, ProgressiveStripGpu, SizedView, bytes_match_ignoring_cached,
         cached_output_geometry, encode_cached_blit_pass, encode_filter_composite,
-        progressive_required_mips, union_scissor,
+        required_mips_for_blur,
     },
     glass::GlassRegion,
     luma_meter::LumaMeter,
@@ -174,10 +174,6 @@ struct CollectedRegions {
     has_glass: bool,
     has_progressive: bool,
     needs_lens_content: bool,
-}
-
-struct EntryCacheSync {
-    crop_damaged: bool,
 }
 
 pub(crate) struct BackdropRenderer {
@@ -562,8 +558,8 @@ impl BackdropRenderer {
         self.filters.get(&id).map(|f| {
             let (crop, dest) = match f.extra_strip.as_deref() {
                 Some(extra) => (
-                    union_scissor(f.region.crop(), extra.crop),
-                    union_scissor(f.region.destination(), extra.destination),
+                    f.region.crop().union(&extra.crop),
+                    f.region.destination().union(&extra.destination),
                 ),
                 None => (f.region.crop(), f.region.destination()),
             };
@@ -743,9 +739,10 @@ impl BackdropRenderer {
         );
         let extra_active_mips = extra_strip_region.as_mut().map(|extra| {
             let extra_crop_size = (extra.crop.width, extra.crop.height);
-            let mips = progressive_required_mips(
+            let mips = required_mips_for_blur(
                 extra.params.blur_meta[0],
                 extra.params.viewport_meta[0],
+                false,
                 extra_crop_size,
                 pyr_mips,
             );
@@ -796,90 +793,145 @@ impl BackdropRenderer {
                 None => (0, false, false, true, extra_strip_region.is_some()),
             };
         let damage_crop = match extra_strip_region.as_ref() {
-            Some(extra) => union_scissor(crop, extra.crop),
+            Some(extra) => crop.union(&extra.crop),
             None => crop,
         };
         let has_extra = extra_strip_region.is_some();
         let crop_damaged =
             !existing_unchanged || !extra_unchanged || has_lens || is_crop_damaged(id, damage_crop);
 
-        if rebuild_groups {
-            let params = self.filters.remove(&id).map_or_else(
-                || create_uniform_buffer(device, region.params_label(), region.params_size()),
-                |existing| {
-                    if existing.region.is_glass() == region.is_glass() {
-                        existing.params
-                    } else {
-                        create_uniform_buffer(device, region.params_label(), region.params_size())
-                    }
-                },
-            );
-            let pyramid = self
-                .pyramid
-                .as_ref()
-                .expect("pyramid exists for live backdrop filters");
-            let mip_steps = build_mip_steps(
+        let mut entry = if rebuild_groups {
+            let existing = self.filters.remove(&id);
+            self.build_primary_entry(
                 device,
-                &self.mip_layout,
-                &self.sampler,
-                pyramid,
+                existing,
+                region,
+                pyr_gen,
+                expected_content_gen,
                 crop_size,
                 active_mips,
-            );
-            let composite_group = if region.is_glass() {
-                let content_view = if has_lens {
-                    &self
-                        .lens_content
-                        .as_ref()
-                        .expect("lens content target exists")
-                        .view
-                } else {
-                    &pyramid.mip_views[0]
-                };
-                self.glass_group(
-                    device,
-                    &pyramid.full_view,
-                    &pyramid.mip_views[0],
-                    content_view,
-                    &params,
-                )
-            } else {
-                self.progressive_blur_group(
-                    device,
-                    &pyramid.full_view,
-                    &pyramid.mip_views[0],
-                    &params,
-                )
-            };
-            self.filters.insert(
-                id,
-                FilterEntry {
-                    params,
-                    pyramid_generation: pyr_gen,
-                    lens_content_generation: expected_content_gen,
-                    mip_steps,
-                    composite_group,
-                    cached_output: None,
-                    cache_valid: std::cell::Cell::new(false),
-                    use_cache: false,
-                    damaged_streak: 0,
-                    region,
-                    extra_strip: None,
-                },
-            );
+                has_lens,
+            )
         } else {
-            self.filters
-                .get_mut(&id)
-                .expect("backdrop filter exists")
-                .region = region;
-        }
+            let mut existing = self.filters.remove(&id).expect("backdrop filter exists");
+            existing.region = region;
+            existing
+        };
 
-        if rebuild_groups || rebuild_extra {
+        self.sync_extra_strip(
+            device,
+            queue,
+            &mut entry,
+            extra_strip_region,
+            extra_active_mips,
+            pyr_size,
+            rebuild_groups || rebuild_extra,
+            extra_unchanged,
+        );
+
+        if !existing_unchanged {
+            update_mip_steps(queue, &mut entry.mip_steps, crop_size, pyr_size);
+        }
+        self.sync_cached_output(
+            device,
+            queue,
+            &mut entry,
+            format,
+            has_extra,
+            crop_damaged,
+            existing_unchanged,
+            prev_cached_flag,
+        );
+        self.filters.insert(id, entry);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_primary_entry(
+        &self,
+        device: &wgpu::Device,
+        existing: Option<FilterEntry>,
+        region: FilterRegion,
+        pyr_gen: u64,
+        expected_content_gen: u64,
+        crop_size: (u32, u32),
+        active_mips: u32,
+        has_lens: bool,
+    ) -> FilterEntry {
+        let params = existing.map_or_else(
+            || create_uniform_buffer(device, region.params_label(), region.params_size()),
+            |prev| {
+                if prev.region.is_glass() == region.is_glass() {
+                    prev.params
+                } else {
+                    create_uniform_buffer(device, region.params_label(), region.params_size())
+                }
+            },
+        );
+        let pyramid = self
+            .pyramid
+            .as_ref()
+            .expect("pyramid exists for live backdrop filters");
+        let mip_steps = build_mip_steps(
+            device,
+            &self.mip_layout,
+            &self.sampler,
+            pyramid,
+            crop_size,
+            active_mips,
+        );
+        let composite_group = if region.is_glass() {
+            let content_view = if has_lens {
+                &self
+                    .lens_content
+                    .as_ref()
+                    .expect("lens content target exists")
+                    .view
+            } else {
+                &pyramid.mip_views[0]
+            };
+            self.glass_group(
+                device,
+                &pyramid.full_view,
+                &pyramid.mip_views[0],
+                content_view,
+                &params,
+            )
+        } else {
+            self.progressive_blur_group(device, &pyramid.full_view, &pyramid.mip_views[0], &params)
+        };
+        FilterEntry {
+            params,
+            pyramid_generation: pyr_gen,
+            lens_content_generation: expected_content_gen,
+            mip_steps,
+            composite_group,
+            cached_output: None,
+            cache_valid: std::cell::Cell::new(false),
+            use_cache: false,
+            damaged_streak: 0,
+            region,
+            extra_strip: None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sync_extra_strip(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        entry: &mut FilterEntry,
+        extra_strip_region: Option<ProgressiveBlurRegion>,
+        extra_active_mips: Option<u32>,
+        pyr_size: (u32, u32),
+        rebuild: bool,
+        extra_unchanged: bool,
+    ) {
+        if rebuild {
             let pyramid = self
                 .pyramid
                 .as_ref()
                 .expect("pyramid exists for live backdrop filters");
-            let new_extra =
+            entry.extra_strip =
                 if let (Some(extra), Some(mips)) = (extra_strip_region, extra_active_mips) {
                     let extra_params = create_uniform_buffer(
                         device,
@@ -918,18 +970,9 @@ impl BackdropRenderer {
                 } else {
                     None
                 };
-            self.filters
-                .get_mut(&id)
-                .expect("backdrop filter exists")
-                .extra_strip = new_extra;
-        } else if let (Some(extra_gpu), Some(extra_next)) = (
-            self.filters
-                .get_mut(&id)
-                .expect("backdrop filter exists")
-                .extra_strip
-                .as_deref_mut(),
-            extra_strip_region,
-        ) {
+        } else if let (Some(extra_gpu), Some(extra_next)) =
+            (entry.extra_strip.as_deref_mut(), extra_strip_region)
+        {
             extra_gpu.crop = extra_next.crop;
             extra_gpu.destination = extra_next.destination;
             extra_gpu.params_data = extra_next.params;
@@ -947,19 +990,27 @@ impl BackdropRenderer {
                 );
             }
         }
+    }
 
-        let entry = self.filters.get_mut(&id).expect("backdrop filter exists");
-        if !existing_unchanged {
-            update_mip_steps(queue, &mut entry.mip_steps, crop_size, pyr_size);
-        }
+    #[allow(clippy::too_many_arguments)]
+    fn sync_cached_output(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        entry: &mut FilterEntry,
+        format: wgpu::TextureFormat,
+        has_extra: bool,
+        crop_damaged: bool,
+        existing_unchanged: bool,
+        prev_cached_flag: u32,
+    ) {
         if has_extra {
             entry.cache_valid.set(false);
             entry.use_cache = false;
             entry.damaged_streak = 0;
             entry.cached_output = None;
         } else {
-            let sync = EntryCacheSync { crop_damaged };
-            if sync.crop_damaged {
+            if crop_damaged {
                 entry.cache_valid.set(false);
                 entry.use_cache = false;
                 entry.damaged_streak = entry.damaged_streak.saturating_add(1);
@@ -970,7 +1021,7 @@ impl BackdropRenderer {
                 entry.damaged_streak = 0;
                 entry.use_cache = true;
             }
-            if !sync.crop_damaged && !entry.cache_valid.get() {
+            if !crop_damaged && !entry.cache_valid.get() {
                 let dest = entry.region.destination();
                 let (_, _, cache_size) = cached_output_geometry(dest);
                 if dest.width > 0
@@ -997,55 +1048,9 @@ impl BackdropRenderer {
                     });
                     let view = texture.create_view(&Default::default());
                     let blit_group = if entry.region.is_glass() {
-                        device.create_bind_group(&wgpu::BindGroupDescriptor {
-                            label: Some("liquid glass optics bindings"),
-                            layout: &self.glass_layout,
-                            entries: &[
-                                wgpu::BindGroupEntry {
-                                    binding: 0,
-                                    resource: wgpu::BindingResource::TextureView(&view),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 1,
-                                    resource: wgpu::BindingResource::TextureView(&view),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 2,
-                                    resource: wgpu::BindingResource::Sampler(&self.mipmap_sampler),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 6,
-                                    resource: entry.params.as_entire_binding(),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 8,
-                                    resource: wgpu::BindingResource::TextureView(&view),
-                                },
-                            ],
-                        })
+                        self.glass_group(device, &view, &view, &view, &entry.params)
                     } else {
-                        device.create_bind_group(&wgpu::BindGroupDescriptor {
-                            label: Some("progressive blur bindings"),
-                            layout: &self.progressive_blur_layout,
-                            entries: &[
-                                wgpu::BindGroupEntry {
-                                    binding: 0,
-                                    resource: wgpu::BindingResource::TextureView(&view),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 1,
-                                    resource: wgpu::BindingResource::TextureView(&view),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 2,
-                                    resource: wgpu::BindingResource::Sampler(&self.mipmap_sampler),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 7,
-                                    resource: entry.params.as_entire_binding(),
-                                },
-                            ],
-                        })
+                        self.progressive_blur_group(device, &view, &view, &entry.params)
                     };
                     entry.cached_output = Some(CachedFilterOutput {
                         size: cache_size,
@@ -1116,21 +1121,6 @@ impl BackdropRenderer {
         self.filters
             .get(&id)
             .is_some_and(|e| e.use_cache && e.cache_valid.get() && e.cached_output.is_some())
-    }
-
-    pub(crate) fn wants_cache_populate(&self, id: u64) -> bool {
-        self.filters
-            .get(&id)
-            .is_some_and(|e| e.use_cache && !e.cache_valid.get() && e.cached_output.is_some())
-    }
-
-    pub(crate) fn mark_cache_populated(&self, id: u64) {
-        if let Some(entry) = self.filters.get(&id)
-            && entry.cached_output.is_some()
-            && entry.use_cache
-        {
-            entry.cache_valid.set(true);
-        }
     }
 
     pub(crate) fn encode_cached_in_pass<'a>(
@@ -1240,6 +1230,9 @@ impl BackdropRenderer {
         );
         self.record_luma_if_metered(device, encoder, id, pyramid, entry);
         encode_filter_composite(encoder, &pipelines.composite, entry, dst_view);
+        if entry.use_cache && entry.cached_output.is_some() {
+            entry.cache_valid.set(true);
+        }
         if let Some(extra) = entry.extra_strip.as_deref() {
             run_pyramid_downsample_crop(
                 encoder,

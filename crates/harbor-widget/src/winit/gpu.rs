@@ -1,45 +1,12 @@
 //! Shared native GPU resources and independent per-window surfaces.
 
+mod platform;
+
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
+use platform::{PlatformComposition, query_window_display_adapter};
 use winit::window::Window;
-
-#[cfg(all(
-    target_os = "windows",
-    any(feature = "backend-dx12", feature = "wgpu-default")
-))]
-use windows::Win32::Foundation::HWND;
-#[cfg(all(
-    target_os = "windows",
-    any(feature = "backend-dx12", feature = "wgpu-default")
-))]
-use windows::Win32::Graphics::DirectComposition::{
-    DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
-};
-#[cfg(all(
-    target_os = "windows",
-    any(feature = "backend-dx12", feature = "wgpu-default")
-))]
-use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND, IDXGIDevice,
-    IDXGIFactory1,
-};
-#[cfg(all(
-    target_os = "windows",
-    any(feature = "backend-dx12", feature = "wgpu-default")
-))]
-use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
-#[cfg(all(
-    target_os = "windows",
-    any(feature = "backend-dx12", feature = "wgpu-default")
-))]
-use windows::core::Interface;
-#[cfg(all(
-    target_os = "windows",
-    any(feature = "backend-dx12", feature = "wgpu-default")
-))]
-use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 const DEFAULT_MAX_FRAME_LATENCY: u32 = 1;
 
@@ -125,114 +92,6 @@ pub fn select_surface_alpha_mode(
     }
 }
 
-#[cfg(all(
-    target_os = "windows",
-    any(feature = "backend-dx12", feature = "wgpu-default")
-))]
-struct CompositionHost {
-    device: IDCompositionDevice,
-    target: IDCompositionTarget,
-    visual: IDCompositionVisual,
-}
-
-#[cfg(all(
-    target_os = "windows",
-    any(feature = "backend-dx12", feature = "wgpu-default")
-))]
-impl CompositionHost {
-    fn commit(&self) {
-        if let Err(error) = unsafe { self.device.Commit() } {
-            tracing::warn!(?error, "failed to commit DirectComposition surface");
-        }
-    }
-
-    fn create_replacement_surface(
-        &self,
-        instance: &wgpu::Instance,
-    ) -> Result<(wgpu::Surface<'static>, IDCompositionVisual)> {
-        let visual = unsafe {
-            self.device
-                .CreateVisual()
-                .context("create replacement DirectComposition visual")?
-        };
-        let surface = unsafe {
-            instance
-                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CompositionVisual(
-                    visual.as_raw(),
-                ))
-                .context("create replacement DirectComposition surface")?
-        };
-        // Only rebind the root visual after surface creation succeeds so a
-        // failure never orphans the live swapchain visual.
-        unsafe {
-            self.target
-                .SetRoot(&visual)
-                .context("rebind DirectComposition root visual")?;
-        }
-        Ok((surface, visual))
-    }
-}
-
-#[cfg(all(
-    target_os = "windows",
-    any(feature = "backend-dx12", feature = "wgpu-default")
-))]
-fn create_main_surface(
-    instance: &wgpu::Instance,
-    window: &Arc<Window>,
-    backends: wgpu::Backends,
-) -> Result<(wgpu::Surface<'static>, Option<CompositionHost>)> {
-    if !backends.contains(wgpu::Backends::DX12) {
-        return Ok((
-            instance
-                .create_surface(Arc::clone(window))
-                .context("create main surface")?,
-            None,
-        ));
-    }
-
-    let handle = window.window_handle().context("get Win32 window handle")?;
-    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-        anyhow::bail!("main window is not a Win32 window");
-    };
-
-    let device: IDCompositionDevice = unsafe {
-        DCompositionCreateDevice(None::<&IDXGIDevice>).context("create DirectComposition device")?
-    };
-    let target = unsafe {
-        device
-            .CreateTargetForHwnd(HWND(handle.hwnd.get() as *mut _), RENDER_TARGET_IS_TOPMOST)
-            .context("create DirectComposition window target")?
-    };
-    let visual = unsafe {
-        device
-            .CreateVisual()
-            .context("create DirectComposition visual")?
-    };
-    unsafe {
-        target
-            .SetRoot(&visual)
-            .context("set DirectComposition root visual")?;
-        device.Commit().context("commit DirectComposition tree")?;
-    }
-    let surface = unsafe {
-        instance
-            .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CompositionVisual(
-                visual.as_raw(),
-            ))
-            .context("create DirectComposition surface")?
-    };
-
-    Ok((
-        surface,
-        Some(CompositionHost {
-            device,
-            target,
-            visual,
-        }),
-    ))
-}
-
 /// Startup GPU adapter selection preference for a native window host.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum GpuPreference {
@@ -301,114 +160,6 @@ fn match_display_owner_adapter(
     first_id_match
 }
 
-#[cfg(all(
-    target_os = "windows",
-    any(feature = "backend-dx12", feature = "wgpu-default")
-))]
-fn decode_utf16_nul(wide: &[u16]) -> String {
-    let len = wide.iter().position(|&ch| ch == 0).unwrap_or(wide.len());
-    String::from_utf16_lossy(&wide[..len])
-}
-
-#[cfg(all(
-    target_os = "windows",
-    any(feature = "backend-dx12", feature = "wgpu-default")
-))]
-fn query_window_display_adapter(window: &Window) -> Option<DisplayAdapterId> {
-    let handle = match window.window_handle() {
-        Ok(handle) => handle,
-        Err(error) => {
-            tracing::debug!(?error, "failed to get window handle for display affinity");
-            return None;
-        }
-    };
-    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-        return None;
-    };
-    let hwnd = HWND(handle.hwnd.get() as *mut _);
-    // SAFETY: `hwnd` is a live Win32 window handle borrowed from `window` for this call.
-    let target_monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
-    if target_monitor.is_invalid() {
-        tracing::debug!("MonitorFromWindow returned an invalid HMONITOR");
-        return None;
-    }
-
-    // SAFETY: `CreateDXGIFactory1` initializes and returns a COM `IDXGIFactory1` pointer.
-    let factory: IDXGIFactory1 = match unsafe { CreateDXGIFactory1() } {
-        Ok(factory) => factory,
-        Err(error) => {
-            tracing::debug!(?error, "CreateDXGIFactory1 failed for display affinity");
-            return None;
-        }
-    };
-
-    let mut adapter_index = 0u32;
-    loop {
-        // SAFETY: `factory` is valid and `adapter_index` enumerates DXGI adapters sequentially.
-        let adapter = match unsafe { factory.EnumAdapters1(adapter_index) } {
-            Ok(adapter) => adapter,
-            Err(error) if error.code() == DXGI_ERROR_NOT_FOUND => break,
-            Err(error) => {
-                tracing::debug!(
-                    adapter_index,
-                    ?error,
-                    "DXGI EnumAdapters1 failed during display affinity lookup"
-                );
-                break;
-            }
-        };
-        adapter_index += 1;
-
-        // SAFETY: `adapter` is a valid `IDXGIAdapter1`.
-        let desc = match unsafe { adapter.GetDesc1() } {
-            Ok(desc) => desc,
-            Err(error) => {
-                tracing::debug!(?error, "DXGI adapter GetDesc1 failed");
-                continue;
-            }
-        };
-        if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
-            continue;
-        }
-
-        let mut output_index = 0u32;
-        loop {
-            // SAFETY: `adapter` is valid and `output_index` enumerates outputs sequentially.
-            let output = match unsafe { adapter.EnumOutputs(output_index) } {
-                Ok(output) => output,
-                Err(error) if error.code() == DXGI_ERROR_NOT_FOUND => break,
-                Err(error) => {
-                    tracing::debug!(
-                        output_index,
-                        ?error,
-                        "DXGI EnumOutputs failed during display affinity lookup"
-                    );
-                    break;
-                }
-            };
-            output_index += 1;
-
-            // SAFETY: `output` is a valid `IDXGIOutput`.
-            let out_desc = match unsafe { output.GetDesc() } {
-                Ok(out_desc) => out_desc,
-                Err(error) => {
-                    tracing::debug!(?error, "DXGI output GetDesc failed");
-                    continue;
-                }
-            };
-            if out_desc.Monitor == target_monitor {
-                return Some(DisplayAdapterId {
-                    vendor_id: desc.VendorId,
-                    device_id: desc.DeviceId,
-                    description: decode_utf16_nul(&desc.Description),
-                });
-            }
-        }
-    }
-
-    None
-}
-
 async fn request_adapter_with_fallback(
     instance: &wgpu::Instance,
     surface: &wgpu::Surface<'_>,
@@ -461,13 +212,7 @@ async fn select_adapter(
 ) -> Result<(wgpu::Adapter, AdapterSelectionReason)> {
     match preference {
         GpuPreference::Auto => {
-            #[cfg(all(
-                target_os = "windows",
-                any(feature = "backend-dx12", feature = "wgpu-default")
-            ))]
-            if backends.contains(wgpu::Backends::DX12)
-                && let Some(owner) = query_window_display_adapter(main_window)
-            {
+            if let Some(owner) = query_window_display_adapter(main_window, backends) {
                 let adapters = instance.enumerate_adapters(backends).await;
                 let candidates: Vec<AdapterCandidate> = adapters
                     .iter()
@@ -554,18 +299,8 @@ impl SharedGpu {
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         }));
 
-        #[cfg(all(
-            target_os = "windows",
-            any(feature = "backend-dx12", feature = "wgpu-default")
-        ))]
-        let (surface, composition_host) = create_main_surface(&instance, &main_window, backends)?;
-        #[cfg(not(all(
-            target_os = "windows",
-            any(feature = "backend-dx12", feature = "wgpu-default")
-        )))]
-        let surface = instance
-            .create_surface(Arc::clone(&main_window))
-            .context("create main surface")?;
+        let (surface, platform) =
+            PlatformComposition::create_main_surface(&instance, &main_window, backends)?;
 
         let (adapter, selection_reason) =
             select_adapter(&instance, &surface, &main_window, backends, preference).await?;
@@ -599,17 +334,8 @@ impl SharedGpu {
             device,
             queue,
         };
-        let main_surface = WindowSurface::from_surface(
-            surface,
-            #[cfg(all(
-                target_os = "windows",
-                any(feature = "backend-dx12", feature = "wgpu-default")
-            ))]
-            composition_host,
-            &gpu,
-            (size.width, size.height),
-            true,
-        )?;
+        let main_surface =
+            WindowSurface::from_surface(surface, platform, &gpu, (size.width, size.height), true)?;
         Ok((gpu, main_surface))
     }
 
@@ -622,11 +348,7 @@ impl SharedGpu {
             .with_context(|| format!("create surface for window {:?}", window.id()))?;
         WindowSurface::from_surface(
             surface,
-            #[cfg(all(
-                target_os = "windows",
-                any(feature = "backend-dx12", feature = "wgpu-default")
-            ))]
-            None,
+            PlatformComposition::none(),
             self,
             (size.width, size.height),
             false,
@@ -653,47 +375,21 @@ impl SharedGpu {
     }
 }
 
-#[cfg(all(
-    target_os = "windows",
-    any(feature = "backend-dx12", feature = "wgpu-default")
-))]
-fn dcomp_commit_needed(committed: &mut bool, recovery: bool) -> bool {
-    if recovery || !*committed {
-        *committed = true;
-        true
-    } else {
-        false
-    }
-}
-
 /// One window's presentation surface and nonzero configuration.
 ///
-/// `surface` is declared before the Windows composition keepalive so the surface is destroyed
-/// first, while the visual tree it targets is still alive.
+/// `surface` is declared before `platform` (the Windows composition keepalive) so the surface
+/// is destroyed first, while the visual tree it targets is still alive.
 pub(crate) struct WindowSurface {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     alpha_modes: Vec<wgpu::CompositeAlphaMode>,
-    #[cfg(all(
-        target_os = "windows",
-        any(feature = "backend-dx12", feature = "wgpu-default")
-    ))]
-    composition_host: Option<CompositionHost>,
-    #[cfg(all(
-        target_os = "windows",
-        any(feature = "backend-dx12", feature = "wgpu-default")
-    ))]
-    swapchain_committed: bool,
+    platform: PlatformComposition,
 }
 
 impl WindowSurface {
     fn from_surface(
         surface: wgpu::Surface<'static>,
-        #[cfg(all(
-            target_os = "windows",
-            any(feature = "backend-dx12", feature = "wgpu-default")
-        ))]
-        composition_host: Option<CompositionHost>,
+        mut platform: PlatformComposition,
         gpu: &SharedGpu,
         size: (u32, u32),
         compositing: bool,
@@ -730,36 +426,15 @@ impl WindowSurface {
             view_formats: vec![],
             desired_maximum_frame_latency: DEFAULT_MAX_FRAME_LATENCY,
         };
-        #[cfg(all(
-            target_os = "windows",
-            any(feature = "backend-dx12", feature = "wgpu-default")
-        ))]
-        let mut swapchain_committed = false;
         if size.0 > 0 && size.1 > 0 {
             surface.configure(gpu.device(), &config);
-            #[cfg(all(
-                target_os = "windows",
-                any(feature = "backend-dx12", feature = "wgpu-default")
-            ))]
-            if let Some(host) = composition_host.as_ref() {
-                host.commit();
-                swapchain_committed = true;
-            }
+            platform.commit_initial();
         }
         Ok(Self {
             surface,
             config,
             alpha_modes,
-            #[cfg(all(
-                target_os = "windows",
-                any(feature = "backend-dx12", feature = "wgpu-default")
-            ))]
-            composition_host,
-            #[cfg(all(
-                target_os = "windows",
-                any(feature = "backend-dx12", feature = "wgpu-default")
-            ))]
-            swapchain_committed,
+            platform,
         })
     }
 
@@ -775,27 +450,13 @@ impl WindowSurface {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(gpu.device(), &self.config);
-        #[cfg(all(
-            target_os = "windows",
-            any(feature = "backend-dx12", feature = "wgpu-default")
-        ))]
-        if dcomp_commit_needed(&mut self.swapchain_committed, false)
-            && let Some(host) = self.composition_host.as_ref()
-        {
-            host.commit();
-        }
+        self.platform.commit_after_configure();
     }
 
     /// Reconfigures this surface after `SurfaceError::Lost`/`Outdated`, ensuring
     /// DirectComposition re-commits if `configure` recreated the swapchain.
     pub fn reconfigure_after_loss(&mut self, gpu: &SharedGpu, width: u32, height: u32) {
-        #[cfg(all(
-            target_os = "windows",
-            any(feature = "backend-dx12", feature = "wgpu-default")
-        ))]
-        {
-            self.swapchain_committed = false;
-        }
+        self.platform.reset_commit();
         self.configure_size(gpu, width, height);
     }
 
@@ -816,44 +477,22 @@ impl WindowSurface {
             let mut next_config = self.config.clone();
             next_config.alpha_mode = target;
             if next_config.width > 0 && next_config.height > 0 {
-                #[cfg(all(
-                    target_os = "windows",
-                    any(feature = "backend-dx12", feature = "wgpu-default")
-                ))]
-                if let Some(host) = self.composition_host.as_mut() {
-                    return match host.create_replacement_surface(&gpu.instance) {
-                        Ok((new_surface, new_visual)) => {
-                            let old_visual = std::mem::replace(&mut host.visual, new_visual);
-                            self.surface = new_surface;
-                            drop(old_visual);
-                            self.config = next_config;
-                            self.surface.configure(gpu.device(), &self.config);
-                            host.commit();
-                            self.swapchain_committed = true;
-                            self.config.alpha_mode
-                        }
-                        Err(error) => {
-                            tracing::warn!(
-                                %error,
-                                ?target,
-                                "failed to recreate swapchain for alpha mode change"
-                            );
-                            // Keep the existing visual, surface, and alpha_mode intact
-                            // because DX12 ResizeBuffers ignores alpha_mode changes.
-                            self.config.alpha_mode
-                        }
-                    };
+                if self
+                    .platform
+                    .reconfigure_alpha_mode(
+                        &gpu.instance,
+                        gpu.device(),
+                        &mut self.surface,
+                        &mut self.config,
+                        next_config.clone(),
+                    )
+                    .is_some()
+                {
+                    return self.config.alpha_mode;
                 }
                 self.config = next_config;
                 self.surface.configure(gpu.device(), &self.config);
-                #[cfg(all(
-                    target_os = "windows",
-                    any(feature = "backend-dx12", feature = "wgpu-default")
-                ))]
-                if let Some(host) = self.composition_host.as_ref() {
-                    host.commit();
-                    self.swapchain_committed = true;
-                }
+                self.platform.commit_initial();
             } else {
                 self.config = next_config;
             }
@@ -1064,34 +703,5 @@ mod tests {
             match_display_owner_adapter(&candidates, &missing_owner),
             None
         );
-    }
-
-    #[cfg(all(
-        target_os = "windows",
-        any(feature = "backend-dx12", feature = "wgpu-default")
-    ))]
-    #[test]
-    fn utf16_nul_decoder_truncates_at_first_nul() {
-        let wide = [b'G' as u16, b'P' as u16, b'U' as u16, 0, b'X' as u16];
-        assert_eq!(decode_utf16_nul(&wide), "GPU");
-    }
-
-    #[cfg(all(
-        target_os = "windows",
-        any(feature = "backend-dx12", feature = "wgpu-default")
-    ))]
-    #[test]
-    fn dcomp_commit_policy_commits_after_zero_start_and_loss_recovery_only() {
-        // 0x0 start begins uncommitted; first non-zero configure commits once.
-        let mut committed = false;
-        assert!(dcomp_commit_needed(&mut committed, false));
-        assert!(committed);
-        // Steady-state resize skips commit.
-        assert!(!dcomp_commit_needed(&mut committed, false));
-        assert!(committed);
-        // Loss recovery resets and commits again.
-        assert!(dcomp_commit_needed(&mut committed, true));
-        assert!(committed);
-        assert!(!dcomp_commit_needed(&mut committed, false));
     }
 }

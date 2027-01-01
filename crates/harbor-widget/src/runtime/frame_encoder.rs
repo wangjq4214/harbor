@@ -307,13 +307,14 @@ impl FrameEncoder {
             "BackdropFilter requires Runtime::encode_frame"
         );
         let plan = self.prepare(gpu, &viewport, &mut scene, false);
-        self.encode_items(
+        self.encode_items_filtered(
             gpu,
             pass,
             &viewport,
             &scene,
             scene.scene_graph.items(),
             &plan,
+            |_| true,
         );
     }
 
@@ -343,24 +344,20 @@ impl FrameEncoder {
             && let Some((crop, _, _)) = backdrop.filter_region(lens_item_id)
         {
             backdrop.capture_glass_pyramid(encoder, lens_item_id, copy_source);
-            let content_items: Vec<crate::scene::SceneItem> = items
-                .iter()
-                .filter(|cand| cand.lens_capture == Some(LensCaptureMarker::Content { scope_id }))
-                .cloned()
-                .collect();
             let mut content_pass = begin_pass(
                 encoder,
                 content_view,
                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
             );
             content_pass.set_scissor_rect(crop.x, crop.y, crop.width, crop.height);
-            self.encode_items(
+            self.encode_items_filtered(
                 slice_inputs.gpu,
                 &mut content_pass,
                 slice_inputs.viewport,
                 slice_inputs.scene,
-                &content_items,
+                items,
                 slice_inputs.plan,
+                |cand| cand.lens_capture == Some(LensCaptureMarker::Content { scope_id }),
             );
             state.captured_lens_scopes.insert(scope_id);
         }
@@ -463,9 +460,6 @@ impl FrameEncoder {
                         target.copy_source,
                         target.view,
                     );
-                    if backdrop.wants_cache_populate(cand.id) {
-                        backdrop.mark_cache_populated(cand.id);
-                    }
                     batch_dests.push(dest);
                     state.dirty_backdrop_dests.push(dest);
                     state.completed_batched_filters.insert(cand.id);
@@ -832,31 +826,43 @@ impl FrameEncoder {
         items: &[crate::scene::SceneItem],
         plan: &HashMap<u64, ExternalDrawInvocation>,
     ) {
+        self.encode_items_filtered(gpu, pass, viewport, scene, items, plan, |_| true);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_items_filtered<'a>(
+        &'a self,
+        gpu: ExternalDrawGpu<'a>,
+        pass: &mut wgpu::RenderPass<'a>,
+        viewport: &Viewport,
+        scene: &EncodeScene<'_>,
+        items: &[crate::scene::SceneItem],
+        plan: &HashMap<u64, ExternalDrawInvocation>,
+        predicate: impl Fn(&crate::scene::SceneItem) -> bool,
+    ) {
         let Some(renderer) = &self.renderer else {
             return;
         };
         let mut quad_run = PaintOrderQuadRun::default();
         let mut deferred_texts: Vec<(u32, u32, Option<Rect>)> = Vec::new();
-        let flush_deferred_texts =
-            |tr: &'a TextRenderer,
-             pass: &mut wgpu::RenderPass<'a>,
-             deferred: &mut Vec<(u32, u32, Option<Rect>)>| {
-                if deferred.is_empty() {
-                    return;
-                }
+        let flush_batched = |quad_run: &mut PaintOrderQuadRun,
+                             deferred_texts: &mut Vec<(u32, u32, Option<Rect>)>,
+                             pass: &mut wgpu::RenderPass<'a>| {
+            quad_run.flush(renderer, pass);
+            if let Some(tr) = self.text.renderer()
+                && !deferred_texts.is_empty()
+            {
                 let mut batch = TextRunBatch::default();
-                for (start, end, _) in deferred.drain(..) {
+                for (start, end, _) in deferred_texts.drain(..) {
                     batch.extend(tr, pass, start, end);
                 }
                 batch.flush(tr, pass);
-            };
-        for item in items {
+            }
+        };
+        for item in items.iter().filter(|item| predicate(item)) {
             match &item.primitive {
                 Primitive::External { draw, .. } => {
-                    quad_run.flush(renderer, pass);
-                    if let Some(tr) = self.text.renderer() {
-                        flush_deferred_texts(tr, pass, &mut deferred_texts);
-                    }
+                    flush_batched(&mut quad_run, &mut deferred_texts, pass);
                     if let (Some(invocation), Some(cb)) =
                         (plan.get(&item.id), scene.external_draws.get(draw))
                     {
@@ -898,10 +904,7 @@ impl FrameEncoder {
                     }
                 }
                 primitive if primitive.is_backdrop() => {
-                    quad_run.flush(renderer, pass);
-                    if let Some(tr) = self.text.renderer() {
-                        flush_deferred_texts(tr, pass, &mut deferred_texts);
-                    }
+                    flush_batched(&mut quad_run, &mut deferred_texts, pass);
                     if let Some(backdrop) = &self.backdrop
                         && backdrop.has_cached_output(item.id)
                     {
@@ -922,25 +925,16 @@ impl FrameEncoder {
                             }
                         };
                         if overlaps_text {
-                            quad_run.flush(renderer, pass);
-                            if let Some(tr) = self.text.renderer() {
-                                flush_deferred_texts(tr, pass, &mut deferred_texts);
-                            }
+                            flush_batched(&mut quad_run, &mut deferred_texts, pass);
                         }
                         quad_run.extend(renderer, pass, order_idx);
                     } else {
-                        quad_run.flush(renderer, pass);
-                        if let Some(tr) = self.text.renderer() {
-                            flush_deferred_texts(tr, pass, &mut deferred_texts);
-                        }
+                        flush_batched(&mut quad_run, &mut deferred_texts, pass);
                     }
                 }
             }
         }
-        quad_run.flush(renderer, pass);
-        if let Some(tr) = self.text.renderer() {
-            flush_deferred_texts(tr, pass, &mut deferred_texts);
-        }
+        flush_batched(&mut quad_run, &mut deferred_texts, pass);
     }
 }
 

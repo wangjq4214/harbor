@@ -73,9 +73,10 @@ pub(super) enum FilterRegion {
     Progressive(Box<ProgressiveBlurRegion>),
 }
 
-pub(super) fn progressive_required_mips(
+pub(super) fn required_mips_for_blur(
     max_blur_dp: f32,
     scale: f32,
+    has_bleed: bool,
     crop_size: (u32, u32),
     pyr_mips: u32,
 ) -> u32 {
@@ -86,23 +87,8 @@ pub(super) fn progressive_required_mips(
     } else {
         (blur_px.log2() * 0.85).max(0.0)
     };
-    let needed = (max_lod.ceil() as u32) + 1;
+    let needed = (max_lod.ceil() as u32) + 1 + u32::from(has_bleed);
     needed.clamp(1, cap)
-}
-
-pub(super) fn union_scissor(a: ScissorRect, b: ScissorRect) -> ScissorRect {
-    let x = a.x.min(b.x);
-    let y = a.y.min(b.y);
-    let right = a.x.saturating_add(a.width).max(b.x.saturating_add(b.width));
-    let bottom =
-        a.y.saturating_add(a.height)
-            .max(b.y.saturating_add(b.height));
-    ScissorRect {
-        x,
-        y,
-        width: right.saturating_sub(x),
-        height: bottom.saturating_sub(y),
-    }
 }
 
 impl FilterRegion {
@@ -129,9 +115,8 @@ impl FilterRegion {
     }
 
     pub(super) fn required_mips(&self, crop_size: (u32, u32), pyr_mips: u32) -> u32 {
-        let cap = crate::glass::pyramid_mip_levels(crop_size.0, crop_size.1).min(pyr_mips);
         if self.meter_info().is_some() {
-            return cap;
+            return crate::glass::pyramid_mip_levels(crop_size.0, crop_size.1).min(pyr_mips);
         }
         let (max_blur_dp, scale, has_bleed) = match self {
             Self::Glass(r) => (
@@ -141,14 +126,7 @@ impl FilterRegion {
             ),
             Self::Progressive(r) => (r.params.blur_meta[0], r.params.viewport_meta[0], false),
         };
-        let blur_px = max_blur_dp * scale;
-        let max_lod = if blur_px <= 1.0 {
-            0.0
-        } else {
-            (blur_px.log2() * 0.85).max(0.0)
-        };
-        let needed = (max_lod.ceil() as u32) + 1 + u32::from(has_bleed);
-        needed.clamp(1, cap)
+        required_mips_for_blur(max_blur_dp, scale, has_bleed, crop_size, pyr_mips)
     }
 
     pub(super) fn meter_info(&self) -> Option<ScissorRect> {

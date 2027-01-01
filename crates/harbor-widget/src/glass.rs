@@ -5,6 +5,7 @@
 
 pub mod motion;
 pub mod optics;
+mod recipes;
 pub mod tone;
 
 pub use motion::{

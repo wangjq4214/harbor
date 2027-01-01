@@ -1,7 +1,9 @@
 #[cfg(test)]
 mod animation_tests;
 mod auto_tone;
+mod bench;
 mod event_router;
+mod external_registry;
 mod frame_encoder;
 #[cfg(test)]
 mod portal_tests;
@@ -28,10 +30,9 @@ use crate::layout::{BoxConstraints, Point, Rect, Size};
 use crate::renderer::Viewport;
 use crate::runtime::event_router::EventRouter;
 use crate::runtime::frame_encoder::{EncodeScene, FrameEncoder};
-use crate::scene::primitive::{
-    ExternalDamageFn, ExternalDrawFn, ExternalDrawGpu, ExternalDrawId, ExternalImeFn,
-    ExternalScheduleFn,
-};
+use crate::scene::primitive::ExternalDrawGpu;
+#[cfg(test)]
+use crate::scene::primitive::{ExternalDrawFn, ExternalDrawId, ExternalImeFn, ExternalScheduleFn};
 use crate::scene::{SceneDelta, SceneGraph};
 use crate::signal::{RuntimeId, RuntimeScope, mark_dirty_for, remove_runtime, take_dirty};
 use crate::text::TextMetrics;
@@ -40,12 +41,12 @@ use crate::text::TextRunCache;
 use crate::text::text_metrics_equal;
 #[cfg(test)]
 use crate::view::BuildCx;
-use crate::view::{ExternalRegistrations, View};
-use hashbrown::HashMap;
+use crate::view::View;
 use std::sync::Arc;
 use std::time::Instant;
 
 use auto_tone::AutoToneRegistry;
+use external_registry::ExternalRegistry;
 
 // ── Runtime ─────────────────────────────────────────────────────────────────
 
@@ -55,149 +56,26 @@ struct PendingLayoutNotification {
     callback: Arc<dyn Fn(Rect) + 'static>,
 }
 
-/// Owns registered external surfaces, schedules, IME providers, and sync eligibility.
-#[derive(Default)]
-struct ExternalRegistry {
-    by_fiber: HashMap<FiberId, ExternalRegistrations>,
-    draws: HashMap<ExternalDrawId, Arc<ExternalDrawFn<'static>>>,
-    schedules: HashMap<ExternalDrawId, Arc<ExternalScheduleFn>>,
-    ime: HashMap<ExternalDrawId, Arc<ExternalImeFn>>,
-    damage: HashMap<ExternalDrawId, Arc<ExternalDamageFn>>,
-    self_clipped: hashbrown::HashSet<ExternalDrawId>,
-    ime_active: bool,
-    /// Tracks per-draw present eligibility for synchronized output.
-    eligible: HashMap<ExternalDrawId, bool>,
+fn merge_control_flow(slot: &mut Option<ControlFlowEffect>, next: ControlFlowEffect) {
+    *slot = Some(match *slot {
+        Some(existing) => existing.arbitrate(next),
+        None => next,
+    });
 }
 
-impl ExternalRegistry {
-    fn replace_fiber(&mut self, id: FiberId, regs: ExternalRegistrations) {
-        self.by_fiber.insert(id, regs);
-    }
-
-    fn remove_fiber(&mut self, id: FiberId) -> bool {
-        self.by_fiber.remove(&id).is_some()
-    }
-
-    fn insert_registrations(&mut self, regs: &ExternalRegistrations) -> bool {
-        let mut has_conflict = false;
-        for (id, handler) in &regs.draws {
-            has_conflict |= self.draws.insert(*id, Arc::clone(handler)).is_some();
+macro_rules! encode_scene {
+    ($self:ident, $commit:expr) => {
+        EncodeScene {
+            scene_graph: &$self.scene_graph,
+            pending_delta: &mut $self.pending_delta,
+            external_draws: &$self.externals.draws,
+            external_damage: &$self.externals.damage,
+            external_eligible: &$self.externals.eligible,
+            external_self_clipped: &$self.externals.self_clipped,
+            auto_tone_darkness: $self.auto_tones.darkness_map(),
+            commit: $commit,
         }
-        for (id, schedule) in &regs.schedules {
-            has_conflict |= self.schedules.insert(*id, Arc::clone(schedule)).is_some();
-        }
-        for (id, provider) in &regs.ime {
-            has_conflict |= self.ime.insert(*id, Arc::clone(provider)).is_some();
-        }
-        for (id, provider) in &regs.damage {
-            has_conflict |= self.damage.insert(*id, Arc::clone(provider)).is_some();
-        }
-        for &id in &regs.self_clipped {
-            self.self_clipped.insert(id);
-        }
-        has_conflict
-    }
-
-    fn rebuild_maps(
-        &mut self,
-        arena: &FiberArena,
-        root_id: Option<FiberId>,
-        scratch: &mut Vec<FiberId>,
-    ) {
-        self.draws.clear();
-        self.schedules.clear();
-        self.ime.clear();
-        self.damage.clear();
-        self.self_clipped.clear();
-        let mut has_conflict = false;
-        let by_fiber = std::mem::take(&mut self.by_fiber);
-        for regs in by_fiber.values() {
-            has_conflict |= self.insert_registrations(regs);
-        }
-        if has_conflict && let Some(root_id) = root_id {
-            self.draws.clear();
-            self.schedules.clear();
-            self.ime.clear();
-            self.damage.clear();
-            self.self_clipped.clear();
-            scratch.clear();
-            scratch.push(root_id);
-            while let Some(fiber_id) = scratch.pop() {
-                if let Some(regs) = by_fiber.get(&fiber_id) {
-                    let _ = self.insert_registrations(regs);
-                }
-                if let Some(fiber) = arena.get(fiber_id) {
-                    scratch.extend(fiber.children.iter().rev().copied());
-                }
-            }
-        }
-        self.by_fiber = by_fiber;
-    }
-
-    fn collect_schedule(&mut self, now: Instant) -> RuntimeEffects {
-        let mut redraw_now = false;
-        let mut earliest: Option<Instant> = None;
-        let mut has_deferred_externals = false;
-        self.eligible.clear();
-
-        for (id, schedule) in &self.schedules {
-            let demand = schedule(*id, now);
-            self.eligible.insert(*id, demand.ordinary_present_eligible);
-            if !demand.ordinary_present_eligible {
-                has_deferred_externals = true;
-            }
-            if demand.ordinary_present_eligible {
-                redraw_now |= demand.redraw_now;
-            }
-            earliest = match (earliest, demand.deadline) {
-                (Some(left), Some(right)) => Some(left.min(right)),
-                (None, Some(right)) => Some(right),
-                (left, None) => left,
-            };
-        }
-
-        RuntimeEffects {
-            has_deferred_externals,
-            request_redraw: redraw_now,
-            control_flow: earliest.map(ControlFlowEffect::WaitUntil),
-            ..RuntimeEffects::default()
-        }
-    }
-
-    fn collect_focused_ime(
-        &mut self,
-        arena: &FiberArena,
-        events: &EventRouter,
-        viewport: Option<&Viewport>,
-    ) -> RuntimeEffects {
-        let ime = (|| {
-            let target = events.focused_event_target(arena)?;
-            let fiber = arena.get(target)?;
-            if let Some(ime) = fiber.view.as_ref()?.focused_ime(fiber.layout_rect()?) {
-                return Some(ime);
-            }
-            let draw_id = fiber.view.as_ref()?.external_draw_id()?;
-            let provider = self.ime.get(&draw_id)?;
-            let rect = fiber.layout_rect()?;
-            let viewport = viewport.cloned()?;
-            let context = crate::scene::primitive::ExternalDrawContext::new(rect, viewport);
-            provider(draw_id, &context)
-        })();
-
-        let active = ime
-            .as_ref()
-            .is_some_and(|effect| effect.allowed == Some(true));
-        let ime = if ime.is_none() && self.ime_active {
-            Some(ImeEffect::set_allowed(false))
-        } else {
-            ime
-        };
-        self.ime_active = active;
-        RuntimeEffects {
-            ime,
-            ..RuntimeEffects::default()
-        }
-    }
+    };
 }
 
 /// Documented fallback metrics used by [`Runtime::new`].
@@ -425,13 +303,13 @@ impl Runtime {
             effects.cursor = Some(cursor);
         }
         effects.merge(self.externals.collect_schedule(now));
-        let animation = self.collect_focused_animation(now);
-        let control_flow = match (effects.control_flow, animation.control_flow) {
-            (Some(left), Some(right)) => Some(left.arbitrate(right)),
-            (left, right) => left.or(right),
-        };
+        let mut animation = self.collect_focused_animation(now);
+        if let Some(next) = animation.control_flow.take() {
+            merge_control_flow(&mut effects.control_flow, next);
+        }
+        let saved_control_flow = effects.control_flow;
         effects.merge(animation);
-        effects.control_flow = control_flow;
+        effects.control_flow = saved_control_flow;
         let anim_active = self.animations.anchor_and_check_active(now);
         let anim_settled_edge = self.animations.update_control_flow_state(anim_active);
         let auto_tone_transitioning = self.auto_tones.any_transitioning();
@@ -445,11 +323,10 @@ impl Runtime {
         } else if self.encoder.has_pending_luminance_readbacks() {
             // Schedule a single 8ms wakeup to poll in-flight GPU luminance readbacks
             // without promoting the scheduler into continuous `Poll` mode.
-            let luma_wait = ControlFlowEffect::WaitUntil(now + std::time::Duration::from_millis(8));
-            effects.control_flow = Some(match effects.control_flow {
-                Some(existing) => existing.arbitrate(luma_wait),
-                None => luma_wait,
-            });
+            merge_control_flow(
+                &mut effects.control_flow,
+                ControlFlowEffect::WaitUntil(now + std::time::Duration::from_millis(8)),
+            );
         }
         effects.merge(self.externals.collect_focused_ime(
             &self.arena,
@@ -995,21 +872,8 @@ impl Runtime {
         viewport: Viewport,
         commit: bool,
     ) {
-        self.encoder.encode(
-            gpu,
-            pass,
-            viewport,
-            EncodeScene {
-                scene_graph: &self.scene_graph,
-                pending_delta: &mut self.pending_delta,
-                external_draws: &self.externals.draws,
-                external_damage: &self.externals.damage,
-                external_eligible: &self.externals.eligible,
-                external_self_clipped: &self.externals.self_clipped,
-                auto_tone_darkness: self.auto_tones.darkness_map(),
-                commit,
-            },
-        );
+        self.encoder
+            .encode(gpu, pass, viewport, encode_scene!(self, commit));
     }
 
     /// Encodes a full frame, including local backdrop filters, in paint order.
@@ -1023,22 +887,8 @@ impl Runtime {
         viewport: Viewport,
         commit: bool,
     ) {
-        self.encoder.encode_frame(
-            gpu,
-            encoder,
-            target,
-            viewport,
-            EncodeScene {
-                scene_graph: &self.scene_graph,
-                pending_delta: &mut self.pending_delta,
-                external_draws: &self.externals.draws,
-                external_damage: &self.externals.damage,
-                external_eligible: &self.externals.eligible,
-                external_self_clipped: &self.externals.self_clipped,
-                auto_tone_darkness: self.auto_tones.darkness_map(),
-                commit,
-            },
-        );
+        self.encoder
+            .encode_frame(gpu, encoder, target, viewport, encode_scene!(self, commit));
     }
 
     /// Resolves whether this Runtime owns at least one external draw handler.
@@ -1413,71 +1263,6 @@ impl Runtime {
     /// Releases transient offscreen targets and cached backdrop outputs (e.g. when minimized).
     pub fn trim_offscreen_resources(&mut self) {
         self.encoder.trim_offscreen_resources();
-    }
-
-    #[doc(hidden)]
-    pub fn bench_offscreen_vram_bytes(&self) -> u64 {
-        self.encoder.offscreen_vram_bytes()
-    }
-
-    #[doc(hidden)]
-    pub fn bench_reconcile_only(&mut self) {
-        let Some(root_id) = self.root_id else {
-            return;
-        };
-        let _scope = RuntimeScope::enter(self.runtime_id);
-        let view = self
-            .root_view
-            .as_ref()
-            .expect("bench_reconcile_only called without root view")
-            .clone();
-        self.reconcile_changes.clear();
-        rebuild_root_fiber(&mut self.arena, root_id, view, &mut self.reconcile_changes);
-        self.apply_reconcile_changes();
-    }
-
-    #[doc(hidden)]
-    pub fn bench_layout_only(&mut self) {
-        let Some(root_id) = self.root_id else {
-            return;
-        };
-        let viewport_size = self
-            .current_viewport
-            .as_ref()
-            .map(|v| v.logical_size)
-            .unwrap_or(Size::new(800.0, 600.0));
-        let constraints = BoxConstraints::loose(viewport_size);
-        let _ = layout_fiber_with_scratch(
-            &mut self.arena,
-            LayoutRequest {
-                id: root_id,
-                constraints,
-                origin: Point::ZERO,
-                metrics: &self.text_metrics,
-                metrics_stamp: self.metrics_stamp,
-                use_cache: true,
-            },
-            &mut self.layout_scratch,
-        );
-    }
-
-    #[doc(hidden)]
-    pub fn bench_paint_only(&mut self) -> Vec<crate::scene::SceneItem> {
-        let Some(root_id) = self.root_id else {
-            return Vec::new();
-        };
-        paint_fiber_with_scratch(
-            &mut self.arena,
-            PaintRequest {
-                id: root_id,
-                portals: self.layout_scratch.portals(),
-                base_order: 0,
-                metrics: &self.text_metrics,
-                use_cache: true,
-            },
-            &mut self.next_scene_item_id,
-            &mut self.paint_scratch,
-        )
     }
 }
 
