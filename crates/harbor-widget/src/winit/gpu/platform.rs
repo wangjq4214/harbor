@@ -346,7 +346,7 @@ mod imp {
 mod imp {
     use super::*;
 
-    pub(super) struct PlatformComposition;
+    pub(in crate::winit::gpu) struct PlatformComposition;
 
     impl PlatformComposition {
         pub(in crate::winit::gpu) fn none() -> Self {

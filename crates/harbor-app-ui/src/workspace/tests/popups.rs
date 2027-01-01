@@ -63,7 +63,7 @@ fn third_popup_uses_the_same_slot_cleanup_focus_and_notification_contract() {
         runtime.update(Instant::now());
         assert_eq!(runtime.input().focused(), focus);
         assert!(painted(&runtime).contains("test notification"));
-        let deadline = ui.store.state().read().notices.deadline().unwrap();
+        let deadline = ui.notices().deadline().unwrap();
         ui.advance_notifications(deadline);
         runtime.update(Instant::now());
         assert!(ui.popup_is_open());

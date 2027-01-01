@@ -206,58 +206,30 @@ fn panel(
         ActionOutcome::Consumed
     });
 
-    let pane_rect = overlay.pane_rect();
-    let pane_size = pane_rect.size();
-    let pane_w = pane_size.width.max(1.0);
-    let pane_h = pane_size.height.max(1.0);
-    let offset_x = pane_rect.min.x.max(0.0);
-    let offset_y = pane_rect.min.y.max(0.0);
-
     let status_pill = status_pill_view(overlay.projection(), &tokens, &glass, accent_color);
     let dismiss_dispatch = dispatcher;
-    let body = harbor_widget::view! {
-        actions
-            => copy_mode_shortcuts()
-            => Focus::new()
-                .focus_handle(overlay.focus())
-                .keyed("copy-mode-focus-anchor")
-            => Padding::new(Insets {
-                left: offset_x,
-                top: offset_y,
-                right: 0.0,
-                bottom: 0.0,
-            })
-            .expect("valid copy mode pane offset")
-            => SizedBox::new(Size::new(pane_w, pane_h))
-                .expect("valid copy mode pane size")
-                .keyed("copy-mode-pane-box")
-            => Align::new(Alignment2D::BOTTOM_RIGHT)
-                .loose()
-                .insets(Insets::all(12.0))
-                .expect("valid copy mode status insets")
-                => status_pill;
-    };
-
-    harbor_widget::view! {
-        ModalOverlay::new()
-            .alignment(Alignment2D::TOP_LEFT)
-            .insets(Insets::all(0.0))
-            .expect("valid copy mode zero modal insets")
-            .barrier(true)
-            .barrier_color(Color::TRANSPARENT)
-            .expect("valid barrier color")
-            .block_scroll(true)
-            .dismiss_on_escape(false)
-            .on_dismiss(move || {
-                dismiss_dispatch.dispatch(AppCommandRequest::popup(
-                    AppCommand::CopyModeExit,
-                    generation,
-                ));
-            })
-            .keyed(format!("copy-mode-modal-{generation}")) => {
-            body;
-        }
-    }
+    let shortcuts = copy_mode_shortcuts();
+    crate::pane_modal::pane_modal_overlay(
+        crate::pane_modal::PaneModalOverlayProps {
+            key_prefix: "copy-mode",
+            generation,
+            pane_rect: overlay.pane_rect(),
+            focus_handle: overlay.focus(),
+            dismiss_on_escape: false,
+            status_pill,
+        },
+        move |inner| {
+            harbor_widget::view! {
+                actions => shortcuts => inner;
+            }
+        },
+        move || {
+            dismiss_dispatch.dispatch(AppCommandRequest::popup(
+                AppCommand::CopyModeExit,
+                generation,
+            ));
+        },
+    )
 }
 
 fn status_pill_view(
@@ -282,154 +254,37 @@ fn status_pill_view(
         Some(CopyModePendingOperator::Y) => pending.push('y'),
         None => {}
     }
-    let pending_label = (!pending.is_empty()).then_some(pending);
-    let line_label = format!(
+    let badge = (!pending.is_empty()).then_some((pending, 0.86));
+    let line_label = Some(format!(
         "L{}/{}",
         projection.cursor_line_1based,
         projection.total_lines.max(1)
-    );
-
-    let hint_pair = |key: &str, action: &str| {
-        let key_owned = key.to_owned();
-        let action_owned = action.to_owned();
-        harbor_widget::view! {
-            Row::new()
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .gap(4.0)
-                .expect("valid hint pair gap") => {
-                TextLabel::new(key_owned)
-                    .scale(0.84)
-                    .expect("valid hint key scale")
-                    .foreground(tokens.foreground)
-                    .expect("valid hint key fg");
-                TextLabel::new(action_owned)
-                    .scale(0.84)
-                    .expect("valid hint action scale")
-                    .foreground(tokens.secondary)
-                    .expect("valid hint action fg");
-            }
-        }
-    };
-
-    harbor_widget::view! {
-        (*glass)
-            .glass_panel()
-            .padding_symmetric(12.0, 6.0)
-            .keyed("copy-mode-status-pill")
-            => Row::new()
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .gap(10.0)
-                .expect("valid copy mode status pill gap") => {
-                TextLabel::new(mode_label)
-                    .scale(0.86)
-                    .expect("valid copy mode title scale")
-                    .foreground(accent)
-                    .expect("valid copy mode title fg");
-                if let Some(pending_text) = pending_label {
-                    TextLabel::new(pending_text)
-                        .scale(0.86)
-                        .expect("valid copy mode pending scale")
-                        .foreground(accent)
-                        .expect("valid copy mode pending fg");
-                }
-                TextLabel::new(line_label)
-                    .scale(0.84)
-                    .expect("valid copy mode line scale")
-                    .foreground(tokens.secondary)
-                    .expect("valid copy mode line fg");
-                hint_pair("hjkl", "move");
-                TextLabel::new("·")
-                    .scale(0.84)
-                    .expect("valid separator scale")
-                    .foreground(tokens.muted)
-                    .expect("valid separator fg");
-                hint_pair("v/V/^V", "select");
-                TextLabel::new("·")
-                    .scale(0.84)
-                    .expect("valid separator scale")
-                    .foreground(tokens.muted)
-                    .expect("valid separator fg");
-                hint_pair("y", "yank");
-                TextLabel::new("·")
-                    .scale(0.84)
-                    .expect("valid separator scale")
-                    .foreground(tokens.muted)
-                    .expect("valid separator fg");
-                hint_pair("q", "exit");
-            }
-    }
+    ));
+    crate::pane_modal::typographic_status_pill(
+        glass,
+        tokens,
+        crate::pane_modal::StatusPillProps {
+            key: "copy-mode-status-pill",
+            title: mode_label,
+            accent,
+            badge,
+            line_label,
+            hints: &[
+                ("hjkl", "move"),
+                ("v/V/^V", "select"),
+                ("y", "yank"),
+                ("q", "exit"),
+            ],
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace::tab_workspace;
-    use harbor_app::tab_model::{PaneBinding, PaneId, SessionId, TabId, TabSnapshot};
-    use harbor_app::terminal_view::TerminalWidgetBridge;
-    use harbor_widget::{
-        ext::{ExternalDrawId, KeyboardEvent, UiEvent, Viewport},
-        runtime::Runtime,
-    };
-    use std::sync::{Arc, atomic::AtomicBool};
+    use crate::pane_modal::test_support::{find_keyed_rect, mounted_workspace, press};
+    use harbor_app::tab_model::SessionId;
     use std::time::Instant;
-
-    fn mounted_workspace(width: u32, height: u32) -> (WorkspaceUiController, Runtime) {
-        let snapshots = vec![TabSnapshot {
-            id: TabId(1),
-            group_id: None,
-            binding: PaneBinding {
-                workspace: TabId(1),
-                pane: PaneId(1),
-                session: SessionId(1),
-            },
-            title: "Terminal 1".into(),
-            unread: false,
-            draw_id: ExternalDrawId::new(1),
-            working_directory: None,
-            shell_integration: None,
-            command_status: None,
-            command_duration_ms: None,
-            progress: harbor_app::tab_model::ProgressState::Hidden,
-            program_status: None,
-            needs_attention: false,
-            active: true,
-            pane_count: 1,
-            maximized: false,
-            broadcast_input: false,
-        }];
-        let (bridge, _handle) = TerminalWidgetBridge::new_remote(
-            ExternalDrawId::new(1),
-            None,
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(|_| {}),
-            Arc::new(|_| {}),
-            Arc::new(|| {}),
-        );
-        let ui = WorkspaceUiController::new(snapshots, Some(bridge), width as f64);
-        let mut runtime = Runtime::new();
-        runtime.set_viewport(Viewport::new(width, height, 1.0));
-        runtime.set_root(tab_workspace(ui.clone(), false));
-        runtime.update(Instant::now());
-        (ui, runtime)
-    }
-
-    fn press(runtime: &mut Runtime, key: Key, modifiers: Modifiers) {
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(key, modifiers)));
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(key, modifiers)));
-        runtime.update(Instant::now());
-    }
-
-    fn find_keyed_rect(runtime: &Runtime, key: &str) -> Option<Rect> {
-        let mut pending = vec![runtime.root_id().unwrap()];
-        while let Some(id) = pending.pop() {
-            let fiber = runtime.arena().get(id).unwrap();
-            if fiber.key().is_some_and(|candidate| candidate.text() == key) {
-                return fiber.layout_rect();
-            }
-            pending.extend_from_slice(fiber.children());
-        }
-        None
-    }
 
     #[test]
     fn copy_mode_overlay_routes_motions_visual_modes_shifted_symbols_and_escape() {

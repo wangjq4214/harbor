@@ -77,11 +77,9 @@ fn name_error(
 
 impl WorkspaceUiController {
     pub fn open_quick_save(&self, draft: QuickSaveDraft) -> FocusHandle {
+        self.publish_configuration_notice(ConfigurationNoticeSource::QuickSave, None);
         let mut focus = None;
         self.update_state(|state| {
-            state
-                .notices
-                .publish(ConfigurationNoticeSource::QuickSave, None);
             focus = Some(state.popups.open(|_| QuickSaveState {
                 project: ProjectReview::new(draft.project.clone()),
                 approved_project: None,
@@ -125,10 +123,11 @@ impl WorkspaceUiController {
                         return false;
                     }
                     if let Some(error) = name_error(&save.input.text(), &state.profiles) {
-                        state
-                            .notices
-                            .publish(ConfigurationNoticeSource::QuickSave, Some(error.into()));
-                        return true;
+                        self.publish_configuration_notice(
+                            ConfigurationNoticeSource::QuickSave,
+                            Some(error.into()),
+                        );
+                        return false;
                     }
                     save.review_name = Some(save.input.text().trim().into());
                     // A sink receives initial review focus, never the final Save button.
@@ -140,9 +139,7 @@ impl WorkspaceUiController {
                 }
                 _ => return false,
             }
-            state
-                .notices
-                .publish(ConfigurationNoticeSource::QuickSave, None);
+            self.publish_configuration_notice(ConfigurationNoticeSource::QuickSave, None);
             save.error = None;
             save.review_scroll.jump_to(0.0);
             save.project.retire_editors();
@@ -152,18 +149,14 @@ impl WorkspaceUiController {
         focus
     }
     fn cancel_quick_save_generation(&self, generation: u64) -> bool {
-        self.update_state_if(
+        let closed = self.update_state_if(
             |state| state.popups.is_current_of::<QuickSaveState>(generation),
-            |state| {
-                if !state.popups.close_if::<QuickSaveState>(generation) {
-                    return false;
-                }
-                state
-                    .notices
-                    .publish(ConfigurationNoticeSource::QuickSave, None);
-                true
-            },
-        )
+            |state| state.popups.close_if::<QuickSaveState>(generation),
+        );
+        if closed {
+            self.publish_configuration_notice(ConfigurationNoticeSource::QuickSave, None);
+        }
+        closed
     }
     pub fn cancel_quick_save(&self, request: AppCommandRequest) -> bool {
         let crate::command::CommandSource::Popup { generation } = request.source else {

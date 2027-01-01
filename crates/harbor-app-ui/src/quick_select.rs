@@ -96,59 +96,29 @@ fn panel(
             );
     }
 
-    let pane_rect = overlay.pane_rect();
-    let pane_size = pane_rect.size();
-    let pane_w = pane_size.width.max(1.0);
-    let pane_h = pane_size.height.max(1.0);
-    let offset_x = pane_rect.min.x.max(0.0);
-    let offset_y = pane_rect.min.y.max(0.0);
-
     let status_pill = status_pill_view(overlay.prefix(), &tokens, &glass, accent_color);
-
     let dismiss_dispatch = dispatcher;
-    let body = harbor_widget::view! {
-        actions
-            => shortcuts
-            => Focus::new()
-                .focus_handle(overlay.focus())
-                .keyed("quick-select-focus-anchor")
-            => Padding::new(Insets {
-                left: offset_x,
-                top: offset_y,
-                right: 0.0,
-                bottom: 0.0,
-            })
-            .expect("valid quick select pane offset")
-            => SizedBox::new(Size::new(pane_w, pane_h))
-                .expect("valid quick select pane size")
-                .keyed("quick-select-pane-box")
-            => Align::new(Alignment2D::BOTTOM_RIGHT)
-                .loose()
-                .insets(Insets::all(12.0))
-                .expect("valid quick select status insets")
-                => status_pill;
-    };
-
-    harbor_widget::view! {
-        ModalOverlay::new()
-            .alignment(Alignment2D::TOP_LEFT)
-            .insets(Insets::all(0.0))
-            .expect("valid quick select zero modal insets")
-            .barrier(true)
-            .barrier_color(Color::TRANSPARENT)
-            .expect("valid barrier color")
-            .block_scroll(true)
-            .dismiss_on_escape(true)
-            .on_dismiss(move || {
-                dismiss_dispatch.dispatch(AppCommandRequest::popup(
-                    AppCommand::QuickSelectCancel,
-                    generation,
-                ));
-            })
-            .keyed(format!("quick-select-modal-{generation}")) => {
-            body;
-        }
-    }
+    crate::pane_modal::pane_modal_overlay(
+        crate::pane_modal::PaneModalOverlayProps {
+            key_prefix: "quick-select",
+            generation,
+            pane_rect: overlay.pane_rect(),
+            focus_handle: overlay.focus(),
+            dismiss_on_escape: true,
+            status_pill,
+        },
+        move |inner| {
+            harbor_widget::view! {
+                actions => shortcuts => inner;
+            }
+        },
+        move || {
+            dismiss_dispatch.dispatch(AppCommandRequest::popup(
+                AppCommand::QuickSelectCancel,
+                generation,
+            ));
+        },
+    )
 }
 
 fn status_pill_view(
@@ -157,139 +127,29 @@ fn status_pill_view(
     glass: &GlassAppearance,
     accent: Color,
 ) -> View {
-    let prefix_label = (!prefix.is_empty()).then(|| format!("{prefix}_"));
-    let hint_pair = |key: &str, action: &str| {
-        let key_owned = key.to_owned();
-        let action_owned = action.to_owned();
-        harbor_widget::view! {
-            Row::new()
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .gap(4.0)
-                .expect("valid hint pair gap") => {
-                TextLabel::new(key_owned)
-                    .scale(0.84)
-                    .expect("valid hint key scale")
-                    .foreground(tokens.foreground)
-                    .expect("valid hint key fg");
-                TextLabel::new(action_owned)
-                    .scale(0.84)
-                    .expect("valid hint action scale")
-                    .foreground(tokens.secondary)
-                    .expect("valid hint action fg");
-            }
-        }
-    };
-
-    harbor_widget::view! {
-        (*glass)
-            .glass_panel()
-            .padding_symmetric(12.0, 6.0)
-            .keyed("quick-select-status-pill")
-            => Row::new()
-                .cross_axis_alignment(CrossAxisAlignment::Center)
-                .gap(10.0)
-                .expect("valid status pill gap") => {
-                TextLabel::new("Quick Select")
-                    .scale(0.86)
-                    .expect("valid status title scale")
-                    .foreground(accent)
-                    .expect("valid status title fg");
-                if let Some(prefix_text) = prefix_label {
-                    TextLabel::new(prefix_text)
-                        .scale(0.88)
-                        .expect("valid prefix scale")
-                        .foreground(accent)
-                        .expect("valid prefix fg");
-                }
-                hint_pair("a-z", "copy");
-                TextLabel::new("·")
-                    .scale(0.84)
-                    .expect("valid separator scale")
-                    .foreground(tokens.muted)
-                    .expect("valid separator fg");
-                hint_pair("Shift", "paste");
-                TextLabel::new("·")
-                    .scale(0.84)
-                    .expect("valid separator scale")
-                    .foreground(tokens.muted)
-                    .expect("valid separator fg");
-                hint_pair("Esc", "cancel");
-            }
-    }
+    let badge = (!prefix.is_empty()).then(|| (format!("{prefix}_"), 0.88));
+    crate::pane_modal::typographic_status_pill(
+        glass,
+        tokens,
+        crate::pane_modal::StatusPillProps {
+            key: "quick-select-status-pill",
+            title: "Quick Select",
+            accent,
+            badge,
+            line_label: None,
+            hints: &[("a-z", "copy"), ("Shift", "paste"), ("Esc", "cancel")],
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace::tab_workspace;
+    use crate::pane_modal::test_support::{find_keyed_rect, mounted_workspace, press};
     use harbor_app::overlay::quick_select::QuickSelectBadge;
-    use harbor_app::tab_model::{PaneBinding, PaneId, SessionId, TabId, TabSnapshot};
-    use harbor_app::terminal_view::TerminalWidgetBridge;
+    use harbor_app::tab_model::SessionId;
     use harbor_terminal::snapshot::DirtyRange;
-    use harbor_widget::{
-        ext::{ExternalDrawId, KeyboardEvent, UiEvent, Viewport},
-        runtime::Runtime,
-    };
-    use std::sync::{Arc, atomic::AtomicBool};
     use std::time::Instant;
-
-    fn mounted_workspace(width: u32, height: u32) -> (WorkspaceUiController, Runtime) {
-        let snapshots = vec![TabSnapshot {
-            id: TabId(1),
-            group_id: None,
-            binding: PaneBinding {
-                workspace: TabId(1),
-                pane: PaneId(1),
-                session: SessionId(1),
-            },
-            title: "Terminal 1".into(),
-            unread: false,
-            draw_id: ExternalDrawId::new(1),
-            working_directory: None,
-            shell_integration: None,
-            command_status: None,
-            command_duration_ms: None,
-            progress: harbor_app::tab_model::ProgressState::Hidden,
-            program_status: None,
-            needs_attention: false,
-            active: true,
-            pane_count: 1,
-            maximized: false,
-            broadcast_input: false,
-        }];
-        let (bridge, _handle) = TerminalWidgetBridge::new_remote(
-            ExternalDrawId::new(1),
-            None,
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(|_| {}),
-            Arc::new(|_| {}),
-            Arc::new(|| {}),
-        );
-        let ui = WorkspaceUiController::new(snapshots, Some(bridge), width as f64);
-        let mut runtime = Runtime::new();
-        runtime.set_viewport(Viewport::new(width, height, 1.0));
-        runtime.set_root(tab_workspace(ui.clone(), false));
-        runtime.update(Instant::now());
-        (ui, runtime)
-    }
-
-    fn press(runtime: &mut Runtime, key: Key, modifiers: Modifiers) {
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(key, modifiers)));
-        runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_up(key, modifiers)));
-        runtime.update(Instant::now());
-    }
-
-    fn find_keyed_rect(runtime: &Runtime, key: &str) -> Option<Rect> {
-        let mut pending = vec![runtime.root_id().unwrap()];
-        while let Some(id) = pending.pop() {
-            let fiber = runtime.arena().get(id).unwrap();
-            if fiber.key().is_some_and(|candidate| candidate.text() == key) {
-                return fiber.layout_rect();
-            }
-            pending.extend_from_slice(fiber.children());
-        }
-        None
-    }
 
     #[test]
     fn quick_select_overlay_mounts_typographic_pill_and_routes_copy_paste_backspace_and_cancel() {

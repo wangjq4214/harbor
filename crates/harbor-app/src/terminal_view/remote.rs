@@ -38,7 +38,54 @@ pub(super) struct RemoteTerminalState {
     requested_images: HashSet<(u32, u64)>,
 }
 
+pub(super) fn projection_has_overlay(projection: &harbor_terminal::TerminalProjection) -> bool {
+    projection.preedit.is_some()
+        || !projection.image_placements.is_empty()
+        || projection.sticky_prompt.is_some()
+}
+
+pub(super) struct ProjectionDiff {
+    pub(super) update_id: u64,
+    pub(super) viewport: RenderViewport,
+    pub(super) grid_changed: bool,
+    pub(super) viewport_changed: bool,
+    pub(super) scale_changed: bool,
+    pub(super) blink_visible: bool,
+    pub(super) blink_changed: bool,
+    pub(super) focused_changed: bool,
+    pub(super) update_changed: bool,
+    pub(super) has_overlay: bool,
+}
+
 impl RemoteTerminalState {
+    pub(super) fn evaluate_diff(
+        &self,
+        renderer: &harbor_terminal::render::TerminalRenderPipeline,
+        target: harbor_terminal::render::RenderTarget,
+        now: Instant,
+    ) -> Option<ProjectionDiff> {
+        let &(update_id, ref projection, _) = self.projection.as_ref()?;
+        let blink_visible = self.blink_visible_at(now);
+        let metrics = *renderer.metrics();
+        let viewport = RenderViewport::from_target(target, &metrics);
+        Some(ProjectionDiff {
+            update_id,
+            viewport,
+            grid_changed: renderer.grid_size()
+                != (harbor_terminal::TerminalSize {
+                    rows: projection.snapshot.rows,
+                    cols: projection.snapshot.cols,
+                }),
+            viewport_changed: self.last_viewport != Some((viewport, target.scale_factor)),
+            scale_changed: renderer.raster_scale() != target.scale_factor,
+            blink_visible,
+            blink_changed: self.last_blink_visible != Some(blink_visible),
+            focused_changed: self.last_focused != Some(self.focused),
+            update_changed: self.last_prepared_update_id != Some(update_id),
+            has_overlay: projection_has_overlay(projection),
+        })
+    }
+
     pub(super) fn blink_visible_at(&self, now: Instant) -> bool {
         !self.focused || self.blink.phase_visible(now)
     }
@@ -158,9 +205,10 @@ impl RemoteTerminalHandle {
                     harbor_terminal::render::VisibleSelection::from_snapshot(&p.snapshot, b)
                 })
             });
-            state.last_had_overlay = state.projection.as_ref().is_some_and(|(_, p, _)| {
-                p.preedit.is_some() || !p.image_placements.is_empty() || p.sticky_prompt.is_some()
-            });
+            state.last_had_overlay = state
+                .projection
+                .as_ref()
+                .is_some_and(|(_, p, _)| projection_has_overlay(p));
             state.blink.take_pending_redraw();
             state.unprepared_updates = 0;
             state.aux_dirty = false;

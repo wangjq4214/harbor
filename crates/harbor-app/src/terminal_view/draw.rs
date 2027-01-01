@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
+use harbor_terminal::TerminalProjection;
 use harbor_terminal::graphics::DecodedImage;
 use harbor_terminal::render::{
     RenderTarget, RenderViewport, TerminalGpuAccess, TerminalRenderPipeline,
 };
-use harbor_terminal::{TerminalProjection, TerminalSize};
 use harbor_widget::ext::{ExternalDrawMode, RenderPass};
 
 use super::remote::RemoteTerminalHandle;
@@ -88,12 +88,11 @@ pub(super) fn draw_remote_projection<'pass>(
     };
     renderer.sync_shared_fonts();
     renderer.set_hover_underline(hover_underline);
-    let Some((update_id, ref projection, _)) = state.projection else {
+    let Some((_, ref projection, _)) = state.projection else {
         return;
     };
     let quick_select_accent = projection.appearance.palette().normal[3].components();
     let now = std::time::Instant::now();
-    let blink_visible = state.blink_visible_at(now);
     if renderer.raster_scale() != target.scale_factor {
         match sync_dpi_scale(
             renderer,
@@ -107,22 +106,19 @@ pub(super) fn draw_remote_projection<'pass>(
             Err(()) => return,
         }
     }
-    let metrics = *renderer.metrics();
-    let viewport = RenderViewport::from_target(target, &metrics);
-    let grid_changed = renderer.grid_size()
-        != (TerminalSize {
-            rows: projection.snapshot.rows,
-            cols: projection.snapshot.cols,
-        });
-    let viewport_changed = state.last_viewport != Some((viewport, target.scale_factor));
-    let blink_changed = state.last_blink_visible != Some(blink_visible);
-    let focused_changed = state.last_focused != Some(state.focused);
-    let update_changed = state.last_prepared_update_id != Some(update_id);
-    let needs_prepare = update_changed
-        || grid_changed
-        || viewport_changed
-        || blink_changed
-        || focused_changed
+    let Some(diff) = state.evaluate_diff(renderer, target, now) else {
+        return;
+    };
+    let update_id = diff.update_id;
+    let viewport = diff.viewport;
+    let grid_changed = diff.grid_changed;
+    let blink_visible = diff.blink_visible;
+    let update_changed = diff.update_changed;
+    let needs_prepare = diff.update_changed
+        || diff.grid_changed
+        || diff.viewport_changed
+        || diff.blink_changed
+        || diff.focused_changed
         || state.dirty
         || renderer.has_pending_decoration_update();
 
@@ -131,9 +127,7 @@ pub(super) fn draw_remote_projection<'pass>(
         let prepared_visible_selection = projection.selection.and_then(|bounds| {
             harbor_terminal::render::VisibleSelection::from_snapshot(&projection.snapshot, bounds)
         });
-        let prepared_had_overlay = projection.preedit.is_some()
-            || !projection.image_placements.is_empty()
-            || projection.sticky_prompt.is_some();
+        let prepared_had_overlay = diff.has_overlay;
         let effective_focused = state.focused || projection.copy_mode.is_some();
         let effective_blink = blink_visible || projection.copy_mode.is_some();
         if !prepare_projection_and_images(

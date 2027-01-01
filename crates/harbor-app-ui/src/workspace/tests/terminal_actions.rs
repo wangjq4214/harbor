@@ -96,7 +96,7 @@ fn primary_scroll_commands_reduce_once_without_pty_bytes_and_report_real_no_chan
         terminal_destination(&controller, &mut runtime);
     }
     // No-change/success completions are silent: no notice is published.
-    assert_eq!(controller.store.state().read().notices.message(), None);
+    assert_eq!(controller.notices().message(), None);
     assert!(bytes.lock().unwrap().is_empty());
 }
 
@@ -281,7 +281,7 @@ fn confirmation_gate_focus_loss_and_removed_target_expire_pending_palette_comman
 #[test]
 fn completion_feedback_notifies_only_failures_and_retires_stale_command_failure() {
     let (_tabs, controller, _, _) = fixture();
-    let message = || controller.store.state().read().notices.message();
+    let message = || controller.notices().message();
     for result in [
         Ok(CommandCompletion::Applied),
         Ok(CommandCompletion::Unchanged),

@@ -1,5 +1,6 @@
 //! Static command registry and co-located availability policy.
 
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use harbor_widget::ext::{Key, Modifiers};
@@ -56,18 +57,29 @@ pub fn command_registry() -> Vec<CommandDescriptor> {
     command_registry_slice().to_vec()
 }
 
+fn registry_index() -> &'static HashMap<AppCommand, usize> {
+    static INDEX: OnceLock<HashMap<AppCommand, usize>> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        registry_entries()
+            .iter()
+            .enumerate()
+            .map(|(idx, entry)| (entry.descriptor.command, idx))
+            .collect()
+    })
+}
+
+fn registry_entry(command: AppCommand) -> Option<&'static RegistryEntry> {
+    let idx = *registry_index().get(&command)?;
+    registry_entries().get(idx)
+}
+
 /// Whether a command is discoverable; internal and hidden intents are never admitted.
 pub fn palette_command_supported(command: AppCommand) -> bool {
-    registry_entries()
-        .iter()
-        .any(|entry| entry.descriptor.palette_visible && entry.descriptor.command == command)
+    registry_entry(command).is_some_and(|entry| entry.descriptor.palette_visible)
 }
 
 pub(super) fn availability_policy(command: AppCommand) -> AvailabilityPolicy {
-    if let Some(entry) = registry_entries()
-        .iter()
-        .find(|entry| entry.descriptor.command == command)
-    {
+    if let Some(entry) = registry_entry(command) {
         return entry.availability;
     }
 

@@ -1214,7 +1214,7 @@ fn quick_save_naming_is_stable_and_uses_shared_notifications_and_search_icon_fee
     start(&ui, &mut runtime, draft());
     let naming = panel_rect(&runtime);
     let editor_focus = runtime.input().focused();
-    assert!(ui.store.state().read().notices.message().is_none());
+    assert!(ui.notices().message().is_none());
     assert!(!painted(&runtime).contains("Enter a preset name"));
     assert!(!painted(&runtime).contains("Save…"));
     let button = keyed_rect(&runtime, "save-advance");
@@ -1261,7 +1261,7 @@ fn quick_save_naming_is_stable_and_uses_shared_notifications_and_search_icon_fee
 
     // Validation is explicit, not a warning shown while merely typing or opening.
     replace(&mut runtime, "  ");
-    assert!(ui.store.state().read().notices.message().is_none());
+    assert!(ui.notices().message().is_none());
     assert_eq!(panel_rect(&runtime), naming);
     tap(&mut runtime, Key::Enter);
     assert!(ui.navigate_quick_save(take_one(&ui)).is_none());
@@ -1276,9 +1276,9 @@ fn quick_save_naming_is_stable_and_uses_shared_notifications_and_search_icon_fee
         naming,
         "validation cannot resize naming"
     );
-    assert_eq!(ui.store.state().read().notices.title(), "Save preset");
+    assert_eq!(ui.notices().title(), "Save preset");
     assert!(review_text(&runtime).contains("Enter a preset name"));
-    let revision = ui.store.state().read().notices.revision;
+    let revision = ui.notices().revision;
     let notice = keyed_rect(&runtime, &format!("configuration-notification-{revision}"));
     // The root-escape wrapper can fill the window; inspect the actual notification material.
     let delta = runtime.pending_delta().unwrap();
@@ -1294,7 +1294,7 @@ fn quick_save_naming_is_stable_and_uses_shared_notifications_and_search_icon_fee
     );
     ui.advance_notifications(Instant::now() + std::time::Duration::from_secs(4));
     runtime.update(Instant::now());
-    assert!(ui.store.state().read().notices.message().is_none());
+    assert!(ui.notices().message().is_none());
     assert_eq!(panel_rect(&runtime), naming);
 
     // A new editing episode may report the same error; unrelated notices remain owned separately.
@@ -1307,20 +1307,14 @@ fn quick_save_naming_is_stable_and_uses_shared_notifications_and_search_icon_fee
     assert!(ui.navigate_quick_save(take_one(&ui)).is_none());
     runtime.update(Instant::now());
     assert!(
-        ui.store
-            .state()
-            .read()
-            .notices
+        ui.notices()
             .message()
             .unwrap()
             .contains("Enter a preset name")
     );
     let stale = popup(&ui, AppCommand::AdvanceQuickSave);
     assert!(ui.cancel_quick_save(popup(&ui, AppCommand::CancelQuickSave)));
-    assert_eq!(
-        ui.store.state().read().notices.message().as_deref(),
-        Some("Unrelated reload")
-    );
+    assert_eq!(ui.notices().message().as_deref(), Some("Unrelated reload"));
     assert!(ui.navigate_quick_save(stale).is_none());
     ui.publish_configuration_notice(ConfigurationNoticeSource::Reload, None);
     start(&ui, &mut runtime, draft());

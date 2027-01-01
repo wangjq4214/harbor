@@ -15,6 +15,7 @@ pub(crate) mod disconnect;
 pub(crate) mod group_popup;
 pub(crate) mod notifications;
 pub(crate) mod palette;
+pub(crate) mod pane_modal;
 pub(crate) mod quick_save;
 pub(crate) mod quick_select;
 pub(crate) mod resume_overlay;

@@ -119,33 +119,12 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
     let controller = props.controller.clone();
     let disconnect_reason = state.disconnect_reason.clone();
     let popups = state.popups.clone();
-    let notices = state.notices.clone();
     let bindings_owned = bindings.clone();
     let drag = controller.tabs().drag().clone();
     let pane_drag = controller.pane_drag().clone();
     let hover = controller.tabs().hover().clone();
     harbor_widget::view! {
         ThemeProvider::new(root_theme).expect("valid product root theme") => move |cx: &mut BuildCx| {
-            let dismiss_dispatcher = dispatcher.clone();
-            let notification = notices.message().map(|message| {
-                let revision = notices.revision;
-                let top_offset = popups
-                    .active()
-                    .map_or(0.0, |popup| popup.notification_inset());
-                configuration_notification_with_appearance(
-                    notices.title().to_owned(),
-                    message,
-                    top_offset,
-                    resolved_appearance,
-                    move || {
-                        dismiss_dispatcher.dispatch(AppCommandRequest {
-                            command: AppCommand::DismissNotification(revision),
-                            focus: TabFocusPolicy::PreserveRail,
-                            source: CommandSource::Direct,
-                        })
-                    },
-                )
-            });
             let disconnect_overlay = disconnect_reason.as_ref().map(|reason| {
                 crate::disconnect::panel(cx, &controller, reason, resolved_appearance)
             });
@@ -172,36 +151,86 @@ fn render_tab_workspace(cx: &mut BuildCx, props: &MainWindowRootInputs) -> View 
                         => FocusScope::new()
                         => actions.clone()
                         => shortcuts.clone()
-                        => Row::new() => {
-                            TabRailView {
-                                ui: controller.clone(),
-                                dispatcher: dispatcher.clone(),
-                                appearance: resolved_appearance,
-                            };
-                            terminal_panel(
-                                cx,
-                                &controller,
-                                TerminalPanelProps {
-                                    active_bridge: active_bridge.clone(),
-                                    layout: tab_state.layout.as_ref(),
-                                    active_broadcast,
-                                    active_maximized,
-                                    active_pane_count,
-                                    popups: &popups,
-                                    bindings: &bindings_owned,
+                        => Stack::new() => {
+                            Row::new() => {
+                                TabRailView {
+                                    ui: controller.clone(),
+                                    dispatcher: dispatcher.clone(),
                                     appearance: resolved_appearance,
-                                },
-                            );
+                                };
+                                terminal_panel(
+                                    cx,
+                                    &controller,
+                                    TerminalPanelProps {
+                                        active_bridge: active_bridge.clone(),
+                                        layout: tab_state.layout.as_ref(),
+                                        active_broadcast,
+                                        active_maximized,
+                                        active_pane_count,
+                                        popups: &popups,
+                                        bindings: &bindings_owned,
+                                        appearance: resolved_appearance,
+                                    },
+                                );
+                            }
+                            NotificationOverlayView {
+                                ui: controller.clone(),
+                                resolved_appearance,
+                            };
                         }
-                    if let Some(notification) = notification {
-                        notification.keyed(format!("configuration-notification-{}", notices.revision));
-                    }
                     if let Some(disconnect_overlay) = disconnect_overlay {
                         disconnect_overlay;
                     }
                 }
             }
         };
+    }
+}
+
+/// Isolated notification Fiber so notice ticks/publishes/dismissals never rebuild
+/// the root workspace tree or tab rail.
+#[derive(Clone)]
+struct NotificationOverlayView {
+    ui: WorkspaceUiController,
+    resolved_appearance: ResolvedAppearance,
+}
+
+impl Component for NotificationOverlayView {
+    fn build(&self, cx: &mut BuildCx) -> View {
+        let notices = self.ui.watch_notices(cx);
+        let top_offset = self
+            .ui
+            .store
+            .state()
+            .read()
+            .popups
+            .active()
+            .map_or(0.0, |popup| popup.notification_inset());
+        let revision = notices.revision;
+        let dismiss_dispatcher = self.ui.dispatcher();
+        let notification = notices.message().map(|message| {
+            configuration_notification_with_appearance(
+                notices.title().to_owned(),
+                message,
+                top_offset,
+                self.resolved_appearance,
+                move || {
+                    dismiss_dispatcher.dispatch(AppCommandRequest {
+                        command: AppCommand::DismissNotification(revision),
+                        focus: TabFocusPolicy::PreserveRail,
+                        source: CommandSource::Direct,
+                    })
+                },
+            )
+            .keyed(format!("configuration-notification-{revision}"))
+        });
+        harbor_widget::view! {
+            Stack::new() => {
+                if let Some(notification) = notification {
+                    notification;
+                }
+            }
+        }
     }
 }
 

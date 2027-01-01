@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use harbor_widget::ext::ExternalDrawId;
 use harbor_widget::prelude::{FocusHandle, LayoutObserver, Rect};
-use harbor_widget::state::{Signal, TextEditingController};
+use harbor_widget::state::Signal;
 
 use crate::tab_model::SessionId;
 use crate::tab_rail::hover::HIDDEN_BUTTON_IDLE_DELAY;
@@ -36,11 +36,22 @@ pub struct ScratchpadMetadata {
 /// Reactive UI state for the in-scratchpad floating search bar.
 #[derive(Clone)]
 pub struct ScratchpadSearchState {
-    pub input: TextEditingController,
-    pub status: String,
-    pub case_sensitive: bool,
-    pub regex: bool,
+    pub session: crate::workspace::SearchSessionState,
     pub generation: u64,
+}
+
+impl std::ops::Deref for ScratchpadSearchState {
+    type Target = crate::workspace::SearchSessionState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.session
+    }
+}
+
+impl std::ops::DerefMut for ScratchpadSearchState {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.session
+    }
 }
 
 /// Reactive UI snapshot for the floating scratchpad overlay and minimized corner pill.
@@ -140,12 +151,7 @@ impl ScratchpadController {
         if current.search.is_none() {
             let generation = self.next_search_generation.fetch_add(1, Ordering::Relaxed);
             current.search = Some(ScratchpadSearchState {
-                input: TextEditingController::with_acceptance("", |text| {
-                    text.len() <= harbor_terminal::search::MAX_QUERY_BYTES
-                }),
-                status: "No Result".into(),
-                case_sensitive: true,
-                regex: false,
+                session: crate::workspace::SearchSessionState::new(),
                 generation,
             });
             self.state.set(current);
@@ -167,16 +173,13 @@ impl ScratchpadController {
         let state = self.state.read();
         let session = state.session.as_ref()?;
         let search = state.search.as_ref()?;
-        Some((session.session_id, search.input.text()))
+        Some((session.session_id, search.session.input.text()))
     }
 
     pub fn search_options(&self) -> Option<harbor_terminal::search::SearchOptions> {
         let state = self.state.read();
         let search = state.search.as_ref()?;
-        Some(harbor_terminal::search::SearchOptions {
-            case_sensitive: search.case_sensitive,
-            regex: search.regex,
-        })
+        Some(search.session.options())
     }
 
     fn update_search<R>(&self, f: impl FnOnce(&mut ScratchpadSearchState) -> R) -> Option<R> {
@@ -188,17 +191,11 @@ impl ScratchpadController {
     }
 
     pub fn toggle_search_case_sensitive(&self) -> Option<bool> {
-        self.update_search(|search| {
-            search.case_sensitive = !search.case_sensitive;
-            search.case_sensitive
-        })
+        self.update_search(|search| search.session.toggle_case_sensitive())
     }
 
     pub fn toggle_search_regex(&self) -> Option<bool> {
-        self.update_search(|search| {
-            search.regex = !search.regex;
-            search.regex
-        })
+        self.update_search(|search| search.session.toggle_regex())
     }
 
     pub fn publish_search_status(&self, status: &str) {
@@ -206,10 +203,9 @@ impl ScratchpadController {
         let Some(search) = current.search.as_mut() else {
             return;
         };
-        if search.status == status {
+        if !search.session.set_status(status) {
             return;
         }
-        search.status = status.into();
         self.state.set(current);
     }
 

@@ -579,7 +579,7 @@ fn configuration_notice_stays_below_search_and_returns_when_search_closes() {
     controller.close_search();
     runtime.update(Instant::now());
     assert_eq!(notice_top_y(&runtime), original_y);
-    assert!(controller.store.state().read().notices.message().is_some());
+    assert!(controller.notices().message().is_some());
 }
 
 #[test]
