@@ -12,19 +12,34 @@ use harbor_terminal::input::TerminalEvent;
 use harbor_terminal::render::{RenderTarget, TextMetrics};
 
 use super::projection::{SessionSnapshotDto, TerminalProjectionDto};
-use super::topology::{GroupIdDto, PaneIdDto, SessionIdDto, TabIdDto, WorkspaceTopologyDto};
+use super::topology::{
+    GroupIdDto, PaneIdDto, SessionIdDto, TabColorTagDto, TabIdDto, WorkspaceTopologyDto,
+};
 
 /// Tab control actions sent by the frontend.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
 pub enum TabActionDto {
     New,
     Close(TabIdDto),
+    ForceClose(TabIdDto),
     CloseActive,
     Activate(TabIdDto),
     Next,
     Previous,
     Numeric(u8),
     NewInGroup(GroupIdDto),
+    SetTitle {
+        tab_id: TabIdDto,
+        title: Option<String>,
+    },
+    SetColorTag {
+        tab_id: TabIdDto,
+        color_tag: Option<TabColorTagDto>,
+    },
+    SetPinned {
+        tab_id: TabIdDto,
+        pinned: bool,
+    },
 }
 
 /// Tab group lifecycle and membership actions sent by the frontend.
@@ -39,6 +54,10 @@ pub enum GroupActionDto {
         group_id: GroupIdDto,
         name: String,
         default_directory: Option<String>,
+    },
+    SetColorTag {
+        group_id: GroupIdDto,
+        color_tag: Option<TabColorTagDto>,
     },
     SetCollapsed {
         group_id: GroupIdDto,

@@ -14,9 +14,12 @@ use harbor_config::state_json::{
     push_optional_json_string, read_optional_state_file, write_atomic_state_file,
 };
 use harbor_config::{SPLIT_RATIO_MAX, SPLIT_RATIO_MIN};
-use harbor_ipc::protocol::{GroupIdDto, PaneIdDto, RailItemDto, SplitAxisDto, TabIdDto};
+use harbor_ipc::protocol::{
+    GroupIdDto, PaneIdDto, RailItemDto, SplitAxisDto, TabColorTagDto, TabIdDto,
+};
 
 use crate::group_state::{normalize_group_directory, normalize_group_name, trim_non_empty};
+use crate::workspace::normalize_tab_title;
 
 const STATE_SCHEMA_VERSION: u64 = 1;
 const MAX_JSON_DEPTH: usize = 64;
@@ -36,6 +39,7 @@ pub(crate) struct PersistedWorkspaceGroup {
     pub id: GroupIdDto,
     pub name: String,
     pub default_directory: Option<String>,
+    pub color_tag: Option<TabColorTagDto>,
     pub collapsed: bool,
     pub persistent: bool,
 }
@@ -45,6 +49,9 @@ pub(crate) struct PersistedWorkspaceGroup {
 pub(crate) struct PersistedTab {
     pub id: TabIdDto,
     pub group_id: Option<GroupIdDto>,
+    pub custom_title: Option<String>,
+    pub color_tag: Option<TabColorTagDto>,
+    pub pinned: bool,
     pub focused_pane: PaneIdDto,
     pub maximized_pane: Option<PaneIdDto>,
     pub tree: PersistedPaneNode,
@@ -136,6 +143,9 @@ fn serialize_persisted_workspace(workspace: &PersistedWorkspace) -> String {
             let _ = write!(out, "      \"default_directory\": ");
             push_optional_json_string(&mut out, group.default_directory.as_deref());
             let _ = writeln!(out, ",");
+            let _ = write!(out, "      \"color_tag\": ");
+            push_optional_json_string(&mut out, group.color_tag.map(TabColorTagDto::as_str));
+            let _ = writeln!(out, ",");
             let _ = writeln!(out, "      \"collapsed\": {},", group.collapsed);
             let _ = writeln!(out, "      \"persistent\": {}", group.persistent);
             let comma = if idx + 1 < workspace.groups.len() {
@@ -184,6 +194,13 @@ fn serialize_persisted_workspace(workspace: &PersistedWorkspace) -> String {
                 None => out.push_str("null"),
             }
             let _ = writeln!(out, ",");
+            let _ = write!(out, "      \"custom_title\": ");
+            push_optional_json_string(&mut out, tab.custom_title.as_deref());
+            let _ = writeln!(out, ",");
+            let _ = write!(out, "      \"color_tag\": ");
+            push_optional_json_string(&mut out, tab.color_tag.map(TabColorTagDto::as_str));
+            let _ = writeln!(out, ",");
+            let _ = writeln!(out, "      \"pinned\": {},", tab.pinned);
             let _ = writeln!(out, "      \"focused_pane\": {},", tab.focused_pane.0);
             let _ = write!(out, "      \"maximized_pane\": ");
             match tab.maximized_pane {
@@ -312,6 +329,10 @@ fn parse_persisted_workspace(source: &str) -> Result<PersistedWorkspace> {
             .ok_or_else(|| anyhow!("group {raw_id} missing string 'name'"))?;
         let default_directory =
             optional_string_field(entry, "default_directory", "group").map_err(|e| anyhow!(e))?;
+        let color_tag = optional_string_field(entry, "color_tag", "group")
+            .map_err(|e| anyhow!(e))?
+            .as_deref()
+            .and_then(TabColorTagDto::from_str_name);
         let collapsed = find_field(entry, "collapsed")
             .and_then(JsonValue::as_bool)
             .ok_or_else(|| anyhow!("group {raw_id} missing boolean 'collapsed'"))?;
@@ -323,6 +344,7 @@ fn parse_persisted_workspace(source: &str) -> Result<PersistedWorkspace> {
             id,
             name: normalize_group_name(raw_name, id),
             default_directory: normalize_group_directory(default_directory),
+            color_tag,
             collapsed,
             persistent,
         });
@@ -426,9 +448,27 @@ fn parse_persisted_workspace(source: &str) -> Result<PersistedWorkspace> {
             bail!("tab {raw_tab_id} tree leaves do not cover all panes");
         }
 
+        let custom_title = optional_string_field(entry, "custom_title", "tab")
+            .map_err(|e| anyhow!(e))?
+            .as_deref()
+            .and_then(normalize_tab_title);
+        let color_tag = optional_string_field(entry, "color_tag", "tab")
+            .map_err(|e| anyhow!(e))?
+            .as_deref()
+            .and_then(TabColorTagDto::from_str_name);
+        let pinned = match find_field(entry, "pinned") {
+            None | Some(JsonValue::Null) => false,
+            Some(val) => val
+                .as_bool()
+                .ok_or_else(|| anyhow!("tab {raw_tab_id} has invalid boolean 'pinned'"))?,
+        };
+
         tabs.push(PersistedTab {
             id: tab_id,
             group_id,
+            custom_title,
+            color_tag,
+            pinned,
             focused_pane: PaneIdDto(raw_focused),
             maximized_pane,
             tree,
@@ -588,6 +628,7 @@ mod tests {
                     id: GroupIdDto(2),
                     name: "Work \"Main\" — 港口".to_owned(),
                     default_directory: Some(r"D:\Code\harbor".to_owned()),
+                    color_tag: Some(TabColorTagDto::Yellow),
                     collapsed: false,
                     persistent: true,
                 },
@@ -595,6 +636,7 @@ mod tests {
                     id: GroupIdDto(5),
                     name: "Scratch".to_owned(),
                     default_directory: None,
+                    color_tag: None,
                     collapsed: true,
                     persistent: false,
                 },
@@ -608,6 +650,9 @@ mod tests {
                 PersistedTab {
                     id: TabIdDto(1),
                     group_id: None,
+                    custom_title: Some("Main".to_owned()),
+                    color_tag: Some(TabColorTagDto::Blue),
+                    pinned: true,
                     focused_pane: PaneIdDto(10),
                     maximized_pane: None,
                     tree: PersistedPaneNode::Leaf {
@@ -623,6 +668,9 @@ mod tests {
                 PersistedTab {
                     id: TabIdDto(4),
                     group_id: Some(GroupIdDto(2)),
+                    custom_title: None,
+                    color_tag: Some(TabColorTagDto::Green),
+                    pinned: false,
                     focused_pane: PaneIdDto(21),
                     maximized_pane: Some(PaneIdDto(22)),
                     tree: PersistedPaneNode::Split {
@@ -777,5 +825,45 @@ mod tests {
         .unwrap();
         let loaded = load_persisted_workspace(&path).unwrap();
         assert_eq!(loaded.tabs[0].panes[0].resume, None);
+        assert_eq!(loaded.tabs[0].custom_title, None);
+        assert_eq!(loaded.tabs[0].color_tag, None);
+        assert!(!loaded.tabs[0].pinned);
+    }
+
+    #[test]
+    fn normalizes_custom_title_and_degrades_unknown_color_tag_on_load() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace-state.json");
+        let long_title = "a".repeat(150);
+        fs::write(
+            &path,
+            format!(
+                r#"{{
+  "version": 1,
+  "groups": [],
+  "rail_order": [{{ "type": "tab", "id": 1 }}],
+  "tabs": [{{
+    "id": 1,
+    "group_id": null,
+    "custom_title": "  {long_title}\n\t  ",
+    "color_tag": "magenta",
+    "pinned": true,
+    "focused_pane": 1,
+    "maximized_pane": null,
+    "tree": {{ "type": "leaf", "pane_id": 1 }},
+    "panes": [{{ "id": 1, "profile_id": null, "cwd": null }}]
+  }}],
+  "active_tab": 1
+}}"#
+            ),
+        )
+        .unwrap();
+        let loaded = load_persisted_workspace(&path).unwrap();
+        assert_eq!(
+            loaded.tabs[0].custom_title.as_deref().map(str::len),
+            Some(120)
+        );
+        assert_eq!(loaded.tabs[0].color_tag, None);
+        assert!(loaded.tabs[0].pinned);
     }
 }

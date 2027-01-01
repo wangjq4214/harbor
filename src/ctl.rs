@@ -513,6 +513,7 @@ mod tests {
                 id: GroupIdDto(1),
                 name: "Dev \"Alpha\"".to_owned(),
                 default_directory: Some(r"C:\work\a\b".to_owned()),
+                color_tag: None,
                 collapsed: false,
                 persistent: true,
             }],

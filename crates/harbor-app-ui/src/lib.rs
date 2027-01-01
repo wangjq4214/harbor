@@ -21,6 +21,7 @@ pub(crate) mod quick_select;
 pub(crate) mod resume_overlay;
 pub(crate) mod scratchpad;
 pub(crate) mod search_bar;
+pub(crate) mod tab_popup;
 pub(crate) mod tab_rail;
 pub mod workspace;
 

@@ -14,6 +14,8 @@ pub enum ActivePopupRef<'a> {
     QuickSave(&'a crate::workspace::QuickSaveState),
     GroupContextMenu(&'a crate::workspace::GroupContextMenuState),
     GroupEditor(&'a crate::workspace::GroupEditorState),
+    TabContextMenu(&'a crate::workspace::TabContextMenuState),
+    TabRename(&'a crate::workspace::TabRenameState),
     Resume(&'a crate::overlay::resume::ResumeOverlayState),
     QuickSelect(&'a crate::overlay::quick_select::QuickSelectOverlayState),
     CopyMode(&'a crate::overlay::copy_mode::CopyModeOverlayState),

@@ -280,6 +280,7 @@ fn ipc_v19_control_messages_round_trip() {
                 id: GroupIdDto(1),
                 name: "Work".to_owned(),
                 default_directory: Some(r"C:\work".to_owned()),
+                color_tag: None,
                 collapsed: false,
                 persistent: true,
             }],
@@ -435,4 +436,69 @@ fn ipc_v31_copy_mode_actions_and_projection_round_trip() {
     assert_eq!(decoded_tree.pane_exit_state(PaneIdDto(3)), None);
     assert_eq!(decoded_tree.pane_exit_state(PaneIdDto(99)), None);
     assert_eq!(decoded.into_projection(), dto.into_projection());
+}
+
+#[test]
+fn ipc_v34_tab_metadata_and_actions_round_trip() {
+    assert_eq!(crate::PROTOCOL_VERSION, 34);
+    for tag in [
+        TabColorTagDto::Red,
+        TabColorTagDto::Orange,
+        TabColorTagDto::Yellow,
+        TabColorTagDto::Green,
+        TabColorTagDto::Cyan,
+        TabColorTagDto::Blue,
+        TabColorTagDto::Purple,
+    ] {
+        assert_eq!(TabColorTagDto::from_str_name(tag.as_str()), Some(tag));
+    }
+    assert_eq!(TabColorTagDto::from_str_name("unknown"), None);
+
+    for action in [
+        TabActionDto::ForceClose(TabIdDto(3)),
+        TabActionDto::SetTitle {
+            tab_id: TabIdDto(3),
+            title: Some("API".to_owned()),
+        },
+        TabActionDto::SetTitle {
+            tab_id: TabIdDto(3),
+            title: None,
+        },
+        TabActionDto::SetColorTag {
+            tab_id: TabIdDto(3),
+            color_tag: Some(TabColorTagDto::Purple),
+        },
+        TabActionDto::SetColorTag {
+            tab_id: TabIdDto(3),
+            color_tag: None,
+        },
+        TabActionDto::SetPinned {
+            tab_id: TabIdDto(3),
+            pinned: true,
+        },
+    ] {
+        let msg = ClientMessage::TabAction(action);
+        let mut buf = Vec::new();
+        write_message(&mut buf, &msg).expect("encode tab action");
+        let decoded: ClientMessage = read_message(&mut buf.as_slice()).expect("decode tab action");
+        assert_eq!(decoded, msg);
+    }
+
+    for group_action in [
+        GroupActionDto::SetColorTag {
+            group_id: GroupIdDto(1),
+            color_tag: Some(TabColorTagDto::Cyan),
+        },
+        GroupActionDto::SetColorTag {
+            group_id: GroupIdDto(1),
+            color_tag: None,
+        },
+    ] {
+        let msg = ClientMessage::GroupAction(group_action);
+        let mut buf = Vec::new();
+        write_message(&mut buf, &msg).expect("encode group color action");
+        let decoded: ClientMessage =
+            read_message(&mut buf.as_slice()).expect("decode group color action");
+        assert_eq!(decoded, msg);
+    }
 }

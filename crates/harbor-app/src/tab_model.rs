@@ -30,6 +30,7 @@ pub struct TabGroupSnapshot {
     pub id: TabGroupId,
     pub name: String,
     pub default_directory: Option<String>,
+    pub color_tag: Option<TabColorTag>,
     pub collapsed: bool,
     pub persistent: bool,
 }
@@ -105,6 +106,54 @@ pub struct PaneExitState {
     pub exit_code: Option<u32>,
 }
 
+/// Curated preset color tag assigned to a regular tab.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum TabColorTag {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Cyan,
+    Blue,
+    Purple,
+}
+
+impl TabColorTag {
+    pub const ALL: [Self; 7] = [
+        Self::Red,
+        Self::Orange,
+        Self::Yellow,
+        Self::Green,
+        Self::Cyan,
+        Self::Blue,
+        Self::Purple,
+    ];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Red => "red",
+            Self::Orange => "orange",
+            Self::Yellow => "yellow",
+            Self::Green => "green",
+            Self::Cyan => "cyan",
+            Self::Blue => "blue",
+            Self::Purple => "purple",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Red => "Red",
+            Self::Orange => "Orange",
+            Self::Yellow => "Yellow",
+            Self::Green => "Green",
+            Self::Cyan => "Cyan",
+            Self::Blue => "Blue",
+            Self::Purple => "Purple",
+        }
+    }
+}
+
 /// Read-only product state for a tab rail or Host test.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TabSnapshot {
@@ -112,6 +161,9 @@ pub struct TabSnapshot {
     pub group_id: Option<TabGroupId>,
     pub binding: PaneBinding,
     pub title: String,
+    pub custom_title: Option<String>,
+    pub color_tag: Option<TabColorTag>,
+    pub pinned: bool,
     pub working_directory: Option<WorkingDirectoryMetadata>,
     pub shell_integration: Option<ShellIntegrationMarker>,
     pub command_status: Option<CommandStatus>,

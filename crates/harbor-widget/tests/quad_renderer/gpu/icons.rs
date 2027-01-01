@@ -20,6 +20,7 @@ fn lucide_icons_render_at_multiple_dpi_with_tint_and_single_coverage() {
             (LucideIcon::TriangleAlert, (12.0, 11.0)),
             (LucideIcon::Bell, (12.0, 17.0)),
             (LucideIcon::Ellipsis, (12.0, 12.0)),
+            (LucideIcon::Pin, (12.0, 19.0)),
         ] {
             let item = make_rounded_item(
                 1,

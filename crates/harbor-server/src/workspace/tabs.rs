@@ -18,6 +18,20 @@ use super::{
 };
 use crate::runtime::ServerControl;
 
+const MAX_TAB_TITLE_CHARS: usize = 120;
+
+/// Normalizes a manual tab title by stripping control characters, trimming whitespace,
+/// mapping empty results to `None`, and capping length at 120 Unicode scalar values.
+pub(crate) fn normalize_tab_title(raw: &str) -> Option<String> {
+    let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.chars().take(MAX_TAB_TITLE_CHARS).collect())
+    }
+}
+
 pub(super) struct TabStatusSummary {
     pub(super) title: String,
     pub(super) unread: bool,
@@ -95,9 +109,11 @@ impl ServerWorkspace {
             .iter()
             .find(|p| p.id == tab.focused_pane)
             .and_then(|p| self.sessions.get(&p.session_id));
-        let title = focused_session
-            .map(|s| s.title.clone())
-            .unwrap_or_else(|| "Harbor".to_owned());
+        let title = tab.custom_title.clone().unwrap_or_else(|| {
+            focused_session
+                .map(|s| s.title.clone())
+                .unwrap_or_else(|| "Harbor".to_owned())
+        });
         let command_status = focused_session.and_then(ServerSession::effective_command_status);
         let command_duration_ms =
             focused_session.and_then(ServerSession::effective_command_duration_ms);
@@ -308,14 +324,60 @@ impl ServerWorkspace {
                 Ok((true, false))
             }
             TabActionDto::Close(id) => {
+                if self.topology.tabs.iter().any(|t| t.id == id && t.pinned) {
+                    return Ok((false, false));
+                }
+                let before = self.topology.tabs.len();
+                let empty = self.close_tab(id);
+                Ok((self.topology.tabs.len() != before, empty))
+            }
+            TabActionDto::ForceClose(id) => {
                 let before = self.topology.tabs.len();
                 let empty = self.close_tab(id);
                 Ok((self.topology.tabs.len() != before, empty))
             }
             TabActionDto::CloseActive => {
+                if self.topology.active_tab.is_some_and(|active_id| {
+                    self.topology
+                        .tabs
+                        .iter()
+                        .any(|t| t.id == active_id && t.pinned)
+                }) {
+                    return Ok((false, false));
+                }
                 let before = self.topology.tabs.len();
                 let empty = self.close_active_tab();
                 Ok((self.topology.tabs.len() != before, empty))
+            }
+            TabActionDto::SetTitle { tab_id, title } => {
+                let normalized = title.as_deref().and_then(normalize_tab_title);
+                let Some(tab) = self.topology.tabs.iter_mut().find(|t| t.id == tab_id) else {
+                    return Ok((false, false));
+                };
+                if tab.custom_title == normalized {
+                    return Ok((false, false));
+                }
+                tab.custom_title = normalized;
+                self.mark_workspace_state_dirty(Instant::now());
+                Ok((true, false))
+            }
+            TabActionDto::SetColorTag { tab_id, color_tag } => {
+                let Some(tab) = self.topology.tabs.iter_mut().find(|t| t.id == tab_id) else {
+                    return Ok((false, false));
+                };
+                if tab.group_id.is_some() || tab.color_tag == color_tag {
+                    return Ok((false, false));
+                }
+                tab.color_tag = color_tag;
+                self.mark_workspace_state_dirty(Instant::now());
+                Ok((true, false))
+            }
+            TabActionDto::SetPinned { tab_id, pinned } => {
+                let changed = self.topology.set_tab_pinned(tab_id, pinned);
+                if changed {
+                    self.mark_workspace_state_dirty(Instant::now());
+                }
+                Ok((changed, false))
             }
             TabActionDto::Activate(id) => Ok((self.activate_tab(id), false)),
             TabActionDto::Next => {
@@ -380,6 +442,9 @@ impl ServerWorkspace {
                     id: tab.id,
                     group_id: tab.group_id,
                     title: summary.title,
+                    custom_title: tab.custom_title.clone(),
+                    color_tag: tab.color_tag,
+                    pinned: tab.pinned,
                     focused_pane: tab.focused_pane,
                     maximized_pane: tab.maximized_pane,
                     unread: summary.unread,

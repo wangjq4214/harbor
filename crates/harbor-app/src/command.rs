@@ -245,6 +245,10 @@ pub enum TabGroupCommand {
     OpenEditEditor(Option<TabGroupId>),
     ToggleCollapse(Option<TabGroupId>),
     TogglePersistent(Option<TabGroupId>),
+    SetColorTag {
+        group_id: Option<TabGroupId>,
+        color_tag: Option<crate::tab_model::TabColorTag>,
+    },
     Delete(Option<TabGroupId>),
     MoveTab {
         tab_id: TabId,
@@ -346,6 +350,7 @@ pub struct CommandContext {
     pub search_open: bool,
     pub has_scratchpad: bool,
     pub update_available: bool,
+    pub active_tab_group_has_color_tag: bool,
 }
 
 /// Shared availability facts used by palette presentation and authoritative Host revalidation.
@@ -433,6 +438,23 @@ pub fn command_availability(
             .and_then(|tab| tab.group_id)
             .map(|_| ())
             .ok_or("Active tab is not in a tab group"),
+        AvailabilityPolicy::ActiveTabGroupHasColorTag => active
+            .and_then(|tab| tab.group_id)
+            .filter(|_| context.active_tab_group_has_color_tag)
+            .map(|_| ())
+            .ok_or("Active tab group has no color tag"),
+        AvailabilityPolicy::ActiveUngroupedTab => active
+            .filter(|tab| tab.group_id.is_none())
+            .map(|_| ())
+            .ok_or("Grouped tabs inherit their group color"),
+        AvailabilityPolicy::ActiveTabHasCustomTitle => active
+            .filter(|tab| tab.custom_title.is_some())
+            .map(|_| ())
+            .ok_or("Active tab has no custom name"),
+        AvailabilityPolicy::ActiveTabHasColorTag => active
+            .filter(|tab| tab.group_id.is_none() && tab.color_tag.is_some())
+            .map(|_| ())
+            .ok_or("Active tab has no color tag"),
         AvailabilityPolicy::ScratchpadAlive => context
             .has_scratchpad
             .then_some(())

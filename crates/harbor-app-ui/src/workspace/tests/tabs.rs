@@ -2078,7 +2078,7 @@ fn hidden_rail_floating_button_attention_badge_popover_and_restore() {
                 rect,
                 corner_radii,
                 paint: harbor_widget::Paint::Solid(c),
-            } if corner_radii == [12.0; 4]
+            } if corner_radii == [6.0; 4]
                 && c.a > 0.0
                 && rect.size().height <= tab1_rect.size().height + 1.0 =>
             {
@@ -2126,7 +2126,7 @@ fn hidden_rail_floating_button_attention_badge_popover_and_restore() {
                     rect,
                     corner_radii,
                     paint: harbor_widget::Paint::Solid(c),
-                } if rect == tab2_rect && corner_radii == [12.0; 4] && c.a > 0.0
+                } if rect == tab2_rect && corner_radii == [6.0; 4] && c.a > 0.0
             )),
         "HiddenPopover active row capsule must settle onto tab2_rect"
     );
@@ -2880,6 +2880,7 @@ fn collapsing_group_with_active_tab_slides_selection_capsule_to_group_header() {
         id: TabGroupId(1),
         name: "Agents".to_owned(),
         default_directory: None,
+        color_tag: None,
         collapsed: false,
         persistent: false,
     };
@@ -3049,9 +3050,9 @@ fn compact_flyout_and_hidden_popover_use_non_glass_sliding_selection_without_nes
                     rect,
                     corner_radii,
                     paint: harbor_widget::Paint::Solid(c),
-                } if rect == flyout_tab1 && corner_radii == [12.0; 4] && c.a > 0.0
+                } if rect == flyout_tab1 && corner_radii == [6.0; 4] && c.a > 0.0
             )),
-        "CompactFlyout active row must render 12dp solid translucent selection capsule"
+        "CompactFlyout active row must render 6dp solid translucent selection capsule"
     );
 
     // 2. HiddenPopover: outer 12dp morphing panel glass only, 0 nested Clear glass pills.
@@ -3101,9 +3102,9 @@ fn compact_flyout_and_hidden_popover_use_non_glass_sliding_selection_without_nes
                     rect,
                     corner_radii,
                     paint: harbor_widget::Paint::Solid(c),
-                } if rect == popover_tab1 && corner_radii == [12.0; 4] && c.a > 0.0
+                } if rect == popover_tab1 && corner_radii == [6.0; 4] && c.a > 0.0
             )),
-        "HiddenPopover active row must render 12dp solid translucent selection capsule"
+        "HiddenPopover active row must render 6dp solid translucent selection capsule"
     );
 }
 
@@ -3191,6 +3192,7 @@ fn compact_docked_rail_selection_capsule_slides_smoothly_collapses_and_snaps_und
         id: TabGroupId(1),
         name: "Agents".to_owned(),
         default_directory: None,
+        color_tag: None,
         collapsed: false,
         persistent: false,
     };
@@ -3695,4 +3697,48 @@ fn floating_tab_rail_opaque_and_high_contrast_modes_never_invert_or_emit_glass()
             assert!(popover_label.r < 0.2, "Opaque Light must keep dark ink");
         }
     }
+}
+
+#[test]
+fn expanded_tab_color_accent_bar_is_thin_centered_and_does_not_shift_row() {
+    use harbor_app::tab_model::TabColorTag;
+
+    let mut colored = snapshot(1, true, false);
+    colored.color_tag = Some(TabColorTag::Orange);
+    let plain = snapshot(1, true, false);
+
+    let ctrl = controller(1280.0, vec![colored, snapshot(2, false, false)], 1);
+    let mut rt = mount(ctrl.clone(), 1280, 480);
+    rt.update(Instant::now());
+
+    let tab1_colored = keyed_rect(&rt, "terminal-tab-1");
+    let bar = keyed_rect(&rt, "tab-color-tag-1");
+    let bar_size = bar.size();
+    assert!(
+        (bar_size.width - 2.5).abs() <= 0.1,
+        "color bar width should be 2.5dp, got {bar_size:?} (tab={tab1_colored:?})"
+    );
+    assert!(
+        (bar_size.height - 16.0).abs() <= 0.1,
+        "color bar height should be 16.0dp, got {bar_size:?} (tab={tab1_colored:?})"
+    );
+    assert!(
+        (bar.min.x - (tab1_colored.min.x + 2.0)).abs() <= 0.1,
+        "color bar should sit 2dp from tab left edge, got bar={bar:?} tab={tab1_colored:?}"
+    );
+    let bar_cy = (bar.min.y + bar.max.y) / 2.0;
+    let tab_cy = (tab1_colored.min.y + tab1_colored.max.y) / 2.0;
+    assert!(
+        (bar_cy - tab_cy).abs() <= 0.5,
+        "color bar should be vertically centered in tab row, got bar={bar:?} tab={tab1_colored:?}"
+    );
+
+    ctrl.tabs().sync(
+        vec![plain, snapshot(2, false, false)],
+        Some(bridge(1)),
+        1280.0,
+    );
+    rt.update(Instant::now() + std::time::Duration::from_millis(16));
+    let tab1_plain = keyed_rect(&rt, "terminal-tab-1");
+    assert_eq!(tab1_plain, tab1_colored);
 }

@@ -33,6 +33,7 @@ fn status_dot(size: f32, color: Color) -> Icon {
 pub(super) fn tab_row(
     cx: &mut BuildCx,
     snapshot: &TabSnapshot,
+    group_color: Option<harbor_app::tab_model::TabColorTag>,
     rctx: &RailCtx<'_>,
 ) -> impl Component + use<> {
     let presentation = rctx.presentation;
@@ -42,6 +43,12 @@ pub(super) fn tab_row(
     let tokens = rctx.tokens;
     let id = snapshot.id;
     let title = snapshot.title.clone();
+    let color_tag = if snapshot.group_id.is_some() {
+        group_color
+    } else {
+        snapshot.color_tag
+    };
+    let pinned = snapshot.pinned;
     let compact = presentation == RailPresentation::Compact;
     let unread = snapshot.unread;
     let needs_attention = snapshot.needs_attention;
@@ -59,6 +66,7 @@ pub(super) fn tab_row(
         LucideIcon::Terminal
     };
     let select_dispatcher = dispatcher.clone();
+    let menu_dispatcher = dispatcher.clone();
     let is_merge_target = drag_visual
         .is_some_and(|v| v.target == TabDropTarget::MergeWithTab { target_tab: id })
         || rctx.pane_drag_visual.is_some_and(|v| {
@@ -67,7 +75,6 @@ pub(super) fn tab_row(
         });
     let is_dragged = drag_visual.is_some_and(|v| v.dragged_tab == id);
     let mut style = super::rail_style(cx, compact, tokens);
-    style.radius = super::EXPANDED_RAIL_SELECTION_RADIUS;
     style.selected.background = Color::TRANSPARENT;
     style.selected.border = Color::TRANSPARENT;
     if is_merge_target {
@@ -93,6 +100,13 @@ pub(super) fn tab_row(
         .selected(snapshot.active)
         .on_activate(move |_| {
             select_dispatcher.dispatch(AppCommandRequest::rail(TabCommand::Activate(id)));
+        })
+        .on_secondary_click(move |_, pos| {
+            menu_dispatcher.dispatch(AppCommandRequest::rail(TabCommand::OpenContextMenu {
+                tab_id: id,
+                x: pos.x.round() as i32,
+                y: pos.y.round() as i32,
+            }));
         });
     if rctx.surface == RailSurface::Docked {
         region = region.focus_handle(
@@ -110,6 +124,20 @@ pub(super) fn tab_row(
                         => SizedBox::new(Size::new(24.0, 24.0))
                         => Stack::new() => {
                             Icon::new(LucideIcon::Terminal).size(20.0).expect("valid icon size").foreground(color).expect("valid color");
+                            if let Some(tag) = color_tag {
+                                Padding::trbl(12.0, 12.0, 0.0, 0.0)
+                                    => status_dot(10.0, tokens_copy.tab_color_tag(tag))
+                                        .keyed(format!("{key_prefix}tab-color-tag-{id}"));
+                            }
+                            if pinned {
+                                Padding::trbl(0.0, 12.0, 12.0, 0.0)
+                                    => Icon::new(LucideIcon::Pin)
+                                        .size(10.0)
+                                        .expect("valid pin icon size")
+                                        .foreground(tokens_copy.foreground)
+                                        .expect("valid pin icon color")
+                                        .keyed(format!("{key_prefix}tab-pinned-indicator-{id}"));
+                            }
                             if unread {
                                 Padding::trbl(0.0, 0.0, 12.0, 12.0) => status_dot(12.0, color);
                             }
@@ -142,11 +170,32 @@ pub(super) fn tab_row(
                         }
                 };
             }
+            let leading_icon = if pinned {
+                harbor_widget::view! {
+                    Align::new(Alignment2D::CENTER)
+                        => SizedBox::new(Size::new(20.0, 20.0))
+                        => Stack::new() => {
+                            Icon::new(LucideIcon::Pin)
+                                .size(16.0)
+                                .expect("valid pin icon size")
+                                .foreground(color)
+                                .expect("valid pin icon color")
+                                .keyed(format!("{key_prefix}tab-pinned-indicator-{id}"));
+                            if unread {
+                                Padding::trbl(0.0, 0.0, 12.0, 12.0)
+                                    => status_dot(8.0, tokens_copy.accent);
+                            }
+                        }
+                }
+            } else {
+                harbor_widget::view! {
+                    Icon::new(icon).size(20.0).expect("valid icon size").foreground(color).expect("valid color");
+                }
+            };
             harbor_widget::view! {
                 Stack::new() => {
                     Row::with_options(FlexOptions { gap: 8.0, cross_axis_alignment: CrossAxisAlignment::Center, ..Default::default() }) => {
-                        SizedBox::width(24.0)
-                            => Icon::new(icon).size(20.0).expect("valid icon size").foreground(color).expect("valid color");
+                        SizedBox::width(24.0) => leading_icon;
                         Expanded::new()
                             => Row::with_options(FlexOptions { gap: 4.0, cross_axis_alignment: CrossAxisAlignment::Center, ..Default::default() }) => {
                                 Expanded::new()
@@ -190,12 +239,38 @@ pub(super) fn tab_row(
         });
     let tooltip = tab_row_tooltip(
         &snapshot.title,
+        snapshot.pinned,
         program_status,
         command_status,
         command_duration_ms,
     );
     let highlight_for_obs = rctx.highlight.clone();
     let tooltip_style = GlassAppearance::tooltip_for(tokens.appearance);
+    let row_view = harbor_widget::view! {
+        Stack::new() => {
+            region;
+            if !compact && let Some(tag) = color_tag {
+                SizedBox::height(34.0).expect("valid color accent row height")
+                    => Align::new(Alignment2D::new(
+                        PositionAlignment::Start,
+                        PositionAlignment::Center,
+                    ))
+                    .loose()
+                    => Padding::trbl(0.0, 0.0, 0.0, 2.0).expect("valid color accent inset")
+                    => SizedBox::new(Size::new(2.5, 16.0))
+                        .expect("valid color accent size")
+                        .keyed(format!("{key_prefix}tab-color-tag-{id}"))
+                    => DecoratedBox::new(
+                        BoxDecoration::new()
+                            .try_color(tokens_copy.tab_color_tag(tag))
+                            .expect("valid color tag color")
+                            .border_radius(
+                                BorderRadius::all(1.25).expect("valid color tag radius"),
+                            ),
+                    );
+            }
+        }
+    };
     Tooltip::new(tooltip)
         .style(tooltip_style)
         .child(
@@ -205,7 +280,7 @@ pub(super) fn tab_row(
                 }
                 highlight_for_obs.set_row_rect(super::HighlightTarget::Tab(id), rect);
             })
-            .child(region),
+            .child(row_view),
         )
         .keyed(rctx.key(format!("terminal-tab-{id}")))
 }
@@ -249,7 +324,7 @@ pub(super) fn group_section(
                         Padding::trbl(0.0, 0.0, 0.0, indent)
                             .expect("valid indent")
                             .keyed(rctx.key(format!("terminal-tab-group-indent-{}", member.id)))
-                            => tab_row(cx, member, rctx);
+                            => tab_row(cx, member, group.color_tag, rctx);
                     }
                 }
             }
@@ -280,6 +355,7 @@ fn group_header_row(
     let compact = presentation == RailPresentation::Compact;
     let collapsed = group.collapsed;
     let persistent = group.persistent;
+    let group_color = group.color_tag;
     let has_dir = group.default_directory.is_some();
 
     let mut tooltip = name.clone();
@@ -308,7 +384,6 @@ fn group_header_row(
         )
     });
     let mut style = group_header_style(cx, compact, tokens);
-    style.radius = super::EXPANDED_RAIL_SELECTION_RADIUS;
     style.selected.background = Color::TRANSPARENT;
     style.selected.border = Color::TRANSPARENT;
     if is_drop_target {
@@ -373,6 +448,10 @@ fn group_header_row(
                         ..Default::default()
                     }) => {
                         Icon::new(chevron).size(12.0).expect("valid icon size").foreground(muted).expect("valid color");
+                        if let Some(tag) = group_color {
+                            status_dot(8.0, tokens_copy.tab_color_tag(tag))
+                                .keyed(format!("{key_prefix}tab-group-color-tag-{gid}"));
+                        }
                         TextLabel::new(initial).foreground(fg).expect("valid color");
                         if collapsed && (any_unread || any_attention || rolled_program_status.is_some() || rolled_status.is_some()) {
                             Icon::new(LucideIcon::Dot)
@@ -443,6 +522,31 @@ fn group_header_row(
 
     let highlight_for_obs = rctx.highlight.clone();
     let tooltip_style = GlassAppearance::tooltip_for(tokens.appearance);
+    let row_view = harbor_widget::view! {
+        Stack::new() => {
+            region;
+            if !compact && let Some(tag) = group_color {
+                SizedBox::height(30.0).expect("valid group color accent row height")
+                    => Align::new(Alignment2D::new(
+                        PositionAlignment::Start,
+                        PositionAlignment::Center,
+                    ))
+                    .loose()
+                    => Padding::trbl(0.0, 0.0, 0.0, 2.0).expect("valid color accent inset")
+                    => SizedBox::new(Size::new(2.5, 14.0))
+                        .expect("valid group color accent size")
+                        .keyed(format!("{key_prefix}tab-group-color-tag-{gid}"))
+                    => DecoratedBox::new(
+                        BoxDecoration::new()
+                            .try_color(tokens_copy.tab_color_tag(tag))
+                            .expect("valid group color tag color")
+                            .border_radius(
+                                BorderRadius::all(1.25).expect("valid group color tag radius"),
+                            ),
+                    );
+            }
+        }
+    };
     Tooltip::new(tooltip)
         .style(tooltip_style)
         .child(
@@ -452,7 +556,7 @@ fn group_header_row(
                 }
                 highlight_for_obs.set_row_rect(super::HighlightTarget::Group(gid), rect);
             })
-            .child(region),
+            .child(row_view),
         )
         .keyed(rctx.key(format!("tab-group-header-{gid}")))
 }
@@ -620,11 +724,12 @@ fn rail_icon_badge(icon: LucideIcon, fg: Color, tokens: &ProductTokens) -> Badge
 
 fn tab_row_tooltip(
     title: &str,
+    pinned: bool,
     program_status: Option<ProgramStatusKind>,
     command_status: Option<CommandStatus>,
     command_duration_ms: Option<u64>,
 ) -> String {
-    match (program_status, command_status, command_duration_ms) {
+    let base = match (program_status, command_status, command_duration_ms) {
         (None, Some(CommandStatus::Finished(Some(code))), Some(ms)) if code != 0 => {
             format!("{title} (exit {code} · {})", format_command_duration(ms))
         }
@@ -635,6 +740,11 @@ fn tab_row_tooltip(
             format!("{title} ({})", format_command_duration(ms))
         }
         _ => title.to_owned(),
+    };
+    if pinned {
+        format!("[Pinned] {base}")
+    } else {
+        base
     }
 }
 
@@ -737,18 +847,29 @@ mod tests {
 
     #[test]
     fn tab_row_tooltip_formats_duration_and_preserves_osc7501() {
-        assert_eq!(tab_row_tooltip("pwsh", None, None, None), "pwsh");
+        assert_eq!(tab_row_tooltip("pwsh", false, None, None, None), "pwsh");
         assert_eq!(
-            tab_row_tooltip("pwsh", None, Some(CommandStatus::Running), Some(500)),
-            "pwsh"
+            tab_row_tooltip("pwsh", true, None, None, None),
+            "[Pinned] pwsh"
         );
         assert_eq!(
-            tab_row_tooltip("pwsh", None, Some(CommandStatus::Finished(Some(0))), None),
+            tab_row_tooltip("pwsh", false, None, Some(CommandStatus::Running), Some(500)),
             "pwsh"
         );
         assert_eq!(
             tab_row_tooltip(
                 "pwsh",
+                false,
+                None,
+                Some(CommandStatus::Finished(Some(0))),
+                None
+            ),
+            "pwsh"
+        );
+        assert_eq!(
+            tab_row_tooltip(
+                "pwsh",
+                false,
                 None,
                 Some(CommandStatus::Finished(Some(0))),
                 Some(0)
@@ -756,30 +877,74 @@ mod tests {
             "pwsh (<1ms)"
         );
         assert_eq!(
-            tab_row_tooltip("pwsh", None, Some(CommandStatus::Finished(None)), Some(42)),
+            tab_row_tooltip(
+                "pwsh",
+                false,
+                None,
+                Some(CommandStatus::Finished(None)),
+                Some(42)
+            ),
             "pwsh (42ms)"
         );
         assert_eq!(
-            tab_row_tooltip("pwsh", None, Some(CommandStatus::Finished(Some(2))), None),
+            tab_row_tooltip(
+                "pwsh",
+                false,
+                None,
+                Some(CommandStatus::Finished(Some(2))),
+                None
+            ),
             "pwsh (exit 2)"
         );
         assert_eq!(
             tab_row_tooltip(
                 "pwsh",
+                true,
                 None,
                 Some(CommandStatus::Finished(Some(2))),
                 Some(1_250)
             ),
-            "pwsh (exit 2 · 1.3s)"
+            "[Pinned] pwsh (exit 2 · 1.3s)"
         );
         assert_eq!(
             tab_row_tooltip(
                 "pwsh",
+                false,
                 Some(ProgramStatusKind::WaitingInput),
                 Some(CommandStatus::Finished(Some(2))),
                 Some(1_250)
             ),
             "pwsh"
         );
+    }
+
+    #[test]
+    fn preset_tab_color_tags_are_distinct_across_chrome_modes() {
+        use harbor_app::tab_model::TabColorTag;
+        use harbor_app::workspace::ResolvedAppearance;
+
+        for preset in [
+            ResolvedAppearancePreset::Dark,
+            ResolvedAppearancePreset::Light,
+            ResolvedAppearancePreset::HighContrast,
+        ] {
+            let tokens = ProductTokens::resolve(ResolvedAppearance {
+                preset,
+                reduced_transparency: false,
+                reduced_motion: false,
+                window_active: true,
+                software_renderer: false,
+            });
+            let mut seen = Vec::new();
+            for tag in TabColorTag::ALL {
+                let c = tokens.tab_color_tag(tag);
+                assert!(c.r.is_finite() && c.g.is_finite() && c.b.is_finite() && c.a == 1.0);
+                assert!(
+                    !seen.contains(&c),
+                    "duplicate tag color for {preset:?} {tag:?}"
+                );
+                seen.push(c);
+            }
+        }
     }
 }

@@ -18,7 +18,7 @@ pub(crate) use theme::{overlay_row_decoration, overlay_row_fill, theme_for};
 pub(crate) use tokens::{BUTTON_HEIGHT, BUTTON_HORIZONTAL_PADDING, BUTTON_PILL_RADIUS};
 pub(crate) use tokens::{
     FIELD_GAP, INPUT_PADDING, INPUT_RADIUS, LABEL_GAP, PANEL_PADDING, PANEL_RADIUS, ProductTokens,
-    SECTION_GAP, TERMINAL_RADIUS, TOOLTIP_RADIUS,
+    RAIL_ROW_RADIUS, SECTION_GAP, TERMINAL_RADIUS, TOOLTIP_RADIUS,
 };
 
 #[cfg(test)]

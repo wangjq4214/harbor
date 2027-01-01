@@ -79,6 +79,7 @@ impl WorkspaceTopology {
                 id: group.id,
                 name: group.name,
                 default_directory: group.default_directory,
+                color_tag: group.color_tag,
                 collapsed: group.collapsed,
                 persistent: true,
             });
@@ -284,9 +285,65 @@ impl WorkspaceTopology {
         self.normalize_tab_order();
     }
 
+    pub(super) fn set_tab_pinned(&mut self, tab_id: TabIdDto, pinned: bool) -> bool {
+        let Some(pos) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return false;
+        };
+        if self.tabs[pos].pinned == pinned {
+            return false;
+        }
+        let group_id = self.tabs[pos].group_id;
+        self.tabs[pos].pinned = pinned;
+
+        match group_id {
+            Some(gid) => {
+                let mut tab = self.tabs.remove(pos);
+                tab.pinned = pinned;
+                // Both pinning (end of pinned zone) and unpinning (start of unpinned zone)
+                // place the tab right after the last pinned member in this group.
+                let insert_at = self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| t.group_id == Some(gid) && t.pinned)
+                    .map(|(i, _)| i + 1)
+                    .next_back()
+                    .or_else(|| self.tabs.iter().position(|t| t.group_id == Some(gid)))
+                    .unwrap_or(self.tabs.len());
+                self.tabs.insert(insert_at, tab);
+            }
+            None => {
+                self.rail_order
+                    .retain(|item| *item != RailItemDto::Tab(tab_id));
+                let pinned_count = self
+                    .rail_order
+                    .iter()
+                    .take_while(|item| {
+                        matches!(
+                            item,
+                            RailItemDto::Tab(tid)
+                                if self
+                                    .tabs
+                                    .iter()
+                                    .any(|t| t.id == *tid && t.group_id.is_none() && t.pinned)
+                        )
+                    })
+                    .count();
+                // Both pinning (end of pinned zone) and unpinning (start of unpinned zone)
+                // place the tab right after the current pinned ungrouped prefix.
+                self.rail_order
+                    .insert(pinned_count, RailItemDto::Tab(tab_id));
+            }
+        }
+        self.normalize_tab_order();
+        true
+    }
+
     pub(super) fn normalize_tab_order(&mut self) {
         let mut remaining_tabs = std::mem::take(&mut self.tabs);
         let mut remaining_groups = std::mem::take(&mut self.groups);
+        let mut ordered_pinned_tabs = Vec::new();
+        let mut ordered_pinned_rail = Vec::new();
         let mut ordered_tabs = Vec::with_capacity(remaining_tabs.len());
         let mut ordered_groups = Vec::with_capacity(remaining_groups.len());
         let mut cleaned_rail = Vec::with_capacity(self.rail_order.len());
@@ -298,22 +355,37 @@ impl WorkspaceTopology {
                         .iter()
                         .position(|t| t.id == tid && t.group_id.is_none())
                     {
-                        ordered_tabs.push(remaining_tabs.remove(pos));
-                        cleaned_rail.push(RailItemDto::Tab(tid));
+                        let tab = remaining_tabs.remove(pos);
+                        if tab.pinned {
+                            ordered_pinned_tabs.push(tab);
+                            ordered_pinned_rail.push(RailItemDto::Tab(tid));
+                        } else {
+                            ordered_tabs.push(tab);
+                            cleaned_rail.push(RailItemDto::Tab(tid));
+                        }
                     }
                 }
                 RailItemDto::Group(gid) => {
                     if let Some(gpos) = remaining_groups.iter().position(|g| g.id == gid) {
                         ordered_groups.push(remaining_groups.remove(gpos));
                         cleaned_rail.push(RailItemDto::Group(gid));
+                        let mut group_pinned = Vec::new();
+                        let mut group_unpinned = Vec::new();
                         let mut i = 0;
                         while i < remaining_tabs.len() {
                             if remaining_tabs[i].group_id == Some(gid) {
-                                ordered_tabs.push(remaining_tabs.remove(i));
+                                let tab = remaining_tabs.remove(i);
+                                if tab.pinned {
+                                    group_pinned.push(tab);
+                                } else {
+                                    group_unpinned.push(tab);
+                                }
                             } else {
                                 i += 1;
                             }
                         }
+                        ordered_tabs.extend(group_pinned);
+                        ordered_tabs.extend(group_unpinned);
                     }
                 }
             }
@@ -323,25 +395,41 @@ impl WorkspaceTopology {
             let gid = group.id;
             ordered_groups.push(group);
             cleaned_rail.push(RailItemDto::Group(gid));
+            let mut group_pinned = Vec::new();
+            let mut group_unpinned = Vec::new();
             let mut i = 0;
             while i < remaining_tabs.len() {
                 if remaining_tabs[i].group_id == Some(gid) {
-                    ordered_tabs.push(remaining_tabs.remove(i));
+                    let tab = remaining_tabs.remove(i);
+                    if tab.pinned {
+                        group_pinned.push(tab);
+                    } else {
+                        group_unpinned.push(tab);
+                    }
                 } else {
                     i += 1;
                 }
             }
+            ordered_tabs.extend(group_pinned);
+            ordered_tabs.extend(group_unpinned);
         }
 
         for mut tab in remaining_tabs {
             tab.group_id = None;
-            cleaned_rail.push(RailItemDto::Tab(tab.id));
-            ordered_tabs.push(tab);
+            if tab.pinned {
+                ordered_pinned_rail.push(RailItemDto::Tab(tab.id));
+                ordered_pinned_tabs.push(tab);
+            } else {
+                cleaned_rail.push(RailItemDto::Tab(tab.id));
+                ordered_tabs.push(tab);
+            }
         }
 
-        self.tabs = ordered_tabs;
+        ordered_pinned_tabs.extend(ordered_tabs);
+        ordered_pinned_rail.extend(cleaned_rail);
+        self.tabs = ordered_pinned_tabs;
         self.groups = ordered_groups;
-        self.rail_order = cleaned_rail;
+        self.rail_order = ordered_pinned_rail;
     }
 
     pub(super) fn active_multi_pane_unmaximized_mut(
@@ -397,6 +485,7 @@ impl WorkspaceTopology {
             id: gid,
             name: inferred_name,
             default_directory: inferred_dir,
+            color_tag: None,
             collapsed: false,
             persistent: false,
         });
@@ -429,7 +518,9 @@ impl WorkspaceTopology {
         let mut dragged_entry = self.tabs.remove(dragged_pos);
 
         target_entry.group_id = Some(gid);
+        target_entry.color_tag = None;
         dragged_entry.group_id = Some(gid);
+        dragged_entry.color_tag = None;
         self.tabs.push(target_entry);
         self.tabs.push(dragged_entry);
         self.normalize_tab_order();

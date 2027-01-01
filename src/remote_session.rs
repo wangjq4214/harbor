@@ -21,10 +21,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
+use harbor_app::command::AppCommand;
 use harbor_app::workspace::WorkspaceUiController;
 use harbor_config::UiFontSettings;
 use harbor_ipc::endpoint::PipeEndpoint;
-use harbor_ipc::protocol::{ClientMessage, SessionIdDto};
+use harbor_ipc::protocol::{ClientMessage, SessionIdDto, TabIdDto};
 use harbor_widget::effects::ControlFlowEffect;
 use harbor_widget::prelude::FocusHandle;
 use harbor_widget::winit::{SharedGpu, WinitWindowHost};
@@ -164,6 +165,12 @@ enum PendingConfirmation {
         ui_generation: u64,
         server_generation: u64,
     },
+    ClosePinnedTab {
+        generation: u64,
+        tab_id: TabIdDto,
+        from_palette: bool,
+        command: AppCommand,
+    },
 }
 
 impl PendingConfirmation {
@@ -171,6 +178,7 @@ impl PendingConfirmation {
         match self {
             Self::Paste { generation, .. } => *generation,
             Self::Update { ui_generation, .. } => *ui_generation,
+            Self::ClosePinnedTab { generation, .. } => *generation,
         }
     }
 }
@@ -217,6 +225,22 @@ impl ConfirmationState {
         self.pending = Some(PendingConfirmation::Update {
             ui_generation,
             server_generation,
+        });
+    }
+
+    fn open_close_pinned_tab(
+        &mut self,
+        generation: u64,
+        tab_id: TabIdDto,
+        from_palette: bool,
+        command: AppCommand,
+    ) {
+        self.input_gate.store(true, Ordering::Release);
+        self.pending = Some(PendingConfirmation::ClosePinnedTab {
+            generation,
+            tab_id,
+            from_palette,
+            command,
         });
     }
 

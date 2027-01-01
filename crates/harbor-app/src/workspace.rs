@@ -16,6 +16,7 @@ mod palette;
 pub(crate) mod quick_save;
 mod search_bar;
 mod tab_groups;
+mod tab_popups;
 pub use appearance::{
     AppearanceSessionOverride, ResolvedAppearance, ResolvedAppearancePreset,
     SystemAppearanceSignals,
@@ -36,6 +37,7 @@ use std::sync::Arc;
 pub use tab_groups::{
     GroupContextMenuState, GroupEditorMode, GroupEditorState, GroupEditorSubmission,
 };
+pub use tab_popups::{TabContextMenuState, TabRenameState};
 
 /// Remote server-driven tab state and pane layout snapshot published to the workspace UI.
 pub struct RemotePanesSync<'a> {
