@@ -199,7 +199,7 @@ impl GlassRegion {
                 let valid = override_recipe.validate().ok()?;
                 (
                     valid,
-                    crate::glass::tone_matrix(&valid, effective_dark),
+                    crate::glass::tone_matrix(&valid),
                     crate::glass::bleed_matrix_for_darkness(&valid, effective_darkness),
                     crate::glass::outset(&valid, scale),
                     crate::glass::reach(&valid, scale),
@@ -224,7 +224,7 @@ impl GlassRegion {
                 );
                 (
                     blended,
-                    crate::glass::tone_matrix(&blended, effective_dark),
+                    crate::glass::tone_matrix(&blended),
                     crate::glass::bleed_matrix_for_darkness(&blended, effective_darkness),
                     crate::glass::outset(&blended, scale),
                     crate::glass::reach(&blended, scale),
@@ -233,10 +233,7 @@ impl GlassRegion {
         };
         let extra_outset = crate::glass::extra_outset_for_effects(safe_melt, safe_soft);
         if extra_outset > 0.0 {
-            out.top += extra_outset;
-            out.right += extra_outset;
-            out.bottom += extra_outset;
-            out.left += extra_outset;
+            out = out.expand_uniform(extra_outset);
             reach_dp = (reach_dp + extra_outset).min(128.0);
         }
         let default_luma = 0.8 - 0.6 * effective_darkness;

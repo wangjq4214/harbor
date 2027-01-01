@@ -260,13 +260,13 @@ impl ActiveSession {
     }
 
     fn sync_appearance(&mut self) {
-        let resolved = self.remote.workspace_ui.resolved_appearance();
+        let resolved = self.remote.resolved_appearance();
         let effective_backdrop = self
             .backdrop_controller
             .reconcile_appearance(self.main_host.window(), resolved);
         self.main_host.set_surface_compositing(effective_backdrop);
         self.remote.set_backdrop_available(effective_backdrop);
-        self.remote.workspace_ui.set_backdrop(
+        self.remote.set_backdrop(
             effective_backdrop,
             backdrop_style_for_appearance(resolved).fallback,
         );
@@ -274,7 +274,7 @@ impl ActiveSession {
     }
 
     fn reconcile_appearance_if_changed(&mut self) -> bool {
-        let resolved = self.remote.workspace_ui.resolved_appearance();
+        let resolved = self.remote.resolved_appearance();
         if self.last_reconciled_appearance == Some(resolved) {
             return false;
         }
@@ -296,7 +296,7 @@ impl ActiveSession {
             Ok((warnings, _outcome)) => {
                 self.last_reconciled_ui_fonts = Some(next);
                 if notify && !warnings.is_empty() {
-                    self.remote.workspace_ui.publish_configuration_notice(
+                    self.remote.publish_configuration_notice(
                         harbor_app::overlay::notifications::ConfigurationNoticeSource::Resource,
                         Some(warnings.join("; ")),
                     );
@@ -307,7 +307,7 @@ impl ActiveSession {
                 tracing::warn!(%error, "failed to load configured UI fonts");
                 self.last_reconciled_ui_fonts = Some(next);
                 if notify {
-                    self.remote.workspace_ui.publish_configuration_notice(
+                    self.remote.publish_configuration_notice(
                         harbor_app::overlay::notifications::ConfigurationNoticeSource::Resource,
                         Some(format!("failed to load UI fonts: {error}")),
                     );
@@ -324,7 +324,6 @@ impl ActiveSession {
     ) {
         if self
             .remote
-            .workspace_ui
             .publish_system_appearance(query_system_appearance())
         {
             let _ = self.reconcile_appearance_if_changed();
@@ -355,7 +354,7 @@ impl ActiveSession {
                     Ok(path) => format!("Diagnostics exported to {}", path.display()),
                     Err(error) => format!("Export diagnostics failed: {error}"),
                 };
-                self.remote.workspace_ui.publish_configuration_notice(
+                self.remote.publish_configuration_notice(
                     harbor_app::overlay::notifications::ConfigurationNoticeSource::Command,
                     Some(message),
                 );
@@ -387,7 +386,7 @@ impl ActiveSession {
             #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
             AppEvent::WidgetHostWork(work) => {
                 merge_wait(&mut wait, self.main_host.handle_hmr_work(work).wait);
-                let focus = self.remote.workspace_ui.terminal_focus();
+                let focus = self.remote.terminal_focus();
                 merge_wait(&mut wait, self.main_host.request_focus(&focus).wait);
                 if let Some(deadline) = self.remote.sync_pane_allocations(&mut self.main_host) {
                     merge_wait(&mut wait, Some(ControlFlowEffect::WaitUntil(deadline)));
@@ -414,38 +413,8 @@ impl ActiveSession {
             combined_flow = combined_flow.arbitrate(ControlFlowEffect::WaitUntil(deadline));
         }
 
-        let (search_busy_changed, search_deadline) = self.remote.advance_timers(now);
-        self.arbitrate_timed_work(&mut combined_flow, search_busy_changed, search_deadline);
-
-        let (notices_expired, notice_deadline) =
-            self.remote.workspace_ui.advance_notifications(now);
-        self.arbitrate_timed_work(&mut combined_flow, notices_expired, notice_deadline);
-
-        let (drag_changed, drag_deadline) = self.remote.workspace_ui.advance_tab_drag(now);
-        self.arbitrate_timed_work(&mut combined_flow, drag_changed, drag_deadline);
-
-        let (rail_hover_changed, rail_hover_deadline) =
-            self.remote.workspace_ui.advance_rail_hover(now);
-        self.arbitrate_timed_work(&mut combined_flow, rail_hover_changed, rail_hover_deadline);
-
-        let (scratchpad_idle_changed, scratchpad_idle_deadline) =
-            self.remote.workspace_ui.scratchpad().advance_idle(now);
-        if scratchpad_idle_changed {
-            self.remote.sync_renderer_visibility(&self.main_host);
-        }
-        self.arbitrate_timed_work(
-            &mut combined_flow,
-            scratchpad_idle_changed,
-            scratchpad_idle_deadline,
-        );
-
-        const IDLE_WARP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-        let _ = self.remote.trim_idle_text_resources(now, IDLE_WARP_TIMEOUT);
-        if let Some(deadline) = self.remote.idle_text_resource_deadline(IDLE_WARP_TIMEOUT) {
-            combined_flow = combined_flow.arbitrate(ControlFlowEffect::WaitUntil(deadline));
-        }
-
-        self.remote.flush_pending_file_drop();
+        let (idle_changed, idle_deadline) = self.remote.advance_idle(now, &self.main_host);
+        self.arbitrate_timed_work(&mut combined_flow, idle_changed, idle_deadline);
 
         if let Some(deadline) = self.startup_retry_deadline {
             let due = now >= deadline;
@@ -566,24 +535,9 @@ impl ActiveSession {
             return;
         }
         if let Some(focused) = focus_changed {
-            if !focused && self.remote.clear_file_drop_highlight() {
-                merge_wait(&mut wait, self.main_host.request_frame().wait);
-            }
-            self.remote.workspace_ui.set_window_active(focused);
-            self.remote.set_window_focused(focused);
+            self.remote
+                .handle_window_focus(focused, &mut self.main_host, &mut wait);
             self.sync_appearance();
-            merge_wait(&mut wait, self.main_host.request_frame().wait);
-            if !focused
-                && (self.remote.workspace_ui.cancel_palette()
-                    || self.remote.cancel_quick_save_on_focus_loss())
-            {
-                merge_wait(
-                    &mut wait,
-                    self.main_host
-                        .request_focus(&self.remote.workspace_ui.terminal_focus())
-                        .wait,
-                );
-            }
         }
         if theme_changed {
             self.handle_system_appearance_change(&mut wait, false);
@@ -811,23 +765,12 @@ impl Shell {
                 )?;
                 let is_software_renderer =
                     context.shared_gpu().adapter_info().device_type == wgpu::DeviceType::Cpu;
-                remote
-                    .workspace_ui
-                    .set_software_renderer(is_software_renderer);
-                remote
-                    .workspace_ui
-                    .publish_system_appearance(query_system_appearance());
+                remote.set_software_renderer(is_software_renderer);
+                remote.publish_system_appearance(query_system_appearance());
                 context.window().set_title(&remote.active_window_title());
-                let resolved = remote.workspace_ui.resolved_appearance();
-                let effective_backdrop =
-                    context.backdrop_available() && !resolved.opaque_surfaces();
-                let effective_fallback = backdrop_style_for_appearance(resolved).fallback;
-                remote
-                    .workspace_ui
-                    .set_backdrop(effective_backdrop, effective_fallback);
 
                 let root_inputs =
-                    MainWindowRootInputs::new(remote.workspace_ui.clone(), keybindings);
+                    MainWindowRootInputs::new(remote.workspace_ui_handle(), keybindings);
                 #[cfg(all(feature = "widget-hot-reload", target_os = "windows", debug_assertions))]
                 {
                     *bootstrap_hmr_inputs.borrow_mut() = Some(root_inputs.clone());
@@ -865,7 +808,7 @@ impl Shell {
         session.sync_taskbar_progress();
 
         let mut wait = None;
-        let focus = session.remote.workspace_ui.terminal_focus();
+        let focus = session.remote.terminal_focus();
         merge_wait(&mut wait, session.main_host.request_focus(&focus).wait);
         session.remote.sync_pane_allocations(&mut session.main_host);
         let frame_outcome = session.main_host.present_now();

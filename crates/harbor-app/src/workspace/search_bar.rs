@@ -33,15 +33,84 @@ impl SearchScope {
     }
 }
 
+/// Shared search input, status, and matching option state embedded by both
+/// the main workspace search bar and the floating scratchpad search bar.
 #[derive(Clone)]
-pub struct SearchUiState {
-    pub source: crate::tab_model::SessionId,
+pub struct SearchSessionState {
     pub input: TextEditingController,
     pub status: String,
     pub case_sensitive: bool,
     pub regex: bool,
+}
+
+impl Default for SearchSessionState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SearchSessionState {
+    pub fn new() -> Self {
+        Self {
+            input: TextEditingController::with_acceptance("", |text| {
+                text.len() <= harbor_terminal::search::MAX_QUERY_BYTES
+            }),
+            status: "No Result".into(),
+            case_sensitive: true,
+            regex: false,
+        }
+    }
+
+    pub fn reset_text(&self) {
+        self.input.set_text("");
+    }
+
+    pub fn options(&self) -> harbor_terminal::search::SearchOptions {
+        harbor_terminal::search::SearchOptions {
+            case_sensitive: self.case_sensitive,
+            regex: self.regex,
+        }
+    }
+
+    pub fn toggle_case_sensitive(&mut self) -> bool {
+        self.case_sensitive = !self.case_sensitive;
+        self.case_sensitive
+    }
+
+    pub fn toggle_regex(&mut self) -> bool {
+        self.regex = !self.regex;
+        self.regex
+    }
+
+    pub fn set_status(&mut self, status: &str) -> bool {
+        if self.status == status {
+            return false;
+        }
+        self.status = status.into();
+        true
+    }
+}
+
+#[derive(Clone)]
+pub struct SearchUiState {
+    pub source: crate::tab_model::SessionId,
+    pub session: SearchSessionState,
     pub scope: SearchScope,
     pub focus: FocusHandle,
+}
+
+impl std::ops::Deref for SearchUiState {
+    type Target = SearchSessionState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.session
+    }
+}
+
+impl std::ops::DerefMut for SearchUiState {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.session
+    }
 }
 
 impl crate::overlay::popups::Popup for SearchUiState {
@@ -52,7 +121,7 @@ impl crate::overlay::popups::Popup for SearchUiState {
         self.focus
     }
     fn close(&self) {
-        self.input.set_text("");
+        self.session.reset_text();
     }
     fn notification_inset(&self) -> f32 {
         SEARCH_PANEL_HEIGHT + SEARCH_PANEL_INSET
@@ -71,12 +140,7 @@ impl WorkspaceUiController {
             |state| {
                 state.popups.open(|_| SearchUiState {
                     source,
-                    input: TextEditingController::with_acceptance("", |text| {
-                        text.len() <= harbor_terminal::search::MAX_QUERY_BYTES
-                    }),
-                    status: "No Result".into(),
-                    case_sensitive: true,
-                    regex: false,
+                    session: SearchSessionState::new(),
                     scope: SearchScope::CurrentPane,
                     focus: self.search_focus,
                 });
@@ -96,7 +160,7 @@ impl WorkspaceUiController {
     pub fn search_query(&self) -> Option<(crate::tab_model::SessionId, String)> {
         let state = self.store.state().read();
         let search = state.popups.get::<SearchUiState>()?;
-        Some((search.source, search.input.text()))
+        Some((search.source, search.session.input.text()))
     }
 
     pub fn sync_search_source(&self, active: Option<crate::tab_model::SessionId>) {
@@ -130,13 +194,7 @@ impl WorkspaceUiController {
     pub fn search_options(&self) -> Option<(harbor_terminal::search::SearchOptions, SearchScope)> {
         let state = self.store.state().read();
         let search = state.popups.get::<SearchUiState>()?;
-        Some((
-            harbor_terminal::search::SearchOptions {
-                case_sensitive: search.case_sensitive,
-                regex: search.regex,
-            },
-            search.scope,
-        ))
+        Some((search.session.options(), search.scope))
     }
 
     fn update_search<R>(&self, f: impl FnOnce(&mut SearchUiState) -> R) -> Option<R> {
@@ -154,17 +212,11 @@ impl WorkspaceUiController {
     }
 
     pub fn toggle_search_case_sensitive(&self) -> Option<bool> {
-        self.update_search(|search| {
-            search.case_sensitive = !search.case_sensitive;
-            search.case_sensitive
-        })
+        self.update_search(|search| search.session.toggle_case_sensitive())
     }
 
     pub fn toggle_search_regex(&self) -> Option<bool> {
-        self.update_search(|search| {
-            search.regex = !search.regex;
-            search.regex
-        })
+        self.update_search(|search| search.session.toggle_regex())
     }
 
     pub fn cycle_search_scope(&self) -> Option<SearchScope> {
@@ -180,14 +232,31 @@ impl WorkspaceUiController {
                 state
                     .popups
                     .get::<SearchUiState>()
-                    .is_some_and(|search| search.status != status)
+                    .is_some_and(|search| search.session.status != status)
             },
             |state| {
-                state
-                    .popups
-                    .update::<SearchUiState>(|search| search.status = status.into());
+                state.popups.update::<SearchUiState>(|search| {
+                    let _ = search.session.set_status(status);
+                });
                 true
             },
         );
+    }
+
+    /// Handles search input changes inside the controller so presentation layers
+    /// remain declarative. Returns `false` if the search generation is stale.
+    pub fn on_search_input_changed(&self, is_scratchpad: bool, generation: u64) -> bool {
+        if is_scratchpad {
+            if !self.scratchpad().is_search_generation_current(generation) {
+                return false;
+            }
+            self.scratchpad().publish_search_status("No Result");
+        } else {
+            if !self.is_popup_generation_current(generation) {
+                return false;
+            }
+            self.publish_search_status("No Result");
+        }
+        true
     }
 }

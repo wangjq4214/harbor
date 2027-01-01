@@ -10,8 +10,7 @@ use harbor_pty::ShellCommand;
 use harbor_terminal::TerminalSize;
 
 use super::pane_tree::{
-    apply_layout_preset, dock_pane, preset_supports_pane_count, resize_split_direction,
-    select_directional_pane, set_split_ratio,
+    apply_layout_preset, dock_pane, preset_supports_pane_count, select_directional_pane,
 };
 use super::{DEFAULT_COLS, DEFAULT_ROWS, ServerTab, ServerWorkspace};
 use crate::runtime::ServerControl;
@@ -97,28 +96,10 @@ impl ServerWorkspace {
         action: PaneActionDto,
         wake_tx: &mpsc::Sender<ServerControl>,
     ) -> Result<(bool, bool)> {
-        let is_broadcast_toggle = matches!(action, PaneActionDto::ToggleBroadcastInput);
-        let is_close = matches!(action, PaneActionDto::Close | PaneActionDto::ClosePane(_));
-        let is_split = matches!(
-            action,
-            PaneActionDto::SplitHorizontal | PaneActionDto::SplitVertical
-        );
-        let (changed, last_closed) = self.execute_pane_action_inner(action, wake_tx)?;
-        if changed && !is_broadcast_toggle && !is_close && !is_split {
-            self.mark_workspace_state_dirty(Instant::now());
-        }
-        Ok((changed, last_closed))
-    }
-
-    fn execute_pane_action_inner(
-        &mut self,
-        action: PaneActionDto,
-        wake_tx: &mpsc::Sender<ServerControl>,
-    ) -> Result<(bool, bool)> {
         let Some(active_id) = self.topology.active_tab else {
             return Ok((false, false));
         };
-        match action {
+        let (mutation, last_closed) = match action {
             PaneActionDto::SplitHorizontal | PaneActionDto::SplitVertical => {
                 let axis = match action {
                     PaneActionDto::SplitHorizontal => SplitAxisDto::Horizontal,
@@ -150,7 +131,11 @@ impl ServerWorkspace {
                 self.split_active_pane_with_profile(
                     active_id, axis, &cmd, profile_id, size, wake_tx,
                 )?;
-                Ok((true, false))
+                // `split_active_pane_with_profile` already marks workspace state dirty.
+                (
+                    super::topology_state::TopologyMutation::changed_transient(),
+                    false,
+                )
             }
             PaneActionDto::Close => {
                 let Some(session_id) = self
@@ -163,7 +148,21 @@ impl ServerWorkspace {
                     return Ok((false, false));
                 };
                 let (removed, last_closed) = self.remove_session_pane(session_id);
-                Ok((removed, last_closed))
+                return Ok((removed, last_closed));
+            }
+            PaneActionDto::ClosePane(pane_id) => {
+                let Some(session_id) = self
+                    .topology
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == active_id)
+                    .and_then(|t| t.panes.iter().find(|p| p.id == pane_id))
+                    .map(|p| p.session_id)
+                else {
+                    return Ok((false, false));
+                };
+                let (removed, last_closed) = self.remove_session_pane(session_id);
+                return Ok((removed, last_closed));
             }
             PaneActionDto::Next | PaneActionDto::Previous => {
                 let Some((tab, _was_maximized)) =
@@ -184,61 +183,40 @@ impl ServerWorkspace {
                     cur - 1
                 };
                 tab.focused_pane = tab.panes[next].id;
-                let sid = tab.panes[next].session_id;
-                if let Some(session) = self.sessions.get_mut(&sid) {
-                    session.clear_attention();
-                }
-                Ok((true, false))
+                (
+                    super::topology_state::TopologyMutation {
+                        changed: true,
+                        dirty_workspace_state: true,
+                        sync_persisted_groups: false,
+                        newly_focused_session: Some(tab.panes[next].session_id),
+                    },
+                    false,
+                )
             }
             PaneActionDto::Maximize => {
                 let Some(tab) = self.topology.tabs.iter_mut().find(|t| t.id == active_id) else {
                     return Ok((false, false));
                 };
-                if tab.panes.len() <= 1 {
-                    return Ok((false, false));
-                }
-                tab.maximized_pane = if tab.maximized_pane.is_some() {
-                    None
-                } else {
-                    Some(tab.focused_pane)
-                };
-                tab.clear_broadcast_if_single_or_maximized();
-                Ok((true, false))
+                let changed = tab.toggle_maximize();
+                (
+                    super::topology_state::TopologyMutation::changed_if_dirty(changed),
+                    false,
+                )
             }
             PaneActionDto::MaximizePane(pane_id) => {
                 let Some(tab) = self.topology.tabs.iter_mut().find(|t| t.id == active_id) else {
                     return Ok((false, false));
                 };
-                if tab.panes.len() <= 1 || !tab.panes.iter().any(|p| p.id == pane_id) {
-                    return Ok((false, false));
-                }
-                if tab.maximized_pane == Some(pane_id) {
-                    tab.maximized_pane = None;
-                } else {
-                    tab.focused_pane = pane_id;
-                    tab.maximized_pane = Some(pane_id);
-                    if let Some(sid) = tab.focused_session_id()
-                        && let Some(session) = self.sessions.get_mut(&sid)
-                    {
-                        session.clear_attention();
-                    }
-                }
-                tab.clear_broadcast_if_single_or_maximized();
-                Ok((true, false))
-            }
-            PaneActionDto::ClosePane(pane_id) => {
-                let Some(session_id) = self
-                    .topology
-                    .tabs
-                    .iter()
-                    .find(|t| t.id == active_id)
-                    .and_then(|t| t.panes.iter().find(|p| p.id == pane_id))
-                    .map(|p| p.session_id)
-                else {
-                    return Ok((false, false));
-                };
-                let (removed, last_closed) = self.remove_session_pane(session_id);
-                Ok((removed, last_closed))
+                let (changed, newly_focused_session) = tab.maximize_pane(pane_id);
+                (
+                    super::topology_state::TopologyMutation {
+                        changed,
+                        dirty_workspace_state: changed,
+                        sync_persisted_groups: false,
+                        newly_focused_session,
+                    },
+                    false,
+                )
             }
             PaneActionDto::FocusDirection(dir) => {
                 let Some((tab, was_maximized)) =
@@ -248,18 +226,35 @@ impl ServerWorkspace {
                 };
                 let Some(next_pane) = select_directional_pane(&tab.tree, tab.focused_pane, dir)
                 else {
-                    return Ok((was_maximized, false));
+                    return Ok((
+                        self.apply_topology_mutation(
+                            super::topology_state::TopologyMutation::changed_if_dirty(
+                                was_maximized,
+                            ),
+                        ),
+                        false,
+                    ));
                 };
                 if next_pane == tab.focused_pane {
-                    return Ok((was_maximized, false));
+                    return Ok((
+                        self.apply_topology_mutation(
+                            super::topology_state::TopologyMutation::changed_if_dirty(
+                                was_maximized,
+                            ),
+                        ),
+                        false,
+                    ));
                 }
                 tab.focused_pane = next_pane;
-                if let Some(sid) = tab.focused_session_id()
-                    && let Some(session) = self.sessions.get_mut(&sid)
-                {
-                    session.clear_attention();
-                }
-                Ok((true, false))
+                (
+                    super::topology_state::TopologyMutation {
+                        changed: true,
+                        dirty_workspace_state: true,
+                        sync_persisted_groups: false,
+                        newly_focused_session: tab.focused_session_id(),
+                    },
+                    false,
+                )
             }
             PaneActionDto::ResizeDirection {
                 direction,
@@ -270,27 +265,33 @@ impl ServerWorkspace {
                 else {
                     return Ok((false, false));
                 };
-                let changed = resize_split_direction(
-                    &mut tab.tree,
-                    tab.focused_pane,
-                    direction,
-                    viewport_size,
-                );
-                Ok((changed || was_maximized, false))
+                let changed = tab.resize_split_direction(direction, viewport_size);
+                (
+                    super::topology_state::TopologyMutation::changed_if_dirty(
+                        changed || was_maximized,
+                    ),
+                    false,
+                )
             }
             PaneActionDto::SetSplitRatio { path, ratio } => {
                 let Some(tab) = self.topology.active_multi_pane_unmaximized_mut(active_id) else {
                     return Ok((false, false));
                 };
-                let changed = set_split_ratio(&mut tab.tree, &path, ratio);
-                Ok((changed, false))
+                let changed = tab.set_split_ratio(&path, ratio);
+                (
+                    super::topology_state::TopologyMutation::changed_if_dirty(changed),
+                    false,
+                )
             }
             PaneActionDto::ToggleBroadcastInput => {
                 let Some(tab) = self.topology.active_multi_pane_unmaximized_mut(active_id) else {
                     return Ok((false, false));
                 };
-                tab.broadcast_input = !tab.broadcast_input;
-                Ok((true, false))
+                tab.toggle_broadcast_input();
+                (
+                    super::topology_state::TopologyMutation::changed_transient(),
+                    false,
+                )
             }
             PaneActionDto::Focus(pane_id) => {
                 let Some(tab) = self.topology.tabs.iter_mut().find(|t| t.id == active_id) else {
@@ -305,12 +306,15 @@ impl ServerWorkspace {
                     return Ok((false, false));
                 }
                 tab.focused_pane = pane_id;
-                if let Some(sid) = tab.focused_session_id()
-                    && let Some(session) = self.sessions.get_mut(&sid)
-                {
-                    session.clear_attention();
-                }
-                Ok((true, false))
+                (
+                    super::topology_state::TopologyMutation {
+                        changed: true,
+                        dirty_workspace_state: true,
+                        sync_persisted_groups: false,
+                        newly_focused_session: tab.focused_session_id(),
+                    },
+                    false,
+                )
             }
             PaneActionDto::SwapPanes { source, target } => {
                 if source == target {
@@ -325,7 +329,10 @@ impl ServerWorkspace {
                     return Ok((false, false));
                 }
                 let changed = tab.swap_panes(source, target);
-                Ok((changed, false))
+                (
+                    super::topology_state::TopologyMutation::changed_if_dirty(changed),
+                    false,
+                )
             }
             PaneActionDto::DockPane {
                 source,
@@ -355,7 +362,10 @@ impl ServerWorkspace {
                     return Ok((false, false));
                 };
                 tab.replace_tree(next_tree);
-                Ok((true, false))
+                (
+                    super::topology_state::TopologyMutation::changed_dirty(),
+                    false,
+                )
             }
             PaneActionDto::ApplyLayoutPreset {
                 preset,
@@ -377,90 +387,29 @@ impl ServerWorkspace {
                 if tree_changed {
                     tab.replace_tree(next_tree);
                 }
-                Ok((tree_changed || was_maximized, false))
+                (
+                    super::topology_state::TopologyMutation::changed_if_dirty(
+                        tree_changed || was_maximized,
+                    ),
+                    false,
+                )
             }
             PaneActionDto::DetachPaneToNewTab {
                 pane,
                 group_id,
                 index,
-            } => {
-                if let Some(gid) = group_id
-                    && !self.topology.groups.iter().any(|g| g.id == gid)
-                {
-                    return Ok((false, false));
-                }
-                let Some(source_idx) = self.topology.tabs.iter().position(|t| t.id == active_id)
-                else {
-                    return Ok((false, false));
-                };
-                if self.topology.tabs[source_idx].panes.len() <= 1
-                    || self.topology.tabs[source_idx].maximized_pane.is_some()
-                {
-                    return Ok((false, false));
-                }
-                let Some(moved_pane) = self.topology.tabs[source_idx].remove_pane(pane) else {
-                    return Ok((false, false));
-                };
-                let moved_session_id = moved_pane.session_id;
-
-                let new_tab_id = self.topology.alloc_tab_id();
-                let (_, expanded_persistent) = self.topology.expand_group_if_collapsed(group_id);
-                let new_tab =
-                    ServerTab::single(new_tab_id, group_id, moved_pane.id, moved_session_id);
-                self.topology.insert_tab_at(new_tab, group_id, index);
-                if expanded_persistent {
-                    self.sync_persisted_groups();
-                }
-                self.topology.active_tab = Some(new_tab_id);
-                if let Some(session) = self.sessions.get_mut(&moved_session_id) {
-                    session.clear_attention();
-                }
-                Ok((true, false))
-            }
-            PaneActionDto::MergePaneIntoTab { pane, target_tab } => {
-                if target_tab == active_id {
-                    return Ok((false, false));
-                }
-                let Some(source_idx) = self.topology.tabs.iter().position(|t| t.id == active_id)
-                else {
-                    return Ok((false, false));
-                };
-                let Some(target_idx) = self.topology.tabs.iter().position(|t| t.id == target_tab)
-                else {
-                    return Ok((false, false));
-                };
-                if self.topology.tabs[source_idx].panes.len() <= 1
-                    || self.topology.tabs[source_idx].maximized_pane.is_some()
-                {
-                    return Ok((false, false));
-                }
-                let Some(moved_pane) = self.topology.tabs[source_idx].remove_pane(pane) else {
-                    return Ok((false, false));
-                };
-
-                let target_group = self.topology.tabs[target_idx].group_id;
-                let (_, expanded_persistent) =
-                    self.topology.expand_group_if_collapsed(target_group);
-                let target = &mut self.topology.tabs[target_idx];
-                // Auto-restore target tab if maximized before splitting horizontally beside its focused pane.
-                let anchor = target.focused_pane;
-                target.split_pane(
-                    anchor,
-                    moved_pane.id,
-                    moved_pane.session_id,
-                    SplitAxisDto::Horizontal,
-                );
-
-                if expanded_persistent {
-                    self.sync_persisted_groups();
-                }
-                self.topology.active_tab = Some(target_tab);
-                if let Some(session) = self.sessions.get_mut(&moved_pane.session_id) {
-                    session.clear_attention();
-                }
-                Ok((true, false))
-            }
-        }
+            } => (
+                self.topology
+                    .detach_pane_to_new_tab(active_id, pane, group_id, index),
+                false,
+            ),
+            PaneActionDto::MergePaneIntoTab { pane, target_tab } => (
+                self.topology
+                    .merge_pane_into_tab(active_id, pane, target_tab),
+                false,
+            ),
+        };
+        Ok((self.apply_topology_mutation(mutation), last_closed))
     }
 
     pub fn remove_session_pane(&mut self, session_id: SessionIdDto) -> (bool, bool) {

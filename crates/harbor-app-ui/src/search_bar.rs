@@ -147,22 +147,12 @@ pub(crate) fn search_bar_panel(
         .placeholder("Find…")
         .focus_handle(focus_handle)
         .on_change(move |_| {
-            match dispatch {
-                SearchBarDispatch::Popup { generation } => {
-                    if !changed_ui.is_popup_generation_current(generation) {
-                        return;
-                    }
-                    changed_ui.publish_search_status("No Result");
-                }
-                SearchBarDispatch::Scratchpad { generation } => {
-                    if !changed_ui
-                        .scratchpad()
-                        .is_search_generation_current(generation)
-                    {
-                        return;
-                    }
-                    changed_ui.scratchpad().publish_search_status("No Result");
-                }
+            let (is_scratchpad, generation) = match dispatch {
+                SearchBarDispatch::Popup { generation } => (false, generation),
+                SearchBarDispatch::Scratchpad { generation } => (true, generation),
+            };
+            if !changed_ui.on_search_input_changed(is_scratchpad, generation) {
+                return;
             }
             changed_ui
                 .dispatcher()

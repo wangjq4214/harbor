@@ -173,6 +173,60 @@ impl ServerTab {
         self.clear_broadcast_if_single_or_maximized();
     }
 
+    pub(super) fn resize_split_direction(
+        &mut self,
+        direction: harbor_ipc::protocol::PaneDirectionDto,
+        viewport_size: Option<harbor_ipc::protocol::LogicalSizeDto>,
+    ) -> bool {
+        pane_tree::resize_split_direction(
+            &mut self.tree,
+            self.focused_pane,
+            direction,
+            viewport_size,
+        )
+    }
+
+    pub(super) fn set_split_ratio(
+        &mut self,
+        path: &[harbor_ipc::protocol::SplitBranchDto],
+        ratio: f32,
+    ) -> bool {
+        pane_tree::set_split_ratio(&mut self.tree, path, ratio)
+    }
+
+    pub(super) fn toggle_broadcast_input(&mut self) {
+        self.broadcast_input = !self.broadcast_input;
+    }
+
+    pub(super) fn toggle_maximize(&mut self) -> bool {
+        if self.panes.len() <= 1 {
+            return false;
+        }
+        self.maximized_pane = if self.maximized_pane.is_some() {
+            None
+        } else {
+            Some(self.focused_pane)
+        };
+        self.clear_broadcast_if_single_or_maximized();
+        true
+    }
+
+    pub(super) fn maximize_pane(&mut self, pane_id: PaneIdDto) -> (bool, Option<SessionIdDto>) {
+        if self.panes.len() <= 1 || !self.panes.iter().any(|p| p.id == pane_id) {
+            return (false, None);
+        }
+        let newly_focused = if self.maximized_pane == Some(pane_id) {
+            self.maximized_pane = None;
+            None
+        } else {
+            self.focused_pane = pane_id;
+            self.maximized_pane = Some(pane_id);
+            self.focused_session_id()
+        };
+        self.clear_broadcast_if_single_or_maximized();
+        (true, newly_focused)
+    }
+
     pub(super) fn remove_pane(&mut self, pane_id: PaneIdDto) -> Option<ServerPane> {
         let pane_idx = self.panes.iter().position(|p| p.id == pane_id)?;
         let removed_pane = self.panes.remove(pane_idx);
@@ -243,10 +297,6 @@ struct ServerSession {
 }
 
 impl ServerSession {
-    pub(super) fn window_title(&self) -> String {
-        format!("{} — Harbor", self.title)
-    }
-
     pub(super) fn clear_attention(&mut self) -> bool {
         if self.needs_attention {
             self.needs_attention = false;
@@ -325,8 +375,7 @@ pub struct ServerWorkspace {
     persistence: persistence::PersistenceCoordinator,
     config_diagnostics: Vec<Diagnostic>,
     backdrop_available: bool,
-    search: search::WorkspaceSearch,
-    scratchpad_search: search::WorkspaceSearch,
+    search: search::SearchCoordinator,
     pending_quick_save: Option<crate::profile_save::SaveTransaction>,
     resume: resume::ResumeCoordinator,
     notification_limiter: NotificationRateLimiter,
@@ -364,8 +413,7 @@ impl ServerWorkspace {
             persistence,
             config_diagnostics,
             backdrop_available: false,
-            search: search::WorkspaceSearch::default(),
-            scratchpad_search: search::WorkspaceSearch::default(),
+            search: search::SearchCoordinator::default(),
             pending_quick_save: None,
             resume,
             notification_limiter: NotificationRateLimiter::default(),
@@ -377,6 +425,21 @@ impl ServerWorkspace {
 
     pub fn tab_count(&self) -> usize {
         self.topology.tab_count()
+    }
+
+    fn apply_topology_mutation(&mut self, mutation: topology_state::TopologyMutation) -> bool {
+        if let Some(sid) = mutation.newly_focused_session
+            && let Some(session) = self.sessions.get_mut(&sid)
+        {
+            session.clear_attention();
+        }
+        if mutation.sync_persisted_groups {
+            self.sync_persisted_groups();
+        }
+        if mutation.dirty_workspace_state {
+            self.mark_workspace_state_dirty(Instant::now());
+        }
+        mutation.changed
     }
 
     #[cfg(test)]

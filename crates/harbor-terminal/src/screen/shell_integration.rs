@@ -3,28 +3,16 @@
 use super::{BufferState, Screen};
 use crate::content_anchor::{ContentAnchor, ContentProjection};
 use crate::events::{CommandStatus, ShellIntegrationMarker};
-use crate::model::{Cell, CellAttrs, SelectionBounds, UnderlineStyle};
+use crate::model::{Cell, SelectionBounds};
 use crate::revision::Revision;
 use crate::selection_model::GenPos;
 use crate::types::{
     MAX_STICKY_PROMPT_ROWS, MIN_STICKY_PROMPT_VIEWPORT_ROWS, ScrollbarCommandMark,
     StickyPromptHeader, VisibleCommandDuration,
 };
-use harbor_config::Color;
 
 fn row_is_blank_spacer(cells: &[Cell]) -> bool {
-    cells.iter().all(|cell| {
-        cell.ch == ' '
-            && cell.suffix().is_empty()
-            && !cell.isolated_mark
-            && !cell.wide_continuation
-            && cell.bg == Color::Default
-            && !cell.attrs.contains(CellAttrs::INVERSE)
-            && !cell.attrs.contains(CellAttrs::STRIKETHROUGH)
-            && !cell.attrs.contains(CellAttrs::OVERLINE)
-            && cell.attrs.underline_style() == UnderlineStyle::Off
-            && cell.hyperlink().is_none()
-    })
+    cells.iter().all(Cell::is_visually_blank)
 }
 
 impl Screen {
@@ -100,19 +88,32 @@ impl Screen {
             .scrollbar_mark_targets(&projection)
     }
 
-    pub(crate) fn focus_and_scroll_to_command(&mut self, command_id: u64) -> bool {
+    fn navigate_command(
+        &mut self,
+        f: impl FnOnce(
+            &mut crate::command_tracker::CommandTracker,
+            &ContentProjection,
+            GenPos,
+        ) -> Option<(ContentAnchor, bool)>,
+    ) -> bool {
         if self.active.is_alternate() {
             return false;
         }
         let Ok(projection) = self.content_projection() else {
             return false;
         };
-        let Some((anchor, focus_changed)) = self.active.command_tracker.focus_command(command_id)
+        let live_cursor = self.active.live_cursor_position();
+        let Some((anchor, focus_changed)) =
+            f(&mut self.active.command_tracker, &projection, live_cursor)
         else {
             return false;
         };
         let scrolled = self.scroll_to_command_anchor(&projection, anchor);
         focus_changed || scrolled
+    }
+
+    pub(crate) fn focus_and_scroll_to_command(&mut self, command_id: u64) -> bool {
+        self.navigate_command(|tracker, _, _| tracker.focus_command(command_id))
     }
 
     fn resolve_sticky_prompt_match(&self) -> Option<crate::command_tracker::StickyPromptMatch> {
@@ -131,34 +132,48 @@ impl Screen {
             .resolve_sticky_prompt(&projection, view_top_gen, live_cursor)
     }
 
-    /// Returns the bounded (`<= 2` rows) primary-buffer sticky prompt header, if active.
-    pub(crate) fn sticky_prompt_header(&self) -> Option<StickyPromptHeader> {
-        let matched = self.resolve_sticky_prompt_match()?;
+    fn sticky_prompt_row_range(
+        &self,
+        matched: &crate::command_tracker::StickyPromptMatch,
+    ) -> Option<(u64, usize)> {
         let cols = self.active.normal.cols();
         let mut start_generation = None;
-        let mut rows = Vec::with_capacity(MAX_STICKY_PROMPT_ROWS);
+        let mut row_count = 0usize;
         for generation in matched.prompt_start_gen..=matched.command_last_gen {
             let retained = self.active.normal.retained_row(generation)?;
             if retained.cells.len() != cols {
                 return None;
             }
-            if rows.is_empty() && row_is_blank_spacer(retained.cells) {
+            if row_count == 0 && row_is_blank_spacer(retained.cells) {
                 continue;
             }
             if start_generation.is_none() {
                 start_generation = Some(generation);
             }
-            rows.push(retained.cells.to_vec());
-            if rows.len() >= MAX_STICKY_PROMPT_ROWS {
+            row_count += 1;
+            if row_count >= MAX_STICKY_PROMPT_ROWS {
                 break;
             }
         }
-        if rows.is_empty() {
-            return None;
+        (row_count > 0).then_some((
+            start_generation.unwrap_or(matched.prompt_start_gen),
+            row_count,
+        ))
+    }
+
+    /// Returns the bounded (`<= 2` rows) primary-buffer sticky prompt header, if active.
+    pub(crate) fn sticky_prompt_header(&self) -> Option<StickyPromptHeader> {
+        let matched = self.resolve_sticky_prompt_match()?;
+        let (start_generation, row_count) = self.sticky_prompt_row_range(&matched)?;
+        let cols = self.active.normal.cols();
+        let mut rows = Vec::with_capacity(row_count);
+        for generation in start_generation..start_generation + row_count as u64 {
+            let retained = self.active.normal.retained_row(generation)?;
+            rows.push(retained.cells.to_vec());
         }
         Some(StickyPromptHeader {
             command_id: matched.command_id,
-            start_generation: start_generation.unwrap_or(matched.prompt_start_gen),
+            start_generation,
             cols,
             rows,
             duration_ms: matched.duration_ms,
@@ -169,22 +184,8 @@ impl Screen {
     /// Returns `(command_id, row_count)` for hit-testing the active sticky prompt header.
     pub(crate) fn sticky_prompt_target(&self) -> Option<(u64, usize)> {
         let matched = self.resolve_sticky_prompt_match()?;
-        let cols = self.active.normal.cols();
-        let mut row_count = 0usize;
-        for generation in matched.prompt_start_gen..=matched.command_last_gen {
-            let retained = self.active.normal.retained_row(generation)?;
-            if retained.cells.len() != cols {
-                return None;
-            }
-            if row_count == 0 && row_is_blank_spacer(retained.cells) {
-                continue;
-            }
-            row_count += 1;
-            if row_count >= MAX_STICKY_PROMPT_ROWS {
-                break;
-            }
-        }
-        (row_count > 0).then_some((matched.command_id, row_count))
+        let (_, row_count) = self.sticky_prompt_row_range(&matched)?;
+        Some((matched.command_id, row_count))
     }
 
     pub(crate) fn record_shell_integration_marker(&mut self, marker: ShellIntegrationMarker) {
@@ -240,70 +241,23 @@ impl Screen {
     }
 
     pub(crate) fn previous_prompt(&mut self) -> bool {
-        if self.active.is_alternate() {
-            return false;
-        }
-        let Ok(projection) = self.content_projection() else {
-            return false;
-        };
-        let live_cursor = self.active.live_cursor_position();
-        let Some((anchor, focus_changed)) = self
-            .active
-            .command_tracker
-            .navigate_previous(&projection, live_cursor)
-        else {
-            return false;
-        };
-        let scrolled = self.scroll_to_command_anchor(&projection, anchor);
-        focus_changed || scrolled
+        self.navigate_command(|tracker, projection, live_cursor| {
+            tracker.navigate_previous(projection, live_cursor)
+        })
     }
 
     pub(crate) fn next_prompt(&mut self) -> bool {
-        if self.active.is_alternate() {
-            return false;
-        }
-        let Ok(projection) = self.content_projection() else {
-            return false;
-        };
-        let Some((anchor, focus_changed)) = self.active.command_tracker.navigate_next() else {
-            return false;
-        };
-        let scrolled = self.scroll_to_command_anchor(&projection, anchor);
-        focus_changed || scrolled
+        self.navigate_command(|tracker, _, _| tracker.navigate_next())
     }
 
     pub(crate) fn previous_failed_command(&mut self) -> bool {
-        if self.active.is_alternate() {
-            return false;
-        }
-        let Ok(projection) = self.content_projection() else {
-            return false;
-        };
-        let live_cursor = self.active.live_cursor_position();
-        let Some((anchor, focus_changed)) = self
-            .active
-            .command_tracker
-            .navigate_previous_failed(&projection, live_cursor)
-        else {
-            return false;
-        };
-        let scrolled = self.scroll_to_command_anchor(&projection, anchor);
-        focus_changed || scrolled
+        self.navigate_command(|tracker, projection, live_cursor| {
+            tracker.navigate_previous_failed(projection, live_cursor)
+        })
     }
 
     pub(crate) fn next_failed_command(&mut self) -> bool {
-        if self.active.is_alternate() {
-            return false;
-        }
-        let Ok(projection) = self.content_projection() else {
-            return false;
-        };
-        let Some((anchor, focus_changed)) = self.active.command_tracker.navigate_next_failed()
-        else {
-            return false;
-        };
-        let scrolled = self.scroll_to_command_anchor(&projection, anchor);
-        focus_changed || scrolled
+        self.navigate_command(|tracker, _, _| tracker.navigate_next_failed())
     }
 
     pub(crate) fn resolve_command_output_range(

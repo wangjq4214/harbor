@@ -4,7 +4,7 @@ use crate::appearance::{
     GlassAppearance,
     design_system::{self as design, ControlRole, ProductTokens, TextRole},
 };
-use harbor_app::command::{AppCommand, AppCommandRequest};
+use harbor_app::command::{AppCommand, AppCommandRequest, ResumeCommand};
 use harbor_app::overlay::resume::{ResumeOverlayState, ResumeRecordView};
 use harbor_app::workspace::{ResolvedAppearance, WorkspaceUiController};
 use harbor_widget::ext::Key;
@@ -75,7 +75,7 @@ fn resume_row(
                     .expect("valid discard button style")
                     .on_click(move |_| {
                         discard_dispatch.dispatch(AppCommandRequest::popup(
-                            AppCommand::DiscardPendingRecord(row_id),
+                            AppCommand::Resume(ResumeCommand::DiscardRecord(row_id)),
                             generation,
                         ));
                     })
@@ -85,7 +85,7 @@ fn resume_row(
                     .expect("valid resume button style")
                     .on_click(move |_| {
                         resume_dispatch.dispatch(AppCommandRequest::popup(
-                            AppCommand::ResumePendingRecord(row_id),
+                            AppCommand::Resume(ResumeCommand::ResumeRecord(row_id)),
                             generation,
                         ));
                     })
@@ -112,7 +112,7 @@ fn panel(
     let esc_dispatch = dispatcher.clone();
     let actions = ActionHandler::new(move |_: ResumeShortcut| {
         esc_dispatch.dispatch(AppCommandRequest::popup(
-            AppCommand::CloseResumeOverlay,
+            AppCommand::Resume(ResumeCommand::Close),
             generation,
         ));
         ActionOutcome::Consumed
@@ -195,7 +195,7 @@ fn panel(
                             .focus_handle(overlay.close_focus())
                             .on_click(move |_| {
                                 close_dispatch.dispatch(AppCommandRequest::popup(
-                                    AppCommand::CloseResumeOverlay,
+                                    AppCommand::Resume(ResumeCommand::Close),
                                     generation,
                                 ));
                             })
@@ -205,7 +205,7 @@ fn panel(
                             .expect("valid discard all button style")
                             .on_click(move |_| {
                                 discard_all_dispatch.dispatch(AppCommandRequest::popup(
-                                    AppCommand::DiscardAllPendingRecords,
+                                    AppCommand::Resume(ResumeCommand::DiscardAll),
                                     generation,
                                 ));
                             })
@@ -215,7 +215,7 @@ fn panel(
                             .expect("valid resume all button style")
                             .on_click(move |_| {
                                 resume_all_dispatch.dispatch(AppCommandRequest::popup(
-                                    AppCommand::ResumeAllPendingRecords,
+                                    AppCommand::Resume(ResumeCommand::ResumeAll),
                                     generation,
                                 ));
                             })

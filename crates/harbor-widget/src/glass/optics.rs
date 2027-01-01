@@ -23,6 +23,11 @@
 //! OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 //! SOFTWARE.
 
+use super::recipes::{
+    CLEAR_DARK_LARGE, CLEAR_DARK_SMALL, CLEAR_LIGHT_LARGE, CLEAR_LIGHT_SMALL, KNOB_DARK,
+    KNOB_LIGHT, LENS_DARK, LENS_LIGHT, REGULAR_DARK_LARGE, REGULAR_DARK_SMALL, REGULAR_LIGHT_LARGE,
+    REGULAR_LIGHT_SMALL, THUMB_DARK, THUMB_LIGHT,
+};
 use crate::DecorationError;
 use crate::layout::{Point, Rect};
 use crate::scene::primitive::Color;
@@ -117,210 +122,124 @@ pub enum GlassMaterial {
     Thumb,
 }
 
-/// Flat, linearly interpolable iOS 27 optical parameters for a glass surface.
-///
-/// All spatial fields are in logical dp unless otherwise noted.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GlassRecipe {
+macro_rules! define_glass_recipe {
+    (
+        $(
+            $(#[$doc:meta])*
+            $field:ident : $idx:expr, $key:literal, $non_neg:expr
+        ),+ $(,)?
+    ) => {
+        /// Flat, linearly interpolable iOS 27 optical parameters for a glass surface.
+        ///
+        /// All spatial fields are in logical dp unless otherwise noted.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub struct GlassRecipe {
+            $(
+                $(#[$doc])*
+                pub $field: f32,
+            )+
+        }
+
+        impl GlassRecipe {
+            /// Packs the recipe into a flat deterministic `f32` vector for interpolation.
+            pub const fn to_vec_array(self) -> [f32; GLASS_RECIPE_LEN] {
+                [$(self.$field),+]
+            }
+
+            /// Reconstructs a [`GlassRecipe`] from its flat `f32` vector.
+            pub const fn from_vec_array(v: [f32; GLASS_RECIPE_LEN]) -> Self {
+                Self { $($field: v[$idx]),+ }
+            }
+
+            /// Returns true when every parameter in the recipe is finite.
+            #[cfg(test)]
+            pub fn is_finite(&self) -> bool {
+                self.to_vec_array().iter().all(|v| v.is_finite())
+            }
+
+            /// Validates finiteness and non-negative spatial bounds.
+            pub fn validate(self) -> Result<Self, DecorationError> {
+                let fields = [$(($key, self.$field, $non_neg)),+];
+                for (field, value, non_negative) in fields {
+                    if !value.is_finite() {
+                        return Err(DecorationError::NonFinite { field });
+                    }
+                    if non_negative && value < 0.0 {
+                        return Err(DecorationError::Negative { field });
+                    }
+                }
+                Ok(self)
+            }
+        }
+    };
+}
+
+define_glass_recipe! {
     /// Interior/center blur radius (dp).
-    pub blur_center: f32,
+    blur_center: 0, "glass.blur_center", true,
     /// Outer edge blur radius near `d = 0` (dp).
-    pub blur_edge: f32,
+    blur_edge: 1, "glass.blur_edge", true,
     /// Depth from boundary over which blur transitions from edge to center (dp).
-    pub blur_depth: f32,
+    blur_depth: 2, "glass.blur_depth", true,
     /// Inner refraction band width (dp).
-    pub refract_inner_width: f32,
+    refract_inner_width: 3, "glass.refract_inner_width", true,
     /// Inner refraction peak displacement (dp).
-    pub refract_inner_strength: f32,
+    refract_inner_strength: 4, "glass.refract_inner_strength", true,
     /// Outer edge refraction band width (dp).
-    pub refract_outer_width: f32,
+    refract_outer_width: 5, "glass.refract_outer_width", true,
     /// Outer edge refraction peak displacement (dp).
-    pub refract_outer_strength: f32,
+    refract_outer_strength: 6, "glass.refract_outer_strength", true,
     /// Center-leaning normal bias (`0..=1`) creating dome-like lens curvature.
-    pub ovalization: f32,
+    ovalization: 7, "glass.ovalization", true,
     /// Edge color bleed mix factor (`0..=1`) pulling outside hue into the rim.
-    pub bleed_amount: f32,
+    bleed_amount: 8, "glass.bleed_amount", true,
     /// Depth from edge over which color bleed decays (dp).
-    pub bleed_width: f32,
+    bleed_width: 9, "glass.bleed_width", true,
     /// Distance outside boundary sampled for color bleed (dp).
-    pub bleed_offset: f32,
+    bleed_offset: 10, "glass.bleed_offset", true,
     /// Additive sRGB tone lift.
-    pub tone_lift: f32,
+    tone_lift: 11, "glass.tone_lift", false,
     /// Multiplicative sRGB contrast/gain slope.
-    pub tone_gain: f32,
+    tone_gain: 12, "glass.tone_gain", false,
     /// sRGB saturation multiplier (`1.0` = neutral, `> 1.0` = vibrant).
-    pub tone_saturation: f32,
+    tone_saturation: 13, "glass.tone_saturation", true,
     /// Edge bleed saturation multiplier.
-    pub bleed_saturation: f32,
+    bleed_saturation: 14, "glass.bleed_saturation", true,
     /// Top directional specular lobe gain.
-    pub rim_top_gain: f32,
+    rim_top_gain: 15, "glass.rim_top_gain", true,
     /// Bottom bounce specular lobe gain.
-    pub rim_bottom_gain: f32,
+    rim_bottom_gain: 16, "glass.rim_bottom_gain", true,
     /// Saturation boost applied to vivid rim highlights.
-    pub rim_saturation: f32,
+    rim_saturation: 17, "glass.rim_saturation", true,
     /// Inner rim stroke width (dp).
-    pub rim_width: f32,
+    rim_width: 18, "glass.rim_width", true,
     /// Broad soft diffuse rim lobe intensity.
-    pub rim_diffuse: f32,
+    rim_diffuse: 19, "glass.rim_diffuse", true,
     /// Outward hairline opacity just outside `d = 0`.
-    pub hairline_opacity: f32,
+    hairline_opacity: 20, "glass.hairline_opacity", true,
     /// Outward hairline thickness (dp).
-    pub hairline_width: f32,
+    hairline_width: 21, "glass.hairline_width", true,
     /// Integrated inner shadow ring opacity just inside `d = 0`.
-    pub ring_opacity: f32,
+    ring_opacity: 22, "glass.ring_opacity", true,
     /// Integrated inner shadow ring width (dp).
-    pub ring_width: f32,
+    ring_width: 23, "glass.ring_width", true,
     /// Soft outer drop shadow peak opacity.
-    pub shadow_opacity: f32,
+    shadow_opacity: 24, "glass.shadow_opacity", true,
     /// Soft outer drop shadow blur radius (dp).
-    pub shadow_blur: f32,
+    shadow_blur: 25, "glass.shadow_blur", true,
     /// Soft outer drop shadow vertical offset (dp).
-    pub shadow_offset_y: f32,
+    shadow_offset_y: 26, "glass.shadow_offset_y", false,
     /// Uniform surface lift when interactive pointer glow is active.
-    pub glow_lift: f32,
+    glow_lift: 27, "glass.glow_lift", true,
     /// Radial Gaussian spot intensity at pointer position.
-    pub glow_spot: f32,
+    glow_spot: 28, "glass.glow_spot", true,
     /// Radial Gaussian spot radius (dp).
-    pub glow_radius: f32,
+    glow_radius: 29, "glass.glow_radius", true,
     /// Apple continuous-curvature Squircle exponent (`~4.0..=5.0`).
-    pub squircle_n: f32,
+    squircle_n: 30, "glass.squircle_n", true,
 }
 
 impl GlassRecipe {
-    /// Packs the recipe into a flat deterministic `f32` vector for interpolation.
-    pub const fn to_vec_array(self) -> [f32; GLASS_RECIPE_LEN] {
-        [
-            self.blur_center,
-            self.blur_edge,
-            self.blur_depth,
-            self.refract_inner_width,
-            self.refract_inner_strength,
-            self.refract_outer_width,
-            self.refract_outer_strength,
-            self.ovalization,
-            self.bleed_amount,
-            self.bleed_width,
-            self.bleed_offset,
-            self.tone_lift,
-            self.tone_gain,
-            self.tone_saturation,
-            self.bleed_saturation,
-            self.rim_top_gain,
-            self.rim_bottom_gain,
-            self.rim_saturation,
-            self.rim_width,
-            self.rim_diffuse,
-            self.hairline_opacity,
-            self.hairline_width,
-            self.ring_opacity,
-            self.ring_width,
-            self.shadow_opacity,
-            self.shadow_blur,
-            self.shadow_offset_y,
-            self.glow_lift,
-            self.glow_spot,
-            self.glow_radius,
-            self.squircle_n,
-        ]
-    }
-
-    /// Reconstructs a [`GlassRecipe`] from its flat `f32` vector.
-    pub const fn from_vec_array(v: [f32; GLASS_RECIPE_LEN]) -> Self {
-        Self {
-            blur_center: v[0],
-            blur_edge: v[1],
-            blur_depth: v[2],
-            refract_inner_width: v[3],
-            refract_inner_strength: v[4],
-            refract_outer_width: v[5],
-            refract_outer_strength: v[6],
-            ovalization: v[7],
-            bleed_amount: v[8],
-            bleed_width: v[9],
-            bleed_offset: v[10],
-            tone_lift: v[11],
-            tone_gain: v[12],
-            tone_saturation: v[13],
-            bleed_saturation: v[14],
-            rim_top_gain: v[15],
-            rim_bottom_gain: v[16],
-            rim_saturation: v[17],
-            rim_width: v[18],
-            rim_diffuse: v[19],
-            hairline_opacity: v[20],
-            hairline_width: v[21],
-            ring_opacity: v[22],
-            ring_width: v[23],
-            shadow_opacity: v[24],
-            shadow_blur: v[25],
-            shadow_offset_y: v[26],
-            glow_lift: v[27],
-            glow_spot: v[28],
-            glow_radius: v[29],
-            squircle_n: v[30],
-        }
-    }
-
-    /// Returns true when every parameter in the recipe is finite.
-    #[cfg(test)]
-    pub fn is_finite(&self) -> bool {
-        self.to_vec_array().iter().all(|v| v.is_finite())
-    }
-
-    /// Validates finiteness and non-negative spatial bounds.
-    pub fn validate(self) -> Result<Self, DecorationError> {
-        let fields = [
-            ("glass.blur_center", self.blur_center, true),
-            ("glass.blur_edge", self.blur_edge, true),
-            ("glass.blur_depth", self.blur_depth, true),
-            ("glass.refract_inner_width", self.refract_inner_width, true),
-            (
-                "glass.refract_inner_strength",
-                self.refract_inner_strength,
-                true,
-            ),
-            ("glass.refract_outer_width", self.refract_outer_width, true),
-            (
-                "glass.refract_outer_strength",
-                self.refract_outer_strength,
-                true,
-            ),
-            ("glass.ovalization", self.ovalization, true),
-            ("glass.bleed_amount", self.bleed_amount, true),
-            ("glass.bleed_width", self.bleed_width, true),
-            ("glass.bleed_offset", self.bleed_offset, true),
-            ("glass.tone_lift", self.tone_lift, false),
-            ("glass.tone_gain", self.tone_gain, false),
-            ("glass.tone_saturation", self.tone_saturation, true),
-            ("glass.bleed_saturation", self.bleed_saturation, true),
-            ("glass.rim_top_gain", self.rim_top_gain, true),
-            ("glass.rim_bottom_gain", self.rim_bottom_gain, true),
-            ("glass.rim_saturation", self.rim_saturation, true),
-            ("glass.rim_width", self.rim_width, true),
-            ("glass.rim_diffuse", self.rim_diffuse, true),
-            ("glass.hairline_opacity", self.hairline_opacity, true),
-            ("glass.hairline_width", self.hairline_width, true),
-            ("glass.ring_opacity", self.ring_opacity, true),
-            ("glass.ring_width", self.ring_width, true),
-            ("glass.shadow_opacity", self.shadow_opacity, true),
-            ("glass.shadow_blur", self.shadow_blur, true),
-            ("glass.shadow_offset_y", self.shadow_offset_y, false),
-            ("glass.glow_lift", self.glow_lift, true),
-            ("glass.glow_spot", self.glow_spot, true),
-            ("glass.glow_radius", self.glow_radius, true),
-            ("glass.squircle_n", self.squircle_n, true),
-        ];
-        for (field, value, non_negative) in fields {
-            if !value.is_finite() {
-                return Err(DecorationError::NonFinite { field });
-            }
-            if non_negative && value < 0.0 {
-                return Err(DecorationError::Negative { field });
-            }
-        }
-        Ok(self)
-    }
-
     /// Resolves the iOS 27 optical recipe for `(material, shortest_side_dp, dark)`,
     /// smoothly interpolating between small-control (`<= 64 dp`) and large-panel (`>= 160 dp`) optics.
     pub fn for_surface(material: GlassMaterial, shortest_side_dp: f32, dark: bool) -> Self {
@@ -390,413 +309,6 @@ pub fn mix_recipes(from: &GlassRecipe, to: &GlassRecipe, t: f32) -> GlassRecipe 
 
 // ── iOS 27 Measured Material Baselines ──────────────────────────────────────
 
-const REGULAR_DARK_SMALL: GlassRecipe = GlassRecipe {
-    blur_center: 7.0,
-    blur_edge: 2.0,
-    blur_depth: 10.0,
-    refract_inner_width: 12.0,
-    refract_inner_strength: 6.5,
-    refract_outer_width: 4.5,
-    refract_outer_strength: 3.5,
-    ovalization: 0.35,
-    bleed_amount: 0.22,
-    bleed_width: 8.0,
-    bleed_offset: 6.0,
-    tone_lift: -0.04,
-    tone_gain: 0.84,
-    tone_saturation: 1.45,
-    bleed_saturation: 1.55,
-    rim_top_gain: 0.70,
-    rim_bottom_gain: 0.34,
-    rim_saturation: 1.35,
-    rim_width: 1.1,
-    rim_diffuse: 0.08,
-    hairline_opacity: 0.24,
-    hairline_width: 0.75,
-    ring_opacity: 0.20,
-    ring_width: 1.5,
-    shadow_opacity: 0.14,
-    shadow_blur: 6.0,
-    shadow_offset_y: 2.0,
-    glow_lift: 0.14,
-    glow_spot: 0.36,
-    glow_radius: 44.0,
-    squircle_n: 4.4,
-};
-
-const REGULAR_DARK_LARGE: GlassRecipe = GlassRecipe {
-    blur_center: 14.0,
-    blur_edge: 4.0,
-    blur_depth: 18.0,
-    refract_inner_width: 20.0,
-    refract_inner_strength: 10.0,
-    refract_outer_width: 7.0,
-    refract_outer_strength: 5.0,
-    ovalization: 0.20,
-    bleed_amount: 0.34,
-    bleed_width: 14.0,
-    bleed_offset: 10.0,
-    tone_lift: -0.06,
-    tone_gain: 0.78,
-    tone_saturation: 1.50,
-    bleed_saturation: 1.65,
-    rim_top_gain: 0.64,
-    rim_bottom_gain: 0.30,
-    rim_saturation: 1.30,
-    rim_width: 1.25,
-    rim_diffuse: 0.07,
-    hairline_opacity: 0.22,
-    hairline_width: 0.75,
-    ring_opacity: 0.22,
-    ring_width: 1.75,
-    shadow_opacity: 0.16,
-    shadow_blur: 9.0,
-    shadow_offset_y: 3.0,
-    glow_lift: 0.10,
-    glow_spot: 0.28,
-    glow_radius: 68.0,
-    squircle_n: 4.4,
-};
-
-const REGULAR_LIGHT_SMALL: GlassRecipe = GlassRecipe {
-    blur_center: 7.5,
-    blur_edge: 2.2,
-    blur_depth: 10.0,
-    refract_inner_width: 12.0,
-    refract_inner_strength: 6.5,
-    refract_outer_width: 4.5,
-    refract_outer_strength: 3.5,
-    ovalization: 0.35,
-    bleed_amount: 0.20,
-    bleed_width: 8.0,
-    bleed_offset: 6.0,
-    tone_lift: 0.18,
-    tone_gain: 0.80,
-    tone_saturation: 1.40,
-    bleed_saturation: 1.50,
-    rim_top_gain: 0.82,
-    rim_bottom_gain: 0.40,
-    rim_saturation: 1.25,
-    rim_width: 1.1,
-    rim_diffuse: 0.10,
-    hairline_opacity: 0.28,
-    hairline_width: 0.75,
-    ring_opacity: 0.12,
-    ring_width: 1.25,
-    shadow_opacity: 0.08,
-    shadow_blur: 6.0,
-    shadow_offset_y: 2.0,
-    glow_lift: 0.16,
-    glow_spot: 0.34,
-    glow_radius: 44.0,
-    squircle_n: 4.4,
-};
-
-const REGULAR_LIGHT_LARGE: GlassRecipe = GlassRecipe {
-    blur_center: 14.5,
-    blur_edge: 4.0,
-    blur_depth: 18.0,
-    refract_inner_width: 20.0,
-    refract_inner_strength: 10.0,
-    refract_outer_width: 7.0,
-    refract_outer_strength: 5.0,
-    ovalization: 0.20,
-    bleed_amount: 0.32,
-    bleed_width: 14.0,
-    bleed_offset: 10.0,
-    tone_lift: 0.22,
-    tone_gain: 0.76,
-    tone_saturation: 1.45,
-    bleed_saturation: 1.60,
-    rim_top_gain: 0.76,
-    rim_bottom_gain: 0.36,
-    rim_saturation: 1.20,
-    rim_width: 1.25,
-    rim_diffuse: 0.09,
-    hairline_opacity: 0.26,
-    hairline_width: 0.75,
-    ring_opacity: 0.14,
-    ring_width: 1.5,
-    shadow_opacity: 0.10,
-    shadow_blur: 9.0,
-    shadow_offset_y: 3.0,
-    glow_lift: 0.12,
-    glow_spot: 0.26,
-    glow_radius: 68.0,
-    squircle_n: 4.4,
-};
-
-const CLEAR_DARK_SMALL: GlassRecipe = GlassRecipe {
-    blur_center: 3.0,
-    blur_edge: 0.8,
-    blur_depth: 7.0,
-    refract_inner_width: 11.0,
-    refract_inner_strength: 7.5,
-    refract_outer_width: 4.0,
-    refract_outer_strength: 4.0,
-    ovalization: 0.40,
-    bleed_amount: 0.16,
-    bleed_width: 6.0,
-    bleed_offset: 5.0,
-    tone_lift: -0.02,
-    tone_gain: 0.94,
-    tone_saturation: 1.25,
-    bleed_saturation: 1.40,
-    rim_top_gain: 0.74,
-    rim_bottom_gain: 0.36,
-    rim_saturation: 1.45,
-    rim_width: 1.05,
-    rim_diffuse: 0.07,
-    hairline_opacity: 0.24,
-    hairline_width: 0.75,
-    ring_opacity: 0.16,
-    ring_width: 1.25,
-    shadow_opacity: 0.10,
-    shadow_blur: 5.0,
-    shadow_offset_y: 1.5,
-    glow_lift: 0.16,
-    glow_spot: 0.40,
-    glow_radius: 40.0,
-    squircle_n: 4.4,
-};
-
-const CLEAR_DARK_LARGE: GlassRecipe = GlassRecipe {
-    blur_center: 5.5,
-    blur_edge: 1.5,
-    blur_depth: 12.0,
-    refract_inner_width: 18.0,
-    refract_inner_strength: 11.0,
-    refract_outer_width: 6.0,
-    refract_outer_strength: 5.5,
-    ovalization: 0.25,
-    bleed_amount: 0.24,
-    bleed_width: 10.0,
-    bleed_offset: 8.0,
-    tone_lift: -0.03,
-    tone_gain: 0.92,
-    tone_saturation: 1.30,
-    bleed_saturation: 1.45,
-    rim_top_gain: 0.68,
-    rim_bottom_gain: 0.32,
-    rim_saturation: 1.40,
-    rim_width: 1.15,
-    rim_diffuse: 0.06,
-    hairline_opacity: 0.22,
-    hairline_width: 0.75,
-    ring_opacity: 0.18,
-    ring_width: 1.5,
-    shadow_opacity: 0.12,
-    shadow_blur: 8.0,
-    shadow_offset_y: 2.5,
-    glow_lift: 0.12,
-    glow_spot: 0.32,
-    glow_radius: 64.0,
-    squircle_n: 4.4,
-};
-
-const CLEAR_LIGHT_SMALL: GlassRecipe = GlassRecipe {
-    blur_center: 3.0,
-    blur_edge: 0.8,
-    blur_depth: 7.0,
-    refract_inner_width: 11.0,
-    refract_inner_strength: 7.5,
-    refract_outer_width: 4.0,
-    refract_outer_strength: 4.0,
-    ovalization: 0.40,
-    bleed_amount: 0.14,
-    bleed_width: 6.0,
-    bleed_offset: 5.0,
-    tone_lift: 0.08,
-    tone_gain: 0.94,
-    tone_saturation: 1.25,
-    bleed_saturation: 1.40,
-    rim_top_gain: 0.84,
-    rim_bottom_gain: 0.40,
-    rim_saturation: 1.35,
-    rim_width: 1.05,
-    rim_diffuse: 0.09,
-    hairline_opacity: 0.28,
-    hairline_width: 0.75,
-    ring_opacity: 0.10,
-    ring_width: 1.25,
-    shadow_opacity: 0.06,
-    shadow_blur: 5.0,
-    shadow_offset_y: 1.5,
-    glow_lift: 0.16,
-    glow_spot: 0.38,
-    glow_radius: 40.0,
-    squircle_n: 4.4,
-};
-
-const CLEAR_LIGHT_LARGE: GlassRecipe = GlassRecipe {
-    blur_center: 5.5,
-    blur_edge: 1.5,
-    blur_depth: 12.0,
-    refract_inner_width: 18.0,
-    refract_inner_strength: 11.0,
-    refract_outer_width: 6.0,
-    refract_outer_strength: 5.5,
-    ovalization: 0.25,
-    bleed_amount: 0.22,
-    bleed_width: 10.0,
-    bleed_offset: 8.0,
-    tone_lift: 0.10,
-    tone_gain: 0.92,
-    tone_saturation: 1.30,
-    bleed_saturation: 1.45,
-    rim_top_gain: 0.78,
-    rim_bottom_gain: 0.36,
-    rim_saturation: 1.30,
-    rim_width: 1.15,
-    rim_diffuse: 0.08,
-    hairline_opacity: 0.26,
-    hairline_width: 0.75,
-    ring_opacity: 0.12,
-    ring_width: 1.5,
-    shadow_opacity: 0.08,
-    shadow_blur: 8.0,
-    shadow_offset_y: 2.5,
-    glow_lift: 0.12,
-    glow_spot: 0.30,
-    glow_radius: 64.0,
-    squircle_n: 4.4,
-};
-
-const LENS_DARK: GlassRecipe = GlassRecipe {
-    blur_center: 1.2,
-    blur_edge: 0.4,
-    blur_depth: 5.0,
-    refract_inner_width: 14.0,
-    refract_inner_strength: 10.5,
-    refract_outer_width: 5.0,
-    refract_outer_strength: 5.5,
-    ovalization: 0.58,
-    bleed_amount: 0.12,
-    bleed_width: 5.0,
-    bleed_offset: 4.0,
-    tone_lift: 0.02,
-    tone_gain: 1.02,
-    tone_saturation: 1.32,
-    bleed_saturation: 1.45,
-    rim_top_gain: 0.76,
-    rim_bottom_gain: 0.38,
-    rim_saturation: 1.50,
-    rim_width: 1.1,
-    rim_diffuse: 0.10,
-    hairline_opacity: 0.28,
-    hairline_width: 0.75,
-    ring_opacity: 0.14,
-    ring_width: 1.2,
-    shadow_opacity: 0.16,
-    shadow_blur: 7.0,
-    shadow_offset_y: 2.5,
-    glow_lift: 0.18,
-    glow_spot: 0.44,
-    glow_radius: 36.0,
-    squircle_n: 4.6,
-};
-
-const LENS_LIGHT: GlassRecipe = GlassRecipe {
-    tone_lift: 0.10,
-    tone_gain: 0.98,
-    rim_top_gain: 0.86,
-    rim_bottom_gain: 0.42,
-    hairline_opacity: 0.32,
-    ring_opacity: 0.10,
-    shadow_opacity: 0.09,
-    ..LENS_DARK
-};
-
-const KNOB_DARK: GlassRecipe = GlassRecipe {
-    blur_center: 2.0,
-    blur_edge: 0.6,
-    blur_depth: 6.0,
-    refract_inner_width: 10.0,
-    refract_inner_strength: 8.5,
-    refract_outer_width: 4.0,
-    refract_outer_strength: 4.5,
-    ovalization: 0.65,
-    bleed_amount: 0.14,
-    bleed_width: 5.0,
-    bleed_offset: 4.0,
-    tone_lift: 0.04,
-    tone_gain: 0.96,
-    tone_saturation: 1.35,
-    bleed_saturation: 1.45,
-    rim_top_gain: 0.78,
-    rim_bottom_gain: 0.36,
-    rim_saturation: 1.45,
-    rim_width: 1.05,
-    rim_diffuse: 0.09,
-    hairline_opacity: 0.28,
-    hairline_width: 0.75,
-    ring_opacity: 0.16,
-    ring_width: 1.1,
-    shadow_opacity: 0.14,
-    shadow_blur: 6.0,
-    shadow_offset_y: 2.0,
-    glow_lift: 0.16,
-    glow_spot: 0.42,
-    glow_radius: 30.0,
-    squircle_n: 2.0,
-};
-
-const KNOB_LIGHT: GlassRecipe = GlassRecipe {
-    tone_lift: 0.14,
-    tone_gain: 0.92,
-    rim_top_gain: 0.88,
-    rim_bottom_gain: 0.40,
-    hairline_opacity: 0.34,
-    ring_opacity: 0.10,
-    shadow_opacity: 0.08,
-    ..KNOB_DARK
-};
-
-const THUMB_DARK: GlassRecipe = GlassRecipe {
-    blur_center: 1.8,
-    blur_edge: 0.5,
-    blur_depth: 5.5,
-    refract_inner_width: 9.0,
-    refract_inner_strength: 7.5,
-    refract_outer_width: 3.5,
-    refract_outer_strength: 4.0,
-    ovalization: 0.60,
-    bleed_amount: 0.12,
-    bleed_width: 4.5,
-    bleed_offset: 4.0,
-    tone_lift: 0.05,
-    tone_gain: 0.96,
-    tone_saturation: 1.30,
-    bleed_saturation: 1.40,
-    rim_top_gain: 0.74,
-    rim_bottom_gain: 0.34,
-    rim_saturation: 1.40,
-    rim_width: 1.0,
-    rim_diffuse: 0.08,
-    hairline_opacity: 0.26,
-    hairline_width: 0.75,
-    ring_opacity: 0.15,
-    ring_width: 1.0,
-    shadow_opacity: 0.12,
-    shadow_blur: 5.0,
-    shadow_offset_y: 1.5,
-    glow_lift: 0.16,
-    glow_spot: 0.40,
-    glow_radius: 28.0,
-    squircle_n: 2.0,
-};
-
-const THUMB_LIGHT: GlassRecipe = GlassRecipe {
-    tone_lift: 0.16,
-    tone_gain: 0.90,
-    rim_top_gain: 0.84,
-    rim_bottom_gain: 0.38,
-    hairline_opacity: 0.32,
-    ring_opacity: 0.09,
-    shadow_opacity: 0.07,
-    ..THUMB_DARK
-};
-
 // ── 3×4 Color Matrix Helpers ────────────────────────────────────────────────
 
 const LUMA_R: f32 = 0.2126;
@@ -818,7 +330,7 @@ fn saturation_gain_lift_matrix(saturation: f32, gain: f32, lift: f32) -> ColorMa
 }
 
 /// Computes the 3×4 sRGB tone matrix combining saturation vibrancy, contrast gain, and lift.
-pub fn tone_matrix(recipe: &GlassRecipe, _dark: bool) -> ColorMatrix3x4 {
+pub fn tone_matrix(recipe: &GlassRecipe) -> ColorMatrix3x4 {
     saturation_gain_lift_matrix(recipe.tone_saturation, recipe.tone_gain, recipe.tone_lift)
 }
 
@@ -911,6 +423,16 @@ pub struct GlassOutset {
 }
 
 impl GlassOutset {
+    /// Expands all four outset extents uniformly by `extra`.
+    pub const fn expand_uniform(self, extra: f32) -> Self {
+        Self {
+            top: self.top + extra,
+            right: self.right + extra,
+            bottom: self.bottom + extra,
+            left: self.left + extra,
+        }
+    }
+
     /// Expands a logical rectangle by this outset.
     pub fn expand_rect(self, rect: Rect) -> Rect {
         Rect {
@@ -1011,10 +533,7 @@ pub fn expanded_outset(
     let mut reach_dp = reach(recipe, scale);
     let extra = extra_outset_for_effects(melt, soft);
     if extra > 0.0 {
-        out.top += extra;
-        out.right += extra;
-        out.bottom += extra;
-        out.left += extra;
+        out = out.expand_uniform(extra);
         reach_dp = (reach_dp + extra).min(128.0);
     }
     (out, reach_dp)
@@ -1065,6 +584,8 @@ pub struct GlassRecipeCache {
     entries: HashMap<RecipeCacheKey, CachedGlassOptics>,
 }
 
+const MAX_RECIPE_CACHE_ENTRIES: usize = 256;
+
 impl GlassRecipeCache {
     pub fn new() -> Self {
         Self::default()
@@ -1083,16 +604,22 @@ impl GlassRecipeCache {
             dark,
             scale_centi: (backdrop_density(scale) * 100.0).round() as u32,
         };
-        *self.entries.entry(key).or_insert_with(|| {
-            let recipe = GlassRecipe::for_surface(material, shortest_side_dp, dark);
-            CachedGlassOptics {
-                recipe,
-                tone: tone_matrix(&recipe, dark),
-                bleed: bleed_matrix(&recipe, dark),
-                outset: outset(&recipe, scale),
-                reach: reach(&recipe, scale),
-            }
-        })
+        if let Some(&cached) = self.entries.get(&key) {
+            return cached;
+        }
+        if self.entries.len() >= MAX_RECIPE_CACHE_ENTRIES {
+            self.entries.clear();
+        }
+        let recipe = GlassRecipe::for_surface(material, shortest_side_dp, dark);
+        let computed = CachedGlassOptics {
+            recipe,
+            tone: tone_matrix(&recipe),
+            bleed: bleed_matrix(&recipe, dark),
+            outset: outset(&recipe, scale),
+            reach: reach(&recipe, scale),
+        };
+        self.entries.insert(key, computed);
+        computed
     }
 
     #[cfg(test)]
@@ -1424,8 +951,8 @@ mod tests {
         let dark_regular = GlassRecipe::for_surface(GlassMaterial::Regular, 100.0, true);
         let light_regular = GlassRecipe::for_surface(GlassMaterial::Regular, 100.0, false);
 
-        let dark_m = tone_matrix(&dark_regular, true);
-        let light_m = tone_matrix(&light_regular, false);
+        let dark_m = tone_matrix(&dark_regular);
+        let light_m = tone_matrix(&light_regular);
         for m in [dark_m, light_m] {
             assert!(m.iter().flatten().all(|v| v.is_finite()));
         }

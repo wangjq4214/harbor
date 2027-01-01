@@ -288,42 +288,7 @@ impl TerminalWidgetBridge {
             if ime_retired.load(Ordering::Acquire) || id != draw_id {
                 return None;
             }
-            let target = render_target_from_context(context);
-            let mut effect = ImeEffect::set_allowed(true);
-            let area = (|| {
-                if target.allocation_size.0 == 0
-                    || target.allocation_size.1 == 0
-                    || !target.scale_factor.is_finite()
-                    || target.scale_factor <= 0.0
-                {
-                    return None;
-                }
-                let mut renderer_guard = ime_renderer.lock().ok()?;
-                let renderer = renderer_guard.as_mut()?;
-                renderer.sync_shared_fonts();
-                let metrics = *renderer.metrics();
-                let state = ime_handle.state.lock().ok()?;
-                let (_, proj, _) = state.projection.as_ref()?;
-                let viewport = RenderViewport::from_target(target, &metrics);
-                let (x, y) = harbor_terminal::render::ime_anchor_position(
-                    proj.preedit.as_ref(),
-                    (proj.snapshot.cursor_x, proj.snapshot.cursor_y),
-                    proj.snapshot.rows,
-                    proj.snapshot.cols,
-                    &viewport,
-                );
-                let position = Point::new(x / target.scale_factor, y / target.scale_factor);
-                let size = Size::new(
-                    (metrics.cell_width / target.scale_factor).max(1.0),
-                    (metrics.line_height / target.scale_factor).max(1.0),
-                );
-                Some((position, size))
-            })();
-            if let Some((position, size)) = area {
-                effect.position = Some(position);
-                effect.size = Some(size);
-            }
-            Some(effect)
+            Some(compute_ime_effect(&ime_handle, &ime_renderer, context))
         });
 
         let damage_retired = Arc::clone(&retired);
@@ -342,124 +307,10 @@ impl TerminalWidgetBridge {
         let input_hover = Arc::clone(&hover);
         #[allow(clippy::arc_with_non_send_sync)]
         let on_input: Arc<ExternalInputFn> = Arc::new(move |event, ctx| {
-            if input_retired.load(Ordering::Acquire)
-                || gate_suppresses_event(gate_active.load(Ordering::Acquire), event)
-            {
+            if input_retired.load(Ordering::Acquire) {
                 return EventHandled::Handled;
             }
-            if let UiEvent::PointerBoundary(boundary) = event {
-                if boundary.kind == PointerBoundaryKind::Leave
-                    && input_hover.lock().is_ok_and(|mut h| {
-                        h.last_position = None;
-                        if h.captured_pointer.is_none() {
-                            h.pointer_down = false;
-                            h.last_sent_move = None;
-                        }
-                        h.clear_feedback()
-                    })
-                {
-                    notify_hover_change(&input_backend.handle, ctx);
-                }
-                return EventHandled::Handled;
-            }
-
-            if let UiEvent::Focus(FocusEvent::Lost) = event
-                && let Some(pointer_id) = input_hover
-                    .lock()
-                    .ok()
-                    .and_then(|mut h| h.captured_pointer.take())
-            {
-                ctx.release_pointer(pointer_id);
-            }
-
-            let Some(hover_underline_changed) =
-                update_hover_for_event(&input_hover, &input_backend.handle, event)
-            else {
-                return EventHandled::Ignored;
-            };
-
-            let key_wakes = wakes_redraw_for_routed_input(event);
-            let Some(mapped) = terminal_event_from_ui_event(event.clone()) else {
-                if hover_underline_changed {
-                    notify_hover_change(&input_backend.handle, ctx);
-                }
-                return EventHandled::Ignored;
-            };
-
-            if let UiEvent::Pointer(p) = event {
-                match p.phase {
-                    PointerPhase::Down => {
-                        let is_scrollbar = matches!(
-                            mapped,
-                            TerminalEvent::Pointer(pe) if pe.button == TerminalPointerButton::Left
-                        ) && input_backend.handle.state.lock().ok().is_some_and(
-                            |state| {
-                                let (Some((_, proj, _)), Some((viewport, scale))) =
-                                    (state.projection.as_ref(), state.last_viewport)
-                                else {
-                                    return false;
-                                };
-                                proj.snapshot.input_modes.mouse_tracking
-                                    == MouseTrackingMode::Disabled
-                                    && is_scrollbar_thumb_hit(
-                                        &proj.snapshot,
-                                        &viewport,
-                                        scale,
-                                        (p.position.x, p.position.y),
-                                    )
-                            },
-                        );
-                        if let Ok(mut h) = input_hover.lock() {
-                            h.captured_pointer = Some(p.pointer_id);
-                            h.scrollbar_drag = is_scrollbar;
-                            h.last_sent_move = None;
-                        }
-                        ctx.capture_pointer(p.pointer_id);
-                    }
-                    PointerPhase::Up | PointerPhase::Cancel => {
-                        if let Ok(mut h) = input_hover.lock() {
-                            if h.captured_pointer == Some(p.pointer_id) {
-                                h.captured_pointer = None;
-                            }
-                            h.scrollbar_drag = false;
-                            h.last_sent_move = None;
-                        }
-                        ctx.release_pointer(p.pointer_id);
-                    }
-                    PointerPhase::WheelLine { .. } | PointerPhase::WheelPixel { .. } => {
-                        if let Ok(mut h) = input_hover.lock() {
-                            h.last_sent_move = None;
-                        }
-                    }
-                    PointerPhase::Move => {}
-                }
-            }
-
-            if let TerminalEvent::Pointer(pointer_ev) = mapped
-                && pointer_ev.phase == TerminalPointerPhase::Move
-            {
-                let move_ctx = remote_move_context(&input_backend.handle);
-                let forward = input_hover
-                    .lock()
-                    .is_ok_and(|mut h| h.should_forward_pointer_move(move_ctx, pointer_ev));
-                if !forward {
-                    if hover_underline_changed {
-                        notify_hover_change(&input_backend.handle, ctx);
-                    }
-                    return EventHandled::Handled;
-                }
-            }
-
-            let blink_redraw = input_backend
-                .handle
-                .on_local_event(&mapped, std::time::Instant::now());
-            (input_backend.on_event)(mapped);
-            if hover_underline_changed {
-                notify_hover_change(&input_backend.handle, ctx);
-            } else if key_wakes || blink_redraw {
-                ctx.invalidate_paint();
-            }
-            EventHandled::Handled
+            handle_remote_input(event, ctx, &input_backend, &input_hover, &gate_active)
         });
 
         let cursor_hover = Arc::clone(&hover);
@@ -630,3 +481,167 @@ pub fn terminal_widget_with_focus(
 
 #[cfg(test)]
 mod tests;
+
+fn compute_ime_effect(
+    handle: &RemoteTerminalHandle,
+    renderer: &Mutex<Option<TerminalRenderPipeline>>,
+    context: &ExternalDrawContext,
+) -> ImeEffect {
+    let target = render_target_from_context(context);
+    let mut effect = ImeEffect::set_allowed(true);
+    let area = (|| {
+        if target.allocation_size.0 == 0
+            || target.allocation_size.1 == 0
+            || !target.scale_factor.is_finite()
+            || target.scale_factor <= 0.0
+        {
+            return None;
+        }
+        let mut renderer_guard = renderer.lock().ok()?;
+        let renderer = renderer_guard.as_mut()?;
+        renderer.sync_shared_fonts();
+        let metrics = *renderer.metrics();
+        let state = handle.state.lock().ok()?;
+        let (_, proj, _) = state.projection.as_ref()?;
+        let viewport = RenderViewport::from_target(target, &metrics);
+        let (x, y) = harbor_terminal::render::ime_anchor_position(
+            proj.preedit.as_ref(),
+            (proj.snapshot.cursor_x, proj.snapshot.cursor_y),
+            proj.snapshot.rows,
+            proj.snapshot.cols,
+            &viewport,
+        );
+        let position = Point::new(x / target.scale_factor, y / target.scale_factor);
+        let size = Size::new(
+            (metrics.cell_width / target.scale_factor).max(1.0),
+            (metrics.line_height / target.scale_factor).max(1.0),
+        );
+        Some((position, size))
+    })();
+    if let Some((position, size)) = area {
+        effect.position = Some(position);
+        effect.size = Some(size);
+    }
+    effect
+}
+
+fn handle_remote_input(
+    event: &UiEvent,
+    ctx: &mut harbor_widget::ext::EventCtx,
+    backend: &RemoteBackend,
+    hover: &Arc<Mutex<TerminalHoverState>>,
+    gate_active: &Arc<AtomicBool>,
+) -> EventHandled {
+    if gate_suppresses_event(gate_active.load(Ordering::Acquire), event) {
+        return EventHandled::Handled;
+    }
+    if let UiEvent::PointerBoundary(boundary) = event {
+        if boundary.kind == PointerBoundaryKind::Leave
+            && hover.lock().is_ok_and(|mut h| {
+                h.last_position = None;
+                if h.captured_pointer.is_none() {
+                    h.pointer_down = false;
+                    h.last_sent_move = None;
+                }
+                h.clear_feedback()
+            })
+        {
+            notify_hover_change(&backend.handle, ctx);
+        }
+        return EventHandled::Handled;
+    }
+
+    if let UiEvent::Focus(FocusEvent::Lost) = event
+        && let Some(pointer_id) = hover
+            .lock()
+            .ok()
+            .and_then(|mut h| h.captured_pointer.take())
+    {
+        ctx.release_pointer(pointer_id);
+    }
+
+    let Some(hover_underline_changed) = update_hover_for_event(hover, &backend.handle, event)
+    else {
+        return EventHandled::Ignored;
+    };
+
+    let key_wakes = wakes_redraw_for_routed_input(event);
+    let Some(mapped) = terminal_event_from_ui_event(event.clone()) else {
+        if hover_underline_changed {
+            notify_hover_change(&backend.handle, ctx);
+        }
+        return EventHandled::Ignored;
+    };
+
+    if let UiEvent::Pointer(p) = event {
+        match p.phase {
+            PointerPhase::Down => {
+                let is_scrollbar = matches!(
+                    mapped,
+                    TerminalEvent::Pointer(pe) if pe.button == TerminalPointerButton::Left
+                ) && backend.handle.state.lock().ok().is_some_and(|state| {
+                    let (Some((_, proj, _)), Some((viewport, scale))) =
+                        (state.projection.as_ref(), state.last_viewport)
+                    else {
+                        return false;
+                    };
+                    proj.snapshot.input_modes.mouse_tracking == MouseTrackingMode::Disabled
+                        && is_scrollbar_thumb_hit(
+                            &proj.snapshot,
+                            &viewport,
+                            scale,
+                            (p.position.x, p.position.y),
+                        )
+                });
+                if let Ok(mut h) = hover.lock() {
+                    h.captured_pointer = Some(p.pointer_id);
+                    h.scrollbar_drag = is_scrollbar;
+                    h.last_sent_move = None;
+                }
+                ctx.capture_pointer(p.pointer_id);
+            }
+            PointerPhase::Up | PointerPhase::Cancel => {
+                if let Ok(mut h) = hover.lock() {
+                    if h.captured_pointer == Some(p.pointer_id) {
+                        h.captured_pointer = None;
+                    }
+                    h.scrollbar_drag = false;
+                    h.last_sent_move = None;
+                }
+                ctx.release_pointer(p.pointer_id);
+            }
+            PointerPhase::WheelLine { .. } | PointerPhase::WheelPixel { .. } => {
+                if let Ok(mut h) = hover.lock() {
+                    h.last_sent_move = None;
+                }
+            }
+            PointerPhase::Move => {}
+        }
+    }
+
+    if let TerminalEvent::Pointer(pointer_ev) = mapped
+        && pointer_ev.phase == TerminalPointerPhase::Move
+    {
+        let move_ctx = remote_move_context(&backend.handle);
+        let forward = hover
+            .lock()
+            .is_ok_and(|mut h| h.should_forward_pointer_move(move_ctx, pointer_ev));
+        if !forward {
+            if hover_underline_changed {
+                notify_hover_change(&backend.handle, ctx);
+            }
+            return EventHandled::Handled;
+        }
+    }
+
+    let blink_redraw = backend
+        .handle
+        .on_local_event(&mapped, std::time::Instant::now());
+    (backend.on_event)(mapped);
+    if hover_underline_changed {
+        notify_hover_change(&backend.handle, ctx);
+    } else if key_wakes || blink_redraw {
+        ctx.invalidate_paint();
+    }
+    EventHandled::Handled
+}

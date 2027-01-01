@@ -21,6 +21,7 @@ pub use appearance::{
     SystemAppearanceSignals,
 };
 pub use fuzzy::{FuzzyMatch, fuzzy_match};
+use harbor_widget::state::Signal;
 pub use palette::{
     PaletteEditorLifetime, PaletteEntry, PaletteLevel, PaletteState, ProfileLaunchIntent,
     availability as palette_availability, candidates as palette_candidates,
@@ -28,7 +29,9 @@ pub use palette::{
 pub use quick_save::{
     ProjectReview, QuickSaveDraft, QuickSaveLifetime, QuickSaveState, QuickSaveSubmission,
 };
-pub use search_bar::{SEARCH_PANEL_HEIGHT, SEARCH_PANEL_INSET, SearchScope, SearchUiState};
+pub use search_bar::{
+    SEARCH_PANEL_HEIGHT, SEARCH_PANEL_INSET, SearchScope, SearchSessionState, SearchUiState,
+};
 use std::sync::Arc;
 pub use tab_groups::{
     GroupContextMenuState, GroupEditorMode, GroupEditorState, GroupEditorSubmission,
@@ -59,7 +62,6 @@ pub struct WorkspaceUiState {
     pub software_renderer: bool,
     pub backdrop_available: bool,
     pub backdrop_fallback: [f32; 3],
-    pub notices: ConfigurationNotices,
     pub popups: crate::overlay::popups::PopupSlot,
     pub disconnect_reason: Option<String>,
     pub update_available: bool,
@@ -79,7 +81,6 @@ impl Default for WorkspaceUiState {
             software_renderer: false,
             backdrop_available: false,
             backdrop_fallback: harbor_config::WindowBackdropStyle::default().fallback,
-            notices: ConfigurationNotices::default(),
             popups: crate::overlay::popups::PopupSlot::default(),
             disconnect_reason: None,
             update_available: false,
@@ -89,11 +90,61 @@ impl Default for WorkspaceUiState {
 
 type SplitRatioQueue = std::rc::Rc<std::cell::RefCell<Vec<(Vec<bool>, f32)>>>;
 
+/// Cohesive drag-state facade for queued split-divider ratio adjustments.
+#[derive(Clone, Default)]
+pub struct SplitDragController {
+    pending_ratios: SplitRatioQueue,
+    drag_depth: std::rc::Rc<std::cell::Cell<usize>>,
+    flush_pending: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl SplitDragController {
+    pub fn record_ratio(&self, path: Vec<bool>, ratio: f32) {
+        if ratio.is_finite() {
+            self.pending_ratios.borrow_mut().push((
+                path,
+                ratio.clamp(
+                    harbor_config::SPLIT_RATIO_MIN,
+                    harbor_config::SPLIT_RATIO_MAX,
+                ),
+            ));
+        }
+    }
+
+    pub fn drain_ratios(&self) -> Vec<(Vec<bool>, f32)> {
+        std::mem::take(&mut *self.pending_ratios.borrow_mut())
+    }
+
+    pub fn begin(&self) {
+        self.drag_depth.set(self.drag_depth.get().saturating_add(1));
+    }
+
+    pub fn end(&self) {
+        let depth = self.drag_depth.get();
+        if depth > 0 {
+            let next = depth - 1;
+            self.drag_depth.set(next);
+            if next == 0 {
+                self.flush_pending.set(true);
+            }
+        }
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.drag_depth.get() > 0
+    }
+
+    pub fn take_flush(&self) -> bool {
+        self.flush_pending.replace(false)
+    }
+}
+
 /// App-wide publication and the sole one-shot action inbox, independent of tab sync.
 #[derive(Clone)]
 pub struct WorkspaceUiController {
     #[doc(hidden)]
     pub store: Store<WorkspaceUiState, AppCommandRequest>,
+    notices: Signal<ConfigurationNotices>,
     #[doc(hidden)]
     pub tabs: TabUiController,
     terminal_focus: FocusHandle,
@@ -106,9 +157,7 @@ pub struct WorkspaceUiController {
     #[doc(hidden)]
     pub pane_allocations: crate::pane::layout::PaneAllocations,
     pane_drag: crate::pane::drag::PaneDragController,
-    pending_split_ratios: SplitRatioQueue,
-    split_drag_depth: std::rc::Rc<std::cell::Cell<usize>>,
-    split_drag_flush_pending: std::rc::Rc<std::cell::Cell<bool>>,
+    split_drag: SplitDragController,
     scratchpad: crate::scratchpad::ScratchpadController,
 }
 
@@ -120,6 +169,7 @@ impl WorkspaceUiController {
     ) -> Self {
         Self {
             store: Store::new(WorkspaceUiState::default()),
+            notices: Signal::new(ConfigurationNotices::default()),
             tabs: TabUiController::new(snapshots, active_bridge, logical_width),
             terminal_focus: FocusHandle::new(),
             pane_focus: Default::default(),
@@ -128,10 +178,42 @@ impl WorkspaceUiController {
             disconnect_focus: FocusHandle::new(),
             pane_allocations: Default::default(),
             pane_drag: crate::pane::drag::PaneDragController::new(),
-            pending_split_ratios: Default::default(),
-            split_drag_depth: Default::default(),
-            split_drag_flush_pending: Default::default(),
+            split_drag: SplitDragController::default(),
             scratchpad: crate::scratchpad::ScratchpadController::new(),
+        }
+    }
+
+    pub fn notices_signal(&self) -> &Signal<ConfigurationNotices> {
+        &self.notices
+    }
+
+    pub fn notices(&self) -> ConfigurationNotices {
+        self.notices.read().clone()
+    }
+
+    pub fn watch_notices(&self, cx: &mut BuildCx) -> ConfigurationNotices {
+        cx.track(&self.notices);
+        self.notices.read().clone()
+    }
+
+    pub fn split_drag(&self) -> &SplitDragController {
+        &self.split_drag
+    }
+
+    /// Resolves the active command target `(bridge, search_open)` across the
+    /// expanded scratchpad overlay and the main workspace.
+    pub fn active_command_target(
+        &self,
+        active_bridge: Option<&TerminalWidgetBridge>,
+        main_search_open: bool,
+    ) -> (Option<TerminalWidgetBridge>, bool) {
+        if self.scratchpad.is_expanded() {
+            (
+                self.scratchpad.bridge().or_else(|| active_bridge.cloned()),
+                self.scratchpad.is_search_open(),
+            )
+        } else {
+            (active_bridge.cloned(), main_search_open)
         }
     }
 
@@ -158,43 +240,27 @@ impl WorkspaceUiController {
     }
 
     pub fn record_split_ratio(&self, path: Vec<bool>, ratio: f32) {
-        if ratio.is_finite() {
-            self.pending_split_ratios.borrow_mut().push((
-                path,
-                ratio.clamp(
-                    harbor_config::SPLIT_RATIO_MIN,
-                    harbor_config::SPLIT_RATIO_MAX,
-                ),
-            ));
-        }
+        self.split_drag.record_ratio(path, ratio);
     }
 
     pub fn drain_split_ratios(&self) -> Vec<(Vec<bool>, f32)> {
-        std::mem::take(&mut *self.pending_split_ratios.borrow_mut())
+        self.split_drag.drain_ratios()
     }
 
     pub fn begin_split_drag(&self) {
-        self.split_drag_depth
-            .set(self.split_drag_depth.get().saturating_add(1));
+        self.split_drag.begin();
     }
 
     pub fn end_split_drag(&self) {
-        let depth = self.split_drag_depth.get();
-        if depth > 0 {
-            let next = depth - 1;
-            self.split_drag_depth.set(next);
-            if next == 0 {
-                self.split_drag_flush_pending.set(true);
-            }
-        }
+        self.split_drag.end();
     }
 
     pub fn is_split_dragging(&self) -> bool {
-        self.split_drag_depth.get() > 0
+        self.split_drag.is_dragging()
     }
 
     pub fn take_split_drag_flush(&self) -> bool {
-        self.split_drag_flush_pending.replace(false)
+        self.split_drag.take_flush()
     }
 
     /// Scoped editor/button intents may only act on the still-live popup lifetime.
@@ -496,12 +562,12 @@ impl WorkspaceUiController {
         &self,
         now: std::time::Instant,
     ) -> (bool, Option<std::time::Instant>) {
-        let deadline = self.store.state().read().notices.deadline();
+        let deadline = self.notices.read().deadline();
         if !deadline.is_some_and(|deadline| now >= deadline) {
             return (false, deadline);
         }
         let expired = self.update_notices(|notices| notices.expire(now));
-        (expired, self.store.state().read().notices.deadline())
+        (expired, self.notices.read().deadline())
     }
 
     pub fn dismiss_notification(&self, revision: u64) {
@@ -555,7 +621,12 @@ impl WorkspaceUiController {
     }
 
     fn update_notices(&self, update: impl FnOnce(&mut ConfigurationNotices) -> bool) -> bool {
-        self.update_state(|state| update(&mut state.notices))
+        let mut notices = self.notices.read().clone();
+        if !update(&mut notices) {
+            return false;
+        }
+        self.notices.set(notices);
+        true
     }
 }
 

@@ -106,7 +106,7 @@ impl RemoteSessionCoordinator {
         };
         self.ipc.send(&ClientMessage::SessionAction {
             session_id: SessionIdDto(sid.0),
-            action: SessionActionDto::CopyMode(CopyModeActionDto::Key(key.into())),
+            action: SessionActionDto::CopyMode(CopyModeActionDto::Key(key)),
         });
         CommandEffect::default()
     }

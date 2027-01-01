@@ -277,7 +277,7 @@ impl ServerWorkspace {
                     }
                 }
                 CopyModeActionDto::Key(key) => {
-                    let outcome = session.terminal.handle_copy_mode_key(key.into());
+                    let outcome = session.terminal.handle_copy_mode_key(key);
                     if let Some(text) = outcome.clipboard_text {
                         out.effects.push(HostEffectDto::SetClipboard(text));
                     }

@@ -60,6 +60,51 @@ pub enum PaneNodeDto {
     },
 }
 
+impl PaneNodeDto {
+    /// Returns the session owning `target_pane` inside this subtree.
+    pub fn find_session_for_pane(&self, target_pane: PaneIdDto) -> Option<SessionIdDto> {
+        match self {
+            Self::Leaf {
+                pane_id,
+                session_id,
+                ..
+            } => (*pane_id == target_pane).then_some(*session_id),
+            Self::Split { first, second, .. } => first
+                .find_session_for_pane(target_pane)
+                .or_else(|| second.find_session_for_pane(target_pane)),
+        }
+    }
+
+    /// Appends every leaf `(pane_id, session_id)` in pre-order traversal.
+    pub fn collect_sessions(&self, out: &mut Vec<(PaneIdDto, SessionIdDto)>) {
+        match self {
+            Self::Leaf {
+                pane_id,
+                session_id,
+                ..
+            } => out.push((*pane_id, *session_id)),
+            Self::Split { first, second, .. } => {
+                first.collect_sessions(out);
+                second.collect_sessions(out);
+            }
+        }
+    }
+
+    /// Returns whether `target_session` exists in this subtree and was launched via SSH.
+    pub fn session_is_remote_ssh(&self, target_session: SessionIdDto) -> Option<bool> {
+        match self {
+            Self::Leaf {
+                session_id,
+                is_remote_ssh,
+                ..
+            } => (*session_id == target_session).then_some(*is_remote_ssh),
+            Self::Split { first, second, .. } => first
+                .session_is_remote_ssh(target_session)
+                .or_else(|| second.session_is_remote_ssh(target_session)),
+        }
+    }
+}
+
 /// Wire summary of a single workspace tab.
 #[derive(Clone, Debug, PartialEq, Encode, Decode)]
 pub struct TabSummaryDto {
@@ -100,4 +145,31 @@ pub struct WorkspaceTopologyDto {
     pub tabs: Vec<TabSummaryDto>,
     pub active_tab: Option<TabIdDto>,
     pub scratchpad: Option<ScratchpadSummaryDto>,
+}
+
+impl WorkspaceTopologyDto {
+    /// Returns the currently active tab summary, if any.
+    pub fn active_tab(&self) -> Option<&TabSummaryDto> {
+        let active = self.active_tab?;
+        self.tabs.iter().find(|t| t.id == active)
+    }
+
+    /// Returns the focused pane's session ID in the active tab, if any.
+    pub fn active_session_id(&self) -> Option<SessionIdDto> {
+        let tab = self.active_tab()?;
+        tab.tree.find_session_for_pane(tab.focused_pane)
+    }
+
+    /// Collects all live session IDs referenced by tabs and the optional scratchpad.
+    pub fn collect_session_ids(&self, out: &mut Vec<SessionIdDto>) {
+        let mut leaves = Vec::new();
+        for tab in &self.tabs {
+            leaves.clear();
+            tab.tree.collect_sessions(&mut leaves);
+            out.extend(leaves.iter().map(|&(_, sid)| sid));
+        }
+        if let Some(scratchpad) = &self.scratchpad {
+            out.push(scratchpad.session_id);
+        }
+    }
 }

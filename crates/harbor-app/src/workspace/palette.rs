@@ -234,38 +234,18 @@ pub fn availability(
 fn command_context(
     state: &WorkspaceUiState,
     active_bridge: Option<&TerminalWidgetBridge>,
-    target: Option<SessionId>,
+    search_open: bool,
     has_scratchpad: bool,
 ) -> CommandContext {
     CommandContext {
         alternate_screen: active_bridge.is_some_and(TerminalWidgetBridge::is_alt_screen),
-        search_open: state
-            .popups
-            .get::<SearchUiState>()
-            .is_some_and(|search| Some(search.source) == target),
+        search_open,
         has_scratchpad,
         update_available: state.update_available,
     }
 }
 
 impl WorkspaceUiController {
-    /// Resolves the active command target `(bridge, search_open)` across the
-    /// expanded scratchpad overlay and the main workspace.
-    pub fn active_command_target(
-        &self,
-        active_bridge: Option<&TerminalWidgetBridge>,
-        main_search_open: bool,
-    ) -> (Option<TerminalWidgetBridge>, bool) {
-        if self.scratchpad.is_expanded() {
-            (
-                self.scratchpad.bridge().or_else(|| active_bridge.cloned()),
-                self.scratchpad.is_search_open(),
-            )
-        } else {
-            (active_bridge.cloned(), main_search_open)
-        }
-    }
-
     fn command_context_for(
         &self,
         state: &WorkspaceUiState,
@@ -278,14 +258,12 @@ impl WorkspaceUiController {
             .is_some_and(|search| Some(search.source) == target);
         let (effective_bridge, search_open) =
             self.active_command_target(active_bridge, main_search_open);
-        let mut ctx = command_context(
+        command_context(
             state,
             effective_bridge.as_ref(),
-            target,
+            search_open,
             self.scratchpad.has_live_session(),
-        );
-        ctx.search_open = search_open;
-        ctx
+        )
     }
 
     fn palette_context(&self) -> CommandContext {

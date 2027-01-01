@@ -1,13 +1,12 @@
 //! Server workspace floating scratchpad session lifecycle actions.
 
 use std::sync::mpsc;
-use std::time::Instant;
 
 use anyhow::Result;
 use harbor_ipc::protocol::{ScratchpadActionDto, SessionIdDto};
 use harbor_terminal::TerminalSize;
 
-use super::{DEFAULT_COLS, DEFAULT_ROWS, ServerSession, ServerTab, ServerWorkspace};
+use super::{DEFAULT_COLS, DEFAULT_ROWS, ServerSession, ServerWorkspace};
 use crate::runtime::ServerControl;
 
 impl ServerWorkspace {
@@ -45,20 +44,15 @@ impl ServerWorkspace {
                 Ok((true, None))
             }
             ScratchpadActionDto::PromoteToTab => {
-                let Some(sid) = self.topology.scratchpad_session.take() else {
+                let Some((sid, mutation)) = self.topology.promote_scratchpad_to_tab() else {
                     return Ok((false, None));
                 };
                 self.cancel_scratchpad_search();
-                let tab_id = self.topology.alloc_tab_id();
-                let pane_id = self.topology.alloc_pane_id();
-                let tab = ServerTab::single(tab_id, None, pane_id, sid);
-                self.topology.insert_tab_at(tab, None, None);
-                self.topology.active_tab = Some(tab_id);
                 if let Some(session) = self.sessions.get_mut(&sid) {
                     session.clear_unread_and_attention();
                 }
-                self.mark_workspace_state_dirty(Instant::now());
-                Ok((true, None))
+                let changed = self.apply_topology_mutation(mutation);
+                Ok((changed, None))
             }
             ScratchpadActionDto::ClearAttention => {
                 let Some(sid) = self.topology.scratchpad_session else {

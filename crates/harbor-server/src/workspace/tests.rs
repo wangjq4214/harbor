@@ -5004,7 +5004,10 @@ fn scratchpad_search_is_isolated_from_main_workspace_and_cleans_up_on_close_or_p
         .execute_scratchpad_action(ScratchpadActionDto::PromoteToTab, &wake_tx)
         .unwrap();
     assert!(promoted);
-    assert!(!ws.scratchpad_search.has_pending());
+    assert!(
+        !ws.search
+            .slot_has_pending(super::search::SearchSlot::Scratchpad)
+    );
     assert!(ws.take_dirty_search_update().is_none());
 
     // Closing a scratchpad with an active search emits a dirty clear for the scratchpad only.
@@ -6258,8 +6261,11 @@ fn reset_terminal_cancels_only_matching_search_slot() {
     // Resetting the scratchpad cancels only scratchpad search; main search stays pending.
     use harbor_ipc::protocol::SessionActionDto;
     let _ = ws.execute_session_action(sp_sid, SessionActionDto::ResetTerminal, now);
-    assert!(!ws.scratchpad_search.has_pending());
-    assert!(ws.search.has_pending());
+    assert!(
+        !ws.search
+            .slot_has_pending(super::search::SearchSlot::Scratchpad)
+    );
+    assert!(ws.search.slot_has_pending(super::search::SearchSlot::Main));
 
     // Re-arm scratchpad search, then reset main: only main search is cancelled.
     let _ = ws.search_query(
@@ -6271,8 +6277,11 @@ fn reset_terminal_cancels_only_matching_search_slot() {
         now,
     );
     let _ = ws.execute_session_action(main_sid, SessionActionDto::ResetTerminal, now);
-    assert!(!ws.search.has_pending());
-    assert!(ws.scratchpad_search.has_pending());
+    assert!(!ws.search.slot_has_pending(super::search::SearchSlot::Main));
+    assert!(
+        ws.search
+            .slot_has_pending(super::search::SearchSlot::Scratchpad)
+    );
 
     // retire_all cancels both slots.
     ws.retire_all();

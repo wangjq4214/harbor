@@ -8,6 +8,8 @@ use harbor_ipc::protocol::{
     SessionSearchSpansDto,
 };
 
+use harbor_widget::prelude::FocusHandle;
+
 use super::{RemoteSessionCoordinator, convert};
 
 pub(super) const SEARCH_BUSY_DELAY: Duration = Duration::from_millis(200);
@@ -165,6 +167,21 @@ impl RemoteSessionCoordinator {
         match target {
             SearchTarget::Main => self.workspace_ui.publish_search_status(label),
             SearchTarget::Scratchpad => self.workspace_ui.scratchpad().publish_search_status(label),
+        }
+    }
+
+    pub(super) fn active_search_target(&self) -> SearchTarget {
+        if self.workspace_ui.scratchpad().is_expanded() {
+            SearchTarget::Scratchpad
+        } else {
+            SearchTarget::Main
+        }
+    }
+
+    pub(super) fn target_focus_handle(&self, target: SearchTarget) -> FocusHandle {
+        match target {
+            SearchTarget::Scratchpad => self.workspace_ui.scratchpad().focus_handle(),
+            SearchTarget::Main => self.workspace_ui.terminal_focus(),
         }
     }
 

@@ -1,6 +1,7 @@
 //! Mounted quick-save flow: real editor, modal routing, one-shot Host admission.
 use super::palette_support::*;
 use super::*;
+use harbor_app::command::QuickSaveCommand;
 use harbor_app::{QuickSaveDraft, command::CommandSource};
 use harbor_config::{ProfileId, SessionProfile, ShellSettings};
 
@@ -38,7 +39,10 @@ fn start(ui: &WorkspaceUiController, runtime: &mut Runtime, draft: QuickSaveDraf
 fn advance(ui: &WorkspaceUiController, runtime: &mut Runtime) {
     tap(runtime, Key::Enter);
     let request = take_one(ui);
-    assert_eq!(request.command, AppCommand::AdvanceQuickSave);
+    assert_eq!(
+        request.command,
+        AppCommand::QuickSave(QuickSaveCommand::Advance)
+    );
     runtime.request_focus(&ui.navigate_quick_save(request).unwrap());
     runtime.update(Instant::now());
 }
@@ -374,7 +378,10 @@ fn quick_save_naming_and_review_are_compact_borderless_and_readable() {
         "Save must remain visible: {save:?}"
     );
     tap(&mut runtime, Key::Enter);
-    assert_eq!(take_one(&ui).command, AppCommand::CommitQuickSave);
+    assert_eq!(
+        take_one(&ui).command,
+        AppCommand::QuickSave(QuickSaveCommand::Commit)
+    );
 }
 
 #[test]
@@ -457,7 +464,10 @@ fn quick_save_final_actions_align_right_and_wrap_at_narrow_widths() {
         "wrapping must retain keyboard focus"
     );
     tap(&mut runtime, Key::Enter);
-    assert_eq!(take_one(&ui).command, AppCommand::CommitQuickSave);
+    assert_eq!(
+        take_one(&ui).command,
+        AppCommand::QuickSave(QuickSaveCommand::Commit)
+    );
 }
 
 #[test]
@@ -494,7 +504,10 @@ fn quick_save_entry_and_palette_reach_input_only_naming_and_equivalent_advance()
     assert!((button.size().height - input.size().height).abs() < 0.01);
     click(&mut runtime, button);
     let request = take_one(&ui);
-    assert_eq!(request.command, AppCommand::AdvanceQuickSave);
+    assert_eq!(
+        request.command,
+        AppCommand::QuickSave(QuickSaveCommand::Advance)
+    );
     runtime.request_focus(&ui.navigate_quick_save(request).unwrap());
     runtime.update(Instant::now());
     assert!(painted(&runtime).contains("Saved source"));
@@ -533,7 +546,10 @@ fn quick_save_invalid_names_ime_and_repeated_enter_never_commit_or_leak() {
         let button = keyed_rect(&runtime, "save-advance");
         click(&mut runtime, button);
         let request = take_one(&ui);
-        assert_eq!(request.command, AppCommand::AdvanceQuickSave);
+        assert_eq!(
+            request.command,
+            AppCommand::QuickSave(QuickSaveCommand::Advance)
+        );
         assert!(ui.navigate_quick_save(request).is_none());
         runtime.set_focus(editor_focus);
         runtime.update(Instant::now());
@@ -571,7 +587,7 @@ fn quick_save_return_retains_capture_and_name_stale_delivery_cannot_replace_it()
     let (_tabs, ui, mut runtime, bytes) = fixture();
     start(&ui, &mut runtime, draft());
     replace(&mut runtime, "Retained");
-    let old = popup(&ui, AppCommand::AdvanceQuickSave);
+    let old = popup(&ui, AppCommand::QuickSave(QuickSaveCommand::Advance));
     let effects = runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(
         Key::Character('v'),
         ctrl(),
@@ -584,7 +600,7 @@ fn quick_save_return_retains_capture_and_name_stale_delivery_cannot_replace_it()
     runtime.update(Instant::now());
     runtime.complete_clipboard(paste.id, Ok("late clipboard".into()));
     runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::Ime("late IME".into())));
-    let back = popup(&ui, AppCommand::EditQuickSave);
+    let back = popup(&ui, AppCommand::QuickSave(QuickSaveCommand::Edit));
     runtime.request_focus(&ui.navigate_quick_save(back).unwrap());
     runtime.update(Instant::now());
     assert!(painted(&runtime).contains("Retained"));
@@ -594,12 +610,14 @@ fn quick_save_return_retains_capture_and_name_stale_delivery_cannot_replace_it()
     tap(&mut runtime, Key::Enter);
     runtime.update(Instant::now());
     assert!(painted(&runtime).contains("source arg"));
-    let retired = popup(&ui, AppCommand::CancelQuickSave);
+    let retired = popup(&ui, AppCommand::QuickSave(QuickSaveCommand::Cancel));
     start(&ui, &mut runtime, draft());
     assert!(!ui.cancel_quick_save(retired));
     assert!(
-        ui.take_quick_save_submission(AppCommandRequest::shortcut(AppCommand::CommitQuickSave))
-            .is_none()
+        ui.take_quick_save_submission(AppCommandRequest::shortcut(AppCommand::QuickSave(
+            QuickSaveCommand::Commit
+        )))
+        .is_none()
     );
     tap(&mut runtime, Key::Escape);
     assert!(ui.cancel_quick_save(take_one(&ui)));
@@ -618,7 +636,10 @@ fn quick_save_only_selected_environment_is_admitted_after_acknowledgment_once() 
     focus_control(&mut runtime, "quick-save-final");
     tap(&mut runtime, Key::Enter);
     let request = take_one(&ui);
-    assert_eq!(request.command, AppCommand::CommitQuickSave);
+    assert_eq!(
+        request.command,
+        AppCommand::QuickSave(QuickSaveCommand::Commit)
+    );
     let submission = ui.take_quick_save_submission(request).unwrap();
     assert!(submission.profile.launch.environment.is_empty());
     assert!(ui.take_quick_save_submission(request).is_none());
@@ -687,7 +708,7 @@ fn quick_save_unknown_context_requires_explicit_correction_and_retains_it() {
     focus_control(&mut runtime, "project-apply");
     tap(&mut runtime, Key::Enter);
     runtime.update(Instant::now());
-    let back = popup(&ui, AppCommand::EditQuickSave);
+    let back = popup(&ui, AppCommand::QuickSave(QuickSaveCommand::Edit));
     runtime.request_focus(&ui.navigate_quick_save(back).unwrap());
     runtime.update(Instant::now());
     advance(&ui, &mut runtime);
@@ -1146,12 +1167,15 @@ fn quick_save_design_roles_separate_checks_actions_and_field_groups() {
     assert!(heading_scale > label_scale);
 
     // Naming advance is a normal keyboard-focusable control in the same style family.
-    ui.cancel_quick_save(popup(&ui, AppCommand::CancelQuickSave));
+    ui.cancel_quick_save(popup(&ui, AppCommand::QuickSave(QuickSaveCommand::Cancel)));
     start(&ui, &mut runtime, draft());
     replace(&mut runtime, "Keyboard naming");
     focus_control(&mut runtime, "save-advance");
     tap(&mut runtime, Key::Enter);
-    assert_eq!(take_one(&ui).command, AppCommand::AdvanceQuickSave);
+    assert_eq!(
+        take_one(&ui).command,
+        AppCommand::QuickSave(QuickSaveCommand::Advance)
+    );
     assert!(ui.drain_actions().is_empty());
 }
 
@@ -1214,7 +1238,7 @@ fn quick_save_naming_is_stable_and_uses_shared_notifications_and_search_icon_fee
     start(&ui, &mut runtime, draft());
     let naming = panel_rect(&runtime);
     let editor_focus = runtime.input().focused();
-    assert!(ui.store.state().read().notices.message().is_none());
+    assert!(ui.notices().message().is_none());
     assert!(!painted(&runtime).contains("Enter a preset name"));
     assert!(!painted(&runtime).contains("Save…"));
     let button = keyed_rect(&runtime, "save-advance");
@@ -1261,7 +1285,7 @@ fn quick_save_naming_is_stable_and_uses_shared_notifications_and_search_icon_fee
 
     // Validation is explicit, not a warning shown while merely typing or opening.
     replace(&mut runtime, "  ");
-    assert!(ui.store.state().read().notices.message().is_none());
+    assert!(ui.notices().message().is_none());
     assert_eq!(panel_rect(&runtime), naming);
     tap(&mut runtime, Key::Enter);
     assert!(ui.navigate_quick_save(take_one(&ui)).is_none());
@@ -1276,9 +1300,9 @@ fn quick_save_naming_is_stable_and_uses_shared_notifications_and_search_icon_fee
         naming,
         "validation cannot resize naming"
     );
-    assert_eq!(ui.store.state().read().notices.title(), "Save preset");
+    assert_eq!(ui.notices().title(), "Save preset");
     assert!(review_text(&runtime).contains("Enter a preset name"));
-    let revision = ui.store.state().read().notices.revision;
+    let revision = ui.notices().revision;
     let notice = keyed_rect(&runtime, &format!("configuration-notification-{revision}"));
     // The root-escape wrapper can fill the window; inspect the actual notification material.
     let delta = runtime.pending_delta().unwrap();
@@ -1294,7 +1318,7 @@ fn quick_save_naming_is_stable_and_uses_shared_notifications_and_search_icon_fee
     );
     ui.advance_notifications(Instant::now() + std::time::Duration::from_secs(4));
     runtime.update(Instant::now());
-    assert!(ui.store.state().read().notices.message().is_none());
+    assert!(ui.notices().message().is_none());
     assert_eq!(panel_rect(&runtime), naming);
 
     // A new editing episode may report the same error; unrelated notices remain owned separately.
@@ -1307,20 +1331,14 @@ fn quick_save_naming_is_stable_and_uses_shared_notifications_and_search_icon_fee
     assert!(ui.navigate_quick_save(take_one(&ui)).is_none());
     runtime.update(Instant::now());
     assert!(
-        ui.store
-            .state()
-            .read()
-            .notices
+        ui.notices()
             .message()
             .unwrap()
             .contains("Enter a preset name")
     );
-    let stale = popup(&ui, AppCommand::AdvanceQuickSave);
-    assert!(ui.cancel_quick_save(popup(&ui, AppCommand::CancelQuickSave)));
-    assert_eq!(
-        ui.store.state().read().notices.message().as_deref(),
-        Some("Unrelated reload")
-    );
+    let stale = popup(&ui, AppCommand::QuickSave(QuickSaveCommand::Advance));
+    assert!(ui.cancel_quick_save(popup(&ui, AppCommand::QuickSave(QuickSaveCommand::Cancel))));
+    assert_eq!(ui.notices().message().as_deref(), Some("Unrelated reload"));
     assert!(ui.navigate_quick_save(stale).is_none());
     ui.publish_configuration_notice(ConfigurationNoticeSource::Reload, None);
     start(&ui, &mut runtime, draft());
@@ -1329,7 +1347,10 @@ fn quick_save_naming_is_stable_and_uses_shared_notifications_and_search_icon_fee
     focus_control(&mut runtime, "save-advance");
     tap(&mut runtime, Key::Enter);
     let request = take_one(&ui);
-    assert_eq!(request.command, AppCommand::AdvanceQuickSave);
+    assert_eq!(
+        request.command,
+        AppCommand::QuickSave(QuickSaveCommand::Advance)
+    );
     assert!(ui.navigate_quick_save(request).is_some());
     assert!(
         ui.drain_actions().is_empty(),

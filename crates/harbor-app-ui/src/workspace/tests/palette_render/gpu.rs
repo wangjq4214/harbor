@@ -1,4 +1,5 @@
 use super::*;
+use harbor_app::command::QuickSaveCommand;
 
 // Orthogonal DPI x surface-format coverage: exercises every supported scale
 // (1.0x, 1.5x, 2.0x) and both linear/sRGB formats without full Cartesian duplication.
@@ -436,7 +437,10 @@ fn quick_save_review_pixels_match_palette_glass_without_dimming_the_window() {
             replace(&mut runtime, "Palette-like glass");
             tap(&mut runtime, Key::Enter);
             let request = take_one(&controller);
-            assert_eq!(request.command, AppCommand::AdvanceQuickSave);
+            assert_eq!(
+                request.command,
+                AppCommand::QuickSave(QuickSaveCommand::Advance)
+            );
             runtime.request_focus(&controller.navigate_quick_save(request).unwrap());
             runtime.update(Instant::now());
             let delta = runtime.pending_delta().unwrap();

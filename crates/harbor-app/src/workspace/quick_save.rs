@@ -1,5 +1,6 @@
 //! Application-owned input-only naming and in-window review state. No filesystem effects.
 use super::*;
+use crate::command::QuickSaveCommand;
 #[path = "quick_save_project.rs"]
 pub mod project_review;
 use harbor_config::{SessionProfile, ShellSettings};
@@ -77,11 +78,9 @@ fn name_error(
 
 impl WorkspaceUiController {
     pub fn open_quick_save(&self, draft: QuickSaveDraft) -> FocusHandle {
+        self.publish_configuration_notice(ConfigurationNoticeSource::QuickSave, None);
         let mut focus = None;
         self.update_state(|state| {
-            state
-                .notices
-                .publish(ConfigurationNoticeSource::QuickSave, None);
             focus = Some(state.popups.open(|_| QuickSaveState {
                 project: ProjectReview::new(draft.project.clone()),
                 approved_project: None,
@@ -120,29 +119,28 @@ impl WorkspaceUiController {
                 return false;
             }
             match request.command {
-                AppCommand::AdvanceQuickSave if save.review_name.is_none() => {
+                AppCommand::QuickSave(QuickSaveCommand::Advance) if save.review_name.is_none() => {
                     if save.input.value().composition.is_some() {
                         return false;
                     }
                     if let Some(error) = name_error(&save.input.text(), &state.profiles) {
-                        state
-                            .notices
-                            .publish(ConfigurationNoticeSource::QuickSave, Some(error.into()));
-                        return true;
+                        self.publish_configuration_notice(
+                            ConfigurationNoticeSource::QuickSave,
+                            Some(error.into()),
+                        );
+                        return false;
                     }
                     save.review_name = Some(save.input.text().trim().into());
                     // A sink receives initial review focus, never the final Save button.
                     save.focus = FocusHandle::new();
                 }
-                AppCommand::EditQuickSave if save.review_name.is_some() => {
+                AppCommand::QuickSave(QuickSaveCommand::Edit) if save.review_name.is_some() => {
                     save.input = TextEditingController::new(save.review_name.take().unwrap());
                     save.focus = FocusHandle::new();
                 }
                 _ => return false,
             }
-            state
-                .notices
-                .publish(ConfigurationNoticeSource::QuickSave, None);
+            self.publish_configuration_notice(ConfigurationNoticeSource::QuickSave, None);
             save.error = None;
             save.review_scroll.jump_to(0.0);
             save.project.retire_editors();
@@ -152,24 +150,20 @@ impl WorkspaceUiController {
         focus
     }
     fn cancel_quick_save_generation(&self, generation: u64) -> bool {
-        self.update_state_if(
+        let closed = self.update_state_if(
             |state| state.popups.is_current_of::<QuickSaveState>(generation),
-            |state| {
-                if !state.popups.close_if::<QuickSaveState>(generation) {
-                    return false;
-                }
-                state
-                    .notices
-                    .publish(ConfigurationNoticeSource::QuickSave, None);
-                true
-            },
-        )
+            |state| state.popups.close_if::<QuickSaveState>(generation),
+        );
+        if closed {
+            self.publish_configuration_notice(ConfigurationNoticeSource::QuickSave, None);
+        }
+        closed
     }
     pub fn cancel_quick_save(&self, request: AppCommandRequest) -> bool {
         let crate::command::CommandSource::Popup { generation } = request.source else {
             return false;
         };
-        if request.command != AppCommand::CancelQuickSave {
+        if request.command != AppCommand::QuickSave(QuickSaveCommand::Cancel) {
             return false;
         }
         self.cancel_quick_save_generation(generation)
@@ -208,7 +202,7 @@ impl WorkspaceUiController {
         });
         if queued {
             self.store.dispatcher().dispatch(AppCommandRequest::popup(
-                AppCommand::CommitQuickSave,
+                AppCommand::QuickSave(QuickSaveCommand::Commit),
                 generation,
             ));
         }
@@ -221,7 +215,7 @@ impl WorkspaceUiController {
         let crate::command::CommandSource::Popup { generation } = request.source else {
             return None;
         };
-        if request.command != AppCommand::CommitQuickSave {
+        if request.command != AppCommand::QuickSave(QuickSaveCommand::Commit) {
             return None;
         }
         let mut submission = None;
@@ -312,13 +306,13 @@ impl crate::overlay::popups::Popup for QuickSaveState {
         true
     }
     fn admits_command(&self, request: crate::command::AppCommandRequest) -> bool {
-        use crate::command::AppCommand;
+        use crate::command::{AppCommand, QuickSaveCommand};
         matches!(
             request.command,
-            AppCommand::AdvanceQuickSave
-                | AppCommand::EditQuickSave
-                | AppCommand::CancelQuickSave
-                | AppCommand::CommitQuickSave
+            AppCommand::QuickSave(QuickSaveCommand::Advance)
+                | AppCommand::QuickSave(QuickSaveCommand::Edit)
+                | AppCommand::QuickSave(QuickSaveCommand::Cancel)
+                | AppCommand::QuickSave(QuickSaveCommand::Commit)
         )
     }
     fn notification_inset(&self) -> f32 {

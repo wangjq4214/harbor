@@ -5,6 +5,8 @@ mod box_drawing;
 #[cfg(feature = "render-pipeline")]
 mod color_atlas;
 #[cfg(feature = "render-pipeline")]
+mod color_math;
+#[cfg(feature = "render-pipeline")]
 pub(crate) mod cursor;
 #[cfg(feature = "render-pipeline")]
 pub(crate) mod decoration;

@@ -1,7 +1,6 @@
 use std::sync::Mutex;
 
-use harbor_terminal::TerminalSize;
-use harbor_terminal::render::{RenderViewport, TerminalRenderPipeline, VisibleSelection};
+use harbor_terminal::render::{TerminalRenderPipeline, VisibleSelection};
 use harbor_widget::ext::{ExternalDrawContext, ScissorRect};
 
 use super::remote::RemoteTerminalHandle;
@@ -24,42 +23,32 @@ pub(super) fn compute_remote_damage(
     let Ok(state) = handle.state.try_lock() else {
         return Some(full);
     };
-    let &(update_id, ref projection, _) = state.projection.as_ref()?;
-    let blink_visible = state.blink_visible_at(std::time::Instant::now());
-    let metrics = *renderer.metrics();
-    let viewport = RenderViewport::from_target(target, &metrics);
-    let grid_changed = renderer.grid_size()
-        != (TerminalSize {
-            rows: projection.snapshot.rows,
-            cols: projection.snapshot.cols,
-        });
-    let viewport_changed = state.last_viewport != Some((viewport, target.scale_factor));
-    let scale_changed = renderer.raster_scale() != target.scale_factor;
-    let blink_changed = state.last_blink_visible != Some(blink_visible);
-    let focused_changed = state.last_focused != Some(state.focused);
-    let update_changed = state.last_prepared_update_id != Some(update_id);
+    let diff = state.evaluate_diff(renderer, target, std::time::Instant::now())?;
+    let (_, projection, _) = state.projection.as_ref()?;
+    let viewport = diff.viewport;
+    let blink_changed = diff.blink_changed;
+    let update_changed = diff.update_changed;
     let next_visible_selection = projection
         .selection
         .and_then(|bounds| VisibleSelection::from_snapshot(&projection.snapshot, bounds));
     let selection_changed = next_visible_selection != state.last_visible_selection;
-    let has_overlay = projection.preedit.is_some() || !projection.image_placements.is_empty();
-    let overlay_active = has_overlay || state.last_had_overlay;
+    let overlay_active = diff.has_overlay || state.last_had_overlay;
     if !update_changed
-        && !grid_changed
-        && !viewport_changed
-        && !scale_changed
+        && !diff.grid_changed
+        && !diff.viewport_changed
+        && !diff.scale_changed
         && !blink_changed
-        && !focused_changed
+        && !diff.focused_changed
         && !state.dirty
         && !state.aux_dirty
         && !renderer.has_pending_decoration_update()
     {
         return None;
     }
-    if grid_changed
-        || viewport_changed
-        || scale_changed
-        || focused_changed
+    if diff.grid_changed
+        || diff.viewport_changed
+        || diff.scale_changed
+        || diff.focused_changed
         || state.aux_dirty
         || state.unprepared_updates > 1
         || renderer.has_pending_decoration_update()
@@ -142,4 +131,28 @@ pub(super) fn compute_remote_damage(
         }
     }
     dirty_box
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::remote::projection_has_overlay;
+
+    #[test]
+    fn sticky_prompt_counts_as_overlay_for_damage_and_draw() {
+        let mut term = harbor_terminal::Terminal::new_headless(6, 30);
+        term.put_str("\x1b]133;A\x07$ \x1b]133;B\x07long-cmd\r\n\x1b]133;C\x07");
+        for i in 0..12 {
+            term.put_str(&format!("out-{i}\r\n"));
+        }
+        term.put_str("\x1b]133;D;0\x07");
+        let now = std::time::Instant::now();
+        let initial = term.read_update(now);
+        assert!(initial.sticky_prompt.is_none());
+        assert!(!projection_has_overlay(initial.projection()));
+
+        term.command_scroll_up(6);
+        let scrolled = term.read_update(now);
+        assert!(scrolled.sticky_prompt.is_some());
+        assert!(projection_has_overlay(scrolled.projection()));
+    }
 }

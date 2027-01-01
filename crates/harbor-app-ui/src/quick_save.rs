@@ -8,7 +8,7 @@ use crate::appearance::{
     popup_icon_button_style,
 };
 use harbor_app::{
-    command::{AppCommand, AppCommandRequest},
+    command::{AppCommand, AppCommandRequest, QuickSaveCommand},
     overlay::notifications::ConfigurationNoticeSource,
     workspace::{QuickSaveLifetime, QuickSaveState, ResolvedAppearance, WorkspaceUiController},
 };
@@ -136,7 +136,7 @@ fn review_header(
                     .disabled(save.pending())
                     .on_click(move |_| {
                         back.dispatch(AppCommandRequest::popup(
-                            AppCommand::EditQuickSave,
+                            AppCommand::QuickSave(QuickSaveCommand::Edit),
                             generation,
                         ))
                     })
@@ -353,7 +353,7 @@ fn review_footer(
                     .disabled(save.pending())
                     .on_click(move |_| {
                         cancel.dispatch(AppCommandRequest::popup(
-                            AppCommand::CancelQuickSave,
+                            AppCommand::QuickSave(QuickSaveCommand::Cancel),
                             generation,
                         ))
                     })
@@ -396,13 +396,13 @@ fn naming_step(
         })
         .on_submit(move |_| {
             submit.dispatch(AppCommandRequest::popup(
-                AppCommand::AdvanceQuickSave,
+                AppCommand::QuickSave(QuickSaveCommand::Advance),
                 generation,
             ))
         })
         .on_escape(move || {
             cancel.dispatch(AppCommandRequest::popup(
-                AppCommand::CancelQuickSave,
+                AppCommand::QuickSave(QuickSaveCommand::Cancel),
                 generation,
             ))
         });
@@ -413,7 +413,7 @@ fn naming_step(
         .disabled(save.pending())
         .on_click(move |_| {
             advance.dispatch(AppCommandRequest::popup(
-                AppCommand::AdvanceQuickSave,
+                AppCommand::QuickSave(QuickSaveCommand::Advance),
                 generation,
             ))
         });
@@ -452,7 +452,7 @@ fn panel(
     });
     let shortcuts = ShortcutMap::new().bind(
         KeyChord::new(Key::Escape, Modifiers::default()),
-        AppCommand::CancelQuickSave,
+        AppCommand::QuickSave(QuickSaveCommand::Cancel),
     );
     let review_sections = save.review_name.as_ref().map(|name| {
         let recipe_error = save.project.recipe().err();

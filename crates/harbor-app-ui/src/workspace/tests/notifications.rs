@@ -85,12 +85,12 @@ fn notification_preserves_terminal_focus_allocation_and_routes_dismissal_as_host
         };
         assert_eq!(actions[0].focus, TabFocusPolicy::PreserveRail);
         assert!(
-            controller.store.state().read().notices.message().is_some(),
+            controller.notices().message().is_some(),
             "routing never mutates Host state"
         );
         controller.dismiss_notification(revision);
         runtime.update(Instant::now());
-        assert!(controller.store.state().read().notices.message().is_none());
+        assert!(controller.notices().message().is_none());
         assert_eq!(runtime.input().focused(), focused);
         assert_eq!(terminal_surface_rect(&runtime), before);
         controller.publish_configuration_notice(
@@ -151,7 +151,7 @@ fn idle_notification_expiry_removes_glass_without_changing_terminal_focus_or_all
         ConfigurationNoticeSource::Resource,
         Some("Unrecovered resource failure".into()),
     );
-    assert_eq!(controller.store.state().read().notices.message(), None);
+    assert_eq!(controller.notices().message(), None);
     assert_eq!(
         controller.advance_notifications(Instant::now()),
         (false, None)
@@ -288,7 +288,7 @@ fn reload_rebinding_keeps_consumed_press_repeat_and_release_out_of_terminal() {
         .sync(vec![snapshot(1, true, false)], Some(test_bridge), 1000.0);
     assert!(controller.store.state().read().keybindings.is_some());
     assert_eq!(
-        controller.store.state().read().notices.message().as_deref(),
+        controller.notices().message().as_deref(),
         Some("Configuration reloaded")
     );
     runtime.update(Instant::now());

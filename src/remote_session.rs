@@ -43,7 +43,7 @@ use search::{RemoteSearchState, SearchTarget};
 pub(crate) struct RemoteSessionCoordinator {
     ipc: IpcSessionSlot,
     panes: RemotePaneRegistry,
-    pub(crate) workspace_ui: WorkspaceUiController,
+    pub(super) workspace_ui: WorkspaceUiController,
     ui_fonts: UiFontSettings,
     paste: PasteState,
     confirmation: ConfirmationState,
@@ -360,8 +360,40 @@ impl RemoteSessionCoordinator {
         self.panes.trim_idle_text_resources(now, max_idle)
     }
 
-    pub(crate) fn idle_text_resource_deadline(&self, max_idle: Duration) -> Option<Instant> {
-        self.panes.idle_text_resource_deadline(max_idle)
+    pub(crate) fn workspace_ui_handle(&self) -> WorkspaceUiController {
+        self.workspace_ui.clone()
+    }
+
+    pub(crate) fn terminal_focus(&self) -> FocusHandle {
+        self.workspace_ui.terminal_focus()
+    }
+
+    pub(crate) fn resolved_appearance(&self) -> harbor_app::workspace::ResolvedAppearance {
+        self.workspace_ui.resolved_appearance()
+    }
+
+    pub(crate) fn set_software_renderer(&self, software: bool) {
+        self.workspace_ui.set_software_renderer(software);
+    }
+
+    pub(crate) fn set_backdrop(&self, available: bool, fallback: [f32; 3]) {
+        self.workspace_ui.set_backdrop(available, fallback);
+    }
+
+    pub(crate) fn publish_system_appearance(
+        &self,
+        signals: harbor_app::workspace::SystemAppearanceSignals,
+    ) -> bool {
+        self.workspace_ui.publish_system_appearance(signals)
+    }
+
+    pub(crate) fn publish_configuration_notice(
+        &self,
+        source: harbor_app::overlay::notifications::ConfigurationNoticeSource,
+        message: Option<String>,
+    ) {
+        self.workspace_ui
+            .publish_configuration_notice(source, message);
     }
 
     pub(crate) fn active_window_title(&self) -> String {
@@ -421,25 +453,81 @@ impl RemoteSessionCoordinator {
         sync.next_deadline
     }
 
-    pub(crate) fn advance_timers(&mut self, now: Instant) -> (bool, Option<Instant>) {
+    pub(crate) fn advance_idle(
+        &mut self,
+        now: Instant,
+        host: &WinitWindowHost,
+    ) -> (bool, Option<Instant>) {
         let mut changed = false;
         let mut earliest: Option<Instant> = None;
+        let mut merge = |item_changed: bool, deadline: Option<Instant>| {
+            changed |= item_changed;
+            if let Some(d) = deadline {
+                earliest = Some(earliest.map_or(d, |cur| cur.min(d)));
+            }
+        };
 
         for target in [SearchTarget::Main, SearchTarget::Scratchpad] {
             let (label, deadline) = self.search_state_mut(target).advance_busy_timer(now);
             if let Some(label) = label {
                 self.publish_search_status(target, &label);
-                changed = true;
-            }
-            if let Some(d) = deadline {
-                earliest = Some(earliest.map_or(d, |cur| cur.min(d)));
+                merge(true, deadline);
+            } else {
+                merge(false, deadline);
             }
         }
+
+        let (notices_expired, notice_deadline) = self.workspace_ui.advance_notifications(now);
+        merge(notices_expired, notice_deadline);
+
+        let (drag_changed, drag_deadline) = self.workspace_ui.advance_tab_drag(now);
+        merge(drag_changed, drag_deadline);
+
+        let (rail_hover_changed, rail_hover_deadline) = self.workspace_ui.advance_rail_hover(now);
+        merge(rail_hover_changed, rail_hover_deadline);
+
+        let (scratchpad_idle_changed, scratchpad_idle_deadline) =
+            self.workspace_ui.scratchpad().advance_idle(now);
+        if scratchpad_idle_changed {
+            self.sync_renderer_visibility(host);
+        }
+        merge(scratchpad_idle_changed, scratchpad_idle_deadline);
+
+        const IDLE_WARP_TIMEOUT: Duration = Duration::from_secs(30);
+        let _ = self.panes.trim_idle_text_resources(now, IDLE_WARP_TIMEOUT);
+        merge(
+            false,
+            self.panes.idle_text_resource_deadline(IDLE_WARP_TIMEOUT),
+        );
+
+        self.flush_pending_file_drop();
 
         (changed, earliest)
     }
 
-    pub(crate) fn cancel_quick_save_on_focus_loss(&mut self) -> bool {
+    pub(crate) fn handle_window_focus(
+        &mut self,
+        focused: bool,
+        host: &mut WinitWindowHost,
+        wait: &mut Option<ControlFlowEffect>,
+    ) {
+        if !focused && self.clear_file_drop_highlight() {
+            merge_wait(wait, host.request_frame().wait);
+        }
+        self.workspace_ui.set_window_active(focused);
+        self.set_window_focused(focused);
+        merge_wait(wait, host.request_frame().wait);
+        if !focused
+            && (self.workspace_ui.cancel_palette() || self.cancel_quick_save_on_focus_loss())
+        {
+            merge_wait(
+                wait,
+                host.request_focus(&self.workspace_ui.terminal_focus()).wait,
+            );
+        }
+    }
+
+    fn cancel_quick_save_on_focus_loss(&mut self) -> bool {
         if self.workspace_ui.cancel_quick_save_on_focus_loss() {
             self.ipc.send(&ClientMessage::CancelQuickSave);
             true

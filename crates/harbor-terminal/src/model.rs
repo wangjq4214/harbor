@@ -462,6 +462,25 @@ impl Cell {
                     .contains(CellAttrs::INVERSE | CellAttrs::UNDERLINE | CellAttrs::OVERLINE))
     }
 
+    /// Whether a cell paints no glyph, suffix, wide marker, background,
+    /// decoration, or hyperlink on screen.
+    ///
+    /// Unlike [`Self::is_visibly_meaningful_blank`], this includes strikethrough
+    /// and hyperlinks because it is used for visual placement (sticky prompts
+    /// and duration pills) rather than reflow blank retention.
+    pub(crate) fn is_visually_blank(&self) -> bool {
+        self.ch == ' '
+            && self.suffix().is_empty()
+            && !self.isolated_mark
+            && !self.wide_continuation
+            && self.bg == Color::Default
+            && !self.attrs.contains(CellAttrs::INVERSE)
+            && !self.attrs.contains(CellAttrs::STRIKETHROUGH)
+            && !self.attrs.contains(CellAttrs::OVERLINE)
+            && self.attrs.underline_style() == UnderlineStyle::Off
+            && self.hyperlink().is_none()
+    }
+
     /// Sets the public cell fields and clears any screen-local hyperlink identity.
     pub fn set(&mut self, ch: char, fg: Color, bg: Color, attrs: CellAttrs, protected: bool) {
         self.set_with_hyperlink(ch, fg, bg, attrs, protected, None);

@@ -168,16 +168,7 @@ fn palette_empty_results_disabled_rows_and_filter_changes_cannot_execute_phantom
     tap(&mut runtime, Key::Enter);
     assert!(controller.drain_actions().is_empty());
     assert_eq!(tabs.snapshots().len(), 1);
-    assert!(
-        controller
-            .store
-            .state()
-            .read()
-            .notices
-            .message()
-            .unwrap()
-            .contains("Rejected")
-    );
+    assert!(controller.notices().message().unwrap().contains("Rejected"));
     replace(&mut runtime, "app.new-tab");
     tap(&mut runtime, Key::Enter);
     assert_eq!(

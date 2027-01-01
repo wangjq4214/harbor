@@ -117,23 +117,12 @@ impl ServerWorkspace {
                 dragged_tab,
                 target_tab,
             } => {
-                if dragged_tab == target_tab {
-                    return Err(anyhow!("cannot create a tab group from a single tab"));
-                }
-                let Some(dragged) = self.topology.tabs.iter().find(|t| t.id == dragged_tab) else {
-                    return Err(anyhow!("tab {} does not exist", dragged_tab.0));
-                };
-                let Some(target) = self.topology.tabs.iter().find(|t| t.id == target_tab) else {
-                    return Err(anyhow!("tab {} does not exist", target_tab.0));
-                };
-                if dragged.group_id.is_some() || target.group_id.is_some() {
-                    return Err(anyhow!("hover-merge requires two ungrouped tabs"));
-                }
-
-                let inferred_dir = target
-                    .panes
+                let inferred_dir = self
+                    .topology
+                    .tabs
                     .iter()
-                    .find(|p| p.id == target.focused_pane)
+                    .find(|t| t.id == target_tab)
+                    .and_then(|target| target.panes.iter().find(|p| p.id == target.focused_pane))
                     .and_then(|p| {
                         self.validated_session_local_directory_for_program(p.session_id, None)
                     })
@@ -142,61 +131,10 @@ impl ServerWorkspace {
                             local.logical_path().components().collect();
                         normalized.to_str().map(str::to_owned)
                     });
-
-                let gid = self.topology.alloc_group_id();
-                let inferred_name = inferred_dir
-                    .as_deref()
-                    .and_then(|p| std::path::Path::new(p).file_name())
-                    .and_then(|n| n.to_str())
-                    .map(str::trim)
-                    .filter(|n| !n.is_empty())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("Group {}", gid.0));
-
-                self.topology.groups.push(ServerTabGroup {
-                    id: gid,
-                    name: inferred_name,
-                    default_directory: inferred_dir,
-                    collapsed: false,
-                    persistent: false,
-                });
-
-                self.topology
-                    .rail_order
-                    .retain(|item| *item != RailItemDto::Tab(dragged_tab));
-                let mut replaced = false;
-                for item in &mut self.topology.rail_order {
-                    if *item == RailItemDto::Tab(target_tab) {
-                        *item = RailItemDto::Group(gid);
-                        replaced = true;
-                        break;
-                    }
-                }
-                if !replaced {
-                    self.topology.rail_order.push(RailItemDto::Group(gid));
-                }
-
-                let target_pos = self
-                    .topology
-                    .tabs
-                    .iter()
-                    .position(|t| t.id == target_tab)
-                    .expect("target tab verified above");
-                let mut target_entry = self.topology.tabs.remove(target_pos);
-                let dragged_pos = self
-                    .topology
-                    .tabs
-                    .iter()
-                    .position(|t| t.id == dragged_tab)
-                    .expect("dragged tab verified above");
-                let mut dragged_entry = self.topology.tabs.remove(dragged_pos);
-
-                target_entry.group_id = Some(gid);
-                dragged_entry.group_id = Some(gid);
-                self.topology.tabs.push(target_entry);
-                self.topology.tabs.push(dragged_entry);
-                self.topology.normalize_tab_order();
-                Ok(true)
+                let mutation =
+                    self.topology
+                        .create_group_from_tabs(dragged_tab, target_tab, inferred_dir)?;
+                Ok(self.apply_topology_mutation(mutation))
             }
         }
     }

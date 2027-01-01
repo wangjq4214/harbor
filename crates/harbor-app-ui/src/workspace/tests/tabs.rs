@@ -1087,8 +1087,8 @@ fn unchanged_global_publications_do_not_rebuild_the_workspace() {
     let allocation = terminal_surface_rect(&runtime);
     let version = controller.store.state().version();
     let built = builds.get();
-    let revision = controller.store.state().read().notices.revision;
-    let deadline = controller.store.state().read().notices.deadline();
+    let revision = controller.notices().revision;
+    let deadline = controller.notices().deadline();
 
     controller.publish_keybindings(bindings);
     controller.publish_search_status("No Result");
@@ -1119,24 +1119,39 @@ fn unchanged_global_publications_do_not_rebuild_the_workspace() {
     runtime.update(Instant::now());
     assert_eq!(builds.get(), built + 1);
 
+    let store_version_before_dismiss = controller.store.state().version();
     controller.dismiss_notification(revision);
-    let dismissed_version = controller.store.state().version();
+    let dismissed_notice_version = controller.notices_signal().version();
     controller.dismiss_notification(revision);
     controller.publish_configuration_notice(
         ConfigurationNoticeSource::Reload,
         Some("invalid TOML".into()),
     );
-    assert_eq!(controller.store.state().version(), dismissed_version);
-    assert!(controller.store.state().read().notices.message().is_none());
+    assert_eq!(
+        controller.notices_signal().version(),
+        dismissed_notice_version
+    );
+    assert_eq!(
+        controller.store.state().version(),
+        store_version_before_dismiss
+    );
+    assert!(controller.notices().message().is_none());
 
     // Recovery changes deduplication history even when no notice is visible.
     controller.publish_configuration_notice(ConfigurationNoticeSource::Reload, None);
-    assert_eq!(controller.store.state().version(), dismissed_version + 1);
+    assert_eq!(
+        controller.notices_signal().version(),
+        dismissed_notice_version + 1
+    );
+    assert_eq!(
+        controller.store.state().version(),
+        store_version_before_dismiss
+    );
     controller.publish_configuration_notice(
         ConfigurationNoticeSource::Reload,
         Some("invalid TOML".into()),
     );
-    assert!(controller.store.state().read().notices.message().is_some());
+    assert!(controller.notices().message().is_some());
 }
 
 #[test]
@@ -1156,7 +1171,7 @@ fn global_publication_survives_tab_mutations_responsive_changes_and_root_replace
         Some("invalid TOML".into()),
     );
     let mut runtime = mount(controller.clone(), 1000, 320);
-    let revision = controller.store.state().read().notices.revision;
+    let revision = controller.notices().revision;
     controller.dismiss_notification(revision);
     controller.publish_configuration_notice(
         ConfigurationNoticeSource::Observation,
@@ -1187,7 +1202,7 @@ fn global_publication_survives_tab_mutations_responsive_changes_and_root_replace
             "tabs cannot republish global state"
         );
         assert_eq!(
-            controller.store.state().read().notices.message().as_deref(),
+            controller.notices().message().as_deref(),
             Some("watch unavailable")
         );
         runtime.request_focus(&controller.terminal_focus());
@@ -1210,18 +1225,18 @@ fn global_publication_survives_tab_mutations_responsive_changes_and_root_replace
         Some("invalid TOML".into()),
     );
     assert_eq!(
-        controller.store.state().read().notices.message().as_deref(),
+        controller.notices().message().as_deref(),
         Some("watch unavailable")
     );
     controller.publish_configuration_notice(ConfigurationNoticeSource::Observation, None);
-    assert!(controller.store.state().read().notices.message().is_none());
+    assert!(controller.notices().message().is_none());
     controller.publish_configuration_notice(ConfigurationNoticeSource::Reload, None);
     controller.publish_configuration_notice(
         ConfigurationNoticeSource::Reload,
         Some("invalid TOML".into()),
     );
     assert_eq!(
-        controller.store.state().read().notices.message().as_deref(),
+        controller.notices().message().as_deref(),
         Some("invalid TOML")
     );
     runtime.set_root(
@@ -1239,7 +1254,7 @@ fn global_publication_survives_tab_mutations_responsive_changes_and_root_replace
     assert_eq!(controller.drain_actions().len(), 1);
     assert_eq!(controller.tabs.state.read().snapshots.len(), 2);
     assert_eq!(
-        controller.store.state().read().notices.message().as_deref(),
+        controller.notices().message().as_deref(),
         Some("invalid TOML")
     );
 }
