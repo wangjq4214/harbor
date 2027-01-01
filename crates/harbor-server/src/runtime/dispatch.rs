@@ -616,6 +616,22 @@ impl ServerState {
                     message: format!("{err:#}"),
                 },
             },
+            ControlRequest::Tab {
+                target,
+                title,
+                color_tag,
+                pinned,
+            } => match self.workspace.control_tab(target, title, color_tag, pinned) {
+                Ok((result, changed)) => {
+                    if changed && self.has_writable_client() {
+                        self.send_topology();
+                    }
+                    ControlResponse::Tab(result)
+                }
+                Err(err) => ControlResponse::Error {
+                    message: format!("{err:#}"),
+                },
+            },
         }
     }
 

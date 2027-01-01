@@ -265,6 +265,24 @@ fn ipc_v19_control_messages_round_trip() {
         ControlRequest::Focus {
             target: ControlFocusTarget::Tab(TabIdDto(9)),
         },
+        ControlRequest::Tab {
+            target: Some(ControlFocusTarget::Tab(TabIdDto(4))),
+            title: Some(ControlTabTitleUpdate::Set("API".to_owned())),
+            color_tag: Some(ControlTabColorUpdate::Set(TabColorTagDto::Green)),
+            pinned: Some(true),
+        },
+        ControlRequest::Tab {
+            target: Some(ControlFocusTarget::Pane(PaneIdDto(5))),
+            title: Some(ControlTabTitleUpdate::Clear),
+            color_tag: Some(ControlTabColorUpdate::Clear),
+            pinned: Some(false),
+        },
+        ControlRequest::Tab {
+            target: None,
+            title: None,
+            color_tag: Some(ControlTabColorUpdate::Set(TabColorTagDto::Blue)),
+            pinned: None,
+        },
     ];
     for req in requests {
         let mut buf = Vec::new();
@@ -293,6 +311,9 @@ fn ipc_v19_control_messages_round_trip() {
                 id: TabIdDto(2),
                 group_id: Some(GroupIdDto(1)),
                 title: "pwsh".to_owned(),
+                custom_title: Some("API".to_owned()),
+                color_tag: Some(TabColorTagDto::Cyan),
+                pinned: true,
                 active: true,
                 focused_pane: PaneIdDto(10),
                 maximized_pane: Some(PaneIdDto(10)),
@@ -343,6 +364,13 @@ fn ipc_v19_control_messages_round_trip() {
             tab_id: TabIdDto(3),
             pane_id: PaneIdDto(12),
             session_id: SessionIdDto(22),
+        }),
+        ControlResponse::Tab(ControlTabResult {
+            tab_id: TabIdDto(3),
+            title: "API".to_owned(),
+            custom_title: Some("API".to_owned()),
+            color_tag: Some(TabColorTagDto::Green),
+            pinned: true,
         }),
         ControlResponse::Error {
             message: "pane 99 does not exist".to_owned(),

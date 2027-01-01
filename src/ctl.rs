@@ -8,7 +8,7 @@ use harbor_ipc::endpoint::PipeEndpoint;
 use harbor_ipc::protocol::{
     ControlCaptureMode, ControlCapturePayload, ControlFocusTarget, ControlLsPayload,
     ControlPaneLocation, ControlRequest, ControlResponse, ControlSendPayload, ControlSpawnResult,
-    GroupIdDto, PaneIdDto, RailItemDto, TabIdDto,
+    ControlTabResult, GroupIdDto, PaneIdDto, RailItemDto, TabIdDto,
 };
 use harbor_terminal::events::{CommandStatus, ProgramStatusKind, ProgressState};
 
@@ -91,6 +91,20 @@ fn resolve_target_pane(explicit: Option<u64>) -> Result<Option<PaneIdDto>, CtlEr
     Ok(read_env_pane_id()?.map(PaneIdDto))
 }
 
+fn resolve_tab_target(
+    tab_id: Option<u64>,
+    pane_id: Option<u64>,
+    env_pane_id: Option<u64>,
+) -> Option<ControlFocusTarget> {
+    if let Some(tid) = tab_id {
+        Some(ControlFocusTarget::Tab(TabIdDto(tid)))
+    } else if let Some(pid) = pane_id {
+        Some(ControlFocusTarget::Pane(PaneIdDto(pid)))
+    } else {
+        env_pane_id.map(|pid| ControlFocusTarget::Pane(PaneIdDto(pid)))
+    }
+}
+
 /// Runs one `harbor ctl` command and returns formatted stdout text on success.
 pub(crate) fn run_ctl(
     endpoint: &PipeEndpoint,
@@ -137,6 +151,11 @@ pub(crate) fn run_ctl(
                 "focused tab={} pane={} session={}\n",
                 result.tab_id.0, result.pane_id.0, result.session_id.0
             )
+        }),
+        ControlResponse::Tab(result) => Ok(if json {
+            format_tab_json(&result)
+        } else {
+            format_tab_human(&result)
         }),
         ControlResponse::Error { message } => Err(CtlError::Runtime(message)),
     }
@@ -249,6 +268,29 @@ fn build_request(command: CtlCommand) -> Result<(ControlRequest, Option<usize>),
             };
             Ok((ControlRequest::Focus { target }, None))
         }
+        CtlCommand::Tab {
+            pane_id,
+            tab_id,
+            title,
+            color_tag,
+            pinned,
+        } => {
+            let env_pane_id = if tab_id.is_none() && pane_id.is_none() {
+                read_env_pane_id()?
+            } else {
+                None
+            };
+            let target = resolve_tab_target(tab_id, pane_id, env_pane_id);
+            Ok((
+                ControlRequest::Tab {
+                    target,
+                    title,
+                    color_tag,
+                    pinned,
+                },
+                None,
+            ))
+        }
     }
 }
 
@@ -341,10 +383,14 @@ pub(crate) fn format_ls_json(payload: &ControlLsPayload) -> String {
         push_opt_display(&mut out, t.group_id.map(|g| g.0));
         out.push_str(",\"title\":");
         push_json_string(&mut out, &t.title);
+        out.push_str(",\"custom_title\":");
+        push_opt_str(&mut out, t.custom_title.as_deref());
+        out.push_str(",\"color_tag\":");
+        push_opt_str(&mut out, t.color_tag.map(|c| c.as_str()));
         let _ = write!(
             out,
-            ",\"active\":{},\"focused_pane\":{},\"maximized_pane\":",
-            t.active, t.focused_pane.0
+            ",\"pinned\":{},\"active\":{},\"focused_pane\":{},\"maximized_pane\":",
+            t.pinned, t.active, t.focused_pane.0
         );
         push_opt_display(&mut out, t.maximized_pane.map(|p| p.0));
         let _ = write!(
@@ -412,10 +458,23 @@ fn format_ls_human(payload: &ControlLsPayload) -> String {
         let group_label = t
             .group_id
             .map_or_else(|| "-".to_owned(), |g| g.0.to_string());
+        let custom_title = t
+            .custom_title
+            .as_deref()
+            .map_or_else(|| "-".to_owned(), |s| format!("{s:?}"));
+        let color_tag = t.color_tag.map_or("-", |c| c.as_str());
         let _ = writeln!(
             out,
-            "TAB{active_mark} {} group={} title={:?} broadcast={} unread={} attention={}",
-            t.id.0, group_label, t.title, t.broadcast_input, t.unread, t.needs_attention
+            "TAB{active_mark} {} group={} title={:?} custom_title={} color_tag={} pinned={} broadcast={} unread={} attention={}",
+            t.id.0,
+            group_label,
+            t.title,
+            custom_title,
+            color_tag,
+            t.pinned,
+            t.broadcast_input,
+            t.unread,
+            t.needs_attention
         );
         for p in &t.panes {
             let focus_mark = if p.active {
@@ -500,11 +559,37 @@ pub(crate) fn format_focused_json(result: &ControlPaneLocation) -> String {
     out
 }
 
+pub(crate) fn format_tab_json(result: &ControlTabResult) -> String {
+    let mut out = String::new();
+    let _ = write!(out, "{{\"tab_id\":{},\"title\":", result.tab_id.0);
+    push_json_string(&mut out, &result.title);
+    out.push_str(",\"custom_title\":");
+    push_opt_str(&mut out, result.custom_title.as_deref());
+    out.push_str(",\"color_tag\":");
+    push_opt_str(&mut out, result.color_tag.map(|c| c.as_str()));
+    let _ = writeln!(out, ",\"pinned\":{}}}", result.pinned);
+    out
+}
+
+fn format_tab_human(result: &ControlTabResult) -> String {
+    let custom_title = result
+        .custom_title
+        .as_deref()
+        .map_or_else(|| "-".to_owned(), |s| format!("{s:?}"));
+    let color_tag = result.color_tag.map_or("-", |c| c.as_str());
+    format!(
+        "tab={} title={:?} custom_title={} color_tag={} pinned={}\n",
+        result.tab_id.0, result.title, custom_title, color_tag, result.pinned
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use harbor_config::state_json::parse_json;
-    use harbor_ipc::protocol::{ControlPaneDto, ControlTabDto, SessionIdDto, TabGroupDto};
+    use harbor_config::state_json::{JsonValue, find_field, parse_json};
+    use harbor_ipc::protocol::{
+        ControlPaneDto, ControlTabDto, SessionIdDto, TabColorTagDto, TabGroupDto,
+    };
 
     #[test]
     fn formatted_json_outputs_are_valid_rfc8259_with_special_chars() {
@@ -522,7 +607,10 @@ mod tests {
             tabs: vec![ControlTabDto {
                 id: TabIdDto(2),
                 group_id: Some(GroupIdDto(1)),
-                title: "pwsh".to_owned(),
+                title: "API \"1\"".to_owned(),
+                custom_title: Some("API \"1\"".to_owned()),
+                color_tag: Some(TabColorTagDto::Green),
+                pinned: true,
                 active: true,
                 focused_pane: PaneIdDto(5),
                 maximized_pane: None,
@@ -550,7 +638,64 @@ mod tests {
             }],
         };
 
-        assert!(parse_json(&format_ls_json(&ls), 32).is_ok());
+        let ls_json = format_ls_json(&ls);
+        let JsonValue::Object(ls_obj) = parse_json(&ls_json, 32).expect("valid ls json") else {
+            panic!("expected ls object");
+        };
+        let tabs = find_field(&ls_obj, "tabs").unwrap().as_array().unwrap();
+        let JsonValue::Object(tab_obj) = &tabs[0] else {
+            panic!("expected tab object");
+        };
+        assert_eq!(
+            find_field(tab_obj, "custom_title").and_then(JsonValue::as_str),
+            Some("API \"1\"")
+        );
+        assert_eq!(
+            find_field(tab_obj, "color_tag").and_then(JsonValue::as_str),
+            Some("green")
+        );
+        assert_eq!(
+            find_field(tab_obj, "pinned").and_then(JsonValue::as_bool),
+            Some(true)
+        );
+        let ls_human = format_ls_human(&ls);
+        assert!(ls_human.contains("custom_title=\"API \\\"1\\\"\""));
+        assert!(ls_human.contains("color_tag=green"));
+        assert!(ls_human.contains("pinned=true"));
+
+        let tab_result = ControlTabResult {
+            tab_id: TabIdDto(2),
+            title: "pwsh".to_owned(),
+            custom_title: None,
+            color_tag: None,
+            pinned: false,
+        };
+        let tab_json = format_tab_json(&tab_result);
+        let JsonValue::Object(tab_res_obj) =
+            parse_json(&tab_json, 32).expect("valid tab result json")
+        else {
+            panic!("expected tab result object");
+        };
+        assert_eq!(
+            find_field(&tab_res_obj, "tab_id").and_then(JsonValue::as_u64),
+            Some(2)
+        );
+        assert!(matches!(
+            find_field(&tab_res_obj, "custom_title"),
+            Some(JsonValue::Null)
+        ));
+        assert!(matches!(
+            find_field(&tab_res_obj, "color_tag"),
+            Some(JsonValue::Null)
+        ));
+        assert_eq!(
+            find_field(&tab_res_obj, "pinned").and_then(JsonValue::as_bool),
+            Some(false)
+        );
+        assert_eq!(
+            format_tab_human(&tab_result),
+            "tab=2 title=\"pwsh\" custom_title=- color_tag=- pinned=false\n"
+        );
         assert!(
             parse_json(
                 &format_spawn_json(
@@ -592,5 +737,22 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn resolve_tab_target_follows_explicit_then_env_then_active_fallback() {
+        assert_eq!(
+            resolve_tab_target(Some(3), None, Some(9)),
+            Some(ControlFocusTarget::Tab(TabIdDto(3)))
+        );
+        assert_eq!(
+            resolve_tab_target(None, Some(4), Some(9)),
+            Some(ControlFocusTarget::Pane(PaneIdDto(4)))
+        );
+        assert_eq!(
+            resolve_tab_target(None, None, Some(9)),
+            Some(ControlFocusTarget::Pane(PaneIdDto(9)))
+        );
+        assert_eq!(resolve_tab_target(None, None, None), None);
     }
 }

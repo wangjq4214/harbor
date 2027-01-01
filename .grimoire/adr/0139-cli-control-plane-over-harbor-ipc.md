@@ -2,7 +2,7 @@
 
 **Status:** Active
 **Date:** 2026-12-24
-**Applies to:** `src/ctl.rs`, `crates/harbor-ipc/src/protocol/control.rs`, `crates/harbor-server/src/workspace/control.rs`
+**Applies to:** `src/cli.rs`, `src/ctl.rs`, `crates/harbor-ipc/src/protocol/control.rs`, `crates/harbor-server/src/workspace/control.rs`
 **Enforced by:** `tests/ctl_e2e.rs`, `crates/harbor-server/src/workspace/tests.rs`
 **Revisit when:** harbor ctl ships a dedicated console binary, auto-starts harbor-server, or exposes scratchpad/ANSI capture.
 **Extends:** [ADR 0115](./0115-client-server-architecture-and-resident-tray-daemon.md), [ADR 0124](./0124-server-authoritative-pane-ratios-and-broadcast-input-safety.md), [ADR 0127](./0127-agent-progress-status-notifications-and-attention-navigation.md), [ADR 0131](./0131-dev-and-named-instance-server-isolation.md), [ADR 0137](./0137-floating-scratchpad-terminal-lifecycle-and-overlay-layering.md)
@@ -39,6 +39,10 @@ Introducing `harbor ctl` (#263) must resolve five durable design tensions withou
 - **Surgical single-pane `send` and strictly read-only plain-text `capture`:**
   - `ctl send` delivers text or named keys strictly to the resolved single pane, ignoring `ServerTab.broadcast_input` even when broadcast mode is active and bypassing GUI multiline-paste confirmation (gated by same-user local Named Pipe isolation).
   - `ctl capture` emits plain UTF-8 text only in v1 (no `--ansi` SGR output) and uses read-only extraction APIs that never mutate visual selection or viewport `view_offset`. It supports visible viewport (default), `--lines <N>` (tail including primary scrollback, capped at available rows; visible viewport only on alternate screen), and `--last-command` (latest retained `OSC 133` command output, failing with exit `1` when unavailable or on alternate screen).
+- **Tab metadata inspection and mutation (`ctl ls` / `ctl tab`, sharing IPC v34):**
+  - `ControlTabDto` exposes `custom_title`, `color_tag`, and `pinned` in both human-readable and `--json` `ctl ls` outputs.
+  - `ctl tab` (`ControlRequest::Tab` / `ControlResponse::Tab`) updates `custom_title` / `--clear-title`, `color_tag` / `--clear-color`, and `--pin` / `--unpin` on a single regular tab, resolving target precedence as `--tab <id>` / `--pane <id>` → `$HARBOR_PANE_ID` → active tab, reusing server-side title normalization, container-scoped pin-to-top ordering, and `workspace-state.json` dirty tracking, and broadcasting `WorkspaceTopologyChanged` to attached GUI clients.
+  - Missing mutation flags, invalid color names, and conflicting flag pairs (`--tab` + `--pane`, `--title` + `--clear-title`, `--color` + `--clear-color`, `--pin` + `--unpin`) exit with code `2`. Color updates on grouped tabs are rejected server-side (exit code `1`) before mutating any field to preserve single `TabGroup` color ownership.
 
 ## Alternatives Rejected
 

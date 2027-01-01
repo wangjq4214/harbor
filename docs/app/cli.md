@@ -35,12 +35,13 @@ Every regular workspace pane launched by `harbor-server` receives `HARBOR_PANE_I
 
 - For `split`, `send`, and `capture`, pane resolution follows: `--pane <id>` → `$HARBOR_PANE_ID` → server's currently active/focused pane.
 - For `focus`, pass mutually exclusive `--pane <id>` or `--tab <id>`. If neither is supplied, `focus` falls back to `$HARBOR_PANE_ID`; otherwise it exits with code `2`.
+- For `tab`, pass mutually exclusive `--tab <id>` or `--pane <id>`. If neither is supplied, `tab` falls back to `$HARBOR_PANE_ID`, then to the server's active tab.
 
 ## Subcommands
 
 ### `ls`
 
-Lists regular tab groups, rail order, `active_tab`, tabs, and pre-order panes with dimensions, CWD, profile ID, alt-screen state, unread/attention flags, and `OSC 133` / `OSC 9;4` / `OSC 7501` status. The Floating Scratchpad Terminal is excluded in v1.
+Lists regular tab groups, rail order, `active_tab`, tabs (including `custom_title`, `color_tag`, and `pinned`), and pre-order panes with dimensions, CWD, profile ID, alt-screen state, unread/attention flags, and `OSC 133` / `OSC 9;4` / `OSC 7501` status. The Floating Scratchpad Terminal is excluded in v1.
 
 ```powershell
 harbor.exe ctl ls --json
@@ -111,6 +112,21 @@ Updates authoritative server tab/pane focus, expands a collapsed parent tab grou
 harbor.exe ctl focus --pane 2 --json
 harbor.exe ctl focus --tab 1 --json
 ```
+
+### `tab`
+
+Updates manual title, preset color tag, and/or close-protection pin state on a single regular tab. Valid mutations apply server-side title normalization and container-scoped pin-to-top ordering, mark `workspace-state.json` dirty when persistence is enabled, and push updated topology to attached GUI clients.
+
+```powershell
+harbor.exe ctl tab --tab 1 --title "API Server" --color green --pin --json
+harbor.exe ctl tab --pane 2 --clear-title --clear-color --unpin
+```
+
+- `--tab <id>` / `--pane <id>`: target selector (mutually exclusive; defaults to `$HARBOR_PANE_ID`, then the active tab).
+- `--title <text>` / `--clear-title`: set or clear the custom title (mutually exclusive; empty/whitespace-only `--title` exits `2`; server strips control chars, trims whitespace, and caps length at 120 characters).
+- `--color <red|orange|yellow|green|cyan|blue|purple>` / `--clear-color`: set or clear the preset color tag on an **ungrouped** tab (mutually exclusive; unknown colors exit `2`; grouped tabs inherit their group's color tag, so color updates on grouped tabs return exit code `1`).
+- `--pin` / `--unpin`: pin or unpin the tab (mutually exclusive).
+- At least one mutation flag is required; missing mutation flags or conflicting pairs exit with code `2`.
 
 ## Exit codes
 

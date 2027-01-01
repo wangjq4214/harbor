@@ -7,8 +7,9 @@ use anyhow::{Context as _, Result, anyhow};
 use harbor_config::ProfileId;
 use harbor_ipc::protocol::{
     ControlCaptureMode, ControlCapturePayload, ControlFocusResult, ControlFocusTarget, ControlKey,
-    ControlLsPayload, ControlPaneDto, ControlSendPayload, ControlSpawnResult, ControlTabDto,
-    GroupIdDto, PaneIdDto, ServerMessage, SessionIdDto, SplitAxisDto, TabIdDto,
+    ControlLsPayload, ControlPaneDto, ControlSendPayload, ControlSpawnResult,
+    ControlTabColorUpdate, ControlTabDto, ControlTabResult, ControlTabTitleUpdate, GroupIdDto,
+    PaneIdDto, ServerMessage, SessionIdDto, SplitAxisDto, TabIdDto,
 };
 use harbor_terminal::TerminalSize;
 use harbor_terminal::input::{
@@ -124,6 +125,9 @@ impl ServerWorkspace {
                     id: tab.id,
                     group_id: tab.group_id,
                     title: summary.title,
+                    custom_title: tab.custom_title.clone(),
+                    color_tag: tab.color_tag,
+                    pinned: tab.pinned,
                     active: is_active_tab,
                     focused_pane: tab.focused_pane,
                     maximized_pane: tab.maximized_pane,
@@ -358,6 +362,101 @@ impl ServerWorkspace {
                 tab_id,
                 pane_id,
                 session_id,
+            },
+            changed,
+        ))
+    }
+
+    /// Updates manual title, preset color tag, and/or pin state on one regular tab.
+    pub fn control_tab(
+        &mut self,
+        target: Option<ControlFocusTarget>,
+        title: Option<ControlTabTitleUpdate>,
+        color_tag: Option<ControlTabColorUpdate>,
+        pinned: Option<bool>,
+    ) -> Result<(ControlTabResult, bool)> {
+        if title.is_none() && color_tag.is_none() && pinned.is_none() {
+            return Err(anyhow!(
+                "tab update requires at least one of title, color_tag, or pinned"
+            ));
+        }
+
+        let tab_id = match target {
+            Some(ControlFocusTarget::Tab(tid)) => {
+                if !self.topology.tabs.iter().any(|t| t.id == tid) {
+                    return Err(anyhow!("tab {} does not exist", tid.0));
+                }
+                tid
+            }
+            Some(ControlFocusTarget::Pane(pid)) => self.resolve_regular_pane(Some(pid))?.0,
+            None => {
+                let Some(active_tab_id) = self.topology.active_tab else {
+                    return Err(anyhow!("no active tab"));
+                };
+                if !self.topology.tabs.iter().any(|t| t.id == active_tab_id) {
+                    return Err(anyhow!("no active tab"));
+                }
+                active_tab_id
+            }
+        };
+
+        if color_tag.is_some()
+            && self
+                .topology
+                .tabs
+                .iter()
+                .any(|t| t.id == tab_id && t.group_id.is_some())
+        {
+            return Err(anyhow!(
+                "color tags on grouped tabs are owned by their tab group; update the group color instead"
+            ));
+        }
+
+        let mut changed = false;
+        if let Some(tab) = self.topology.tabs.iter_mut().find(|t| t.id == tab_id) {
+            if let Some(title_update) = title {
+                let next_title = match title_update {
+                    ControlTabTitleUpdate::Set(raw) => super::tabs::normalize_tab_title(&raw),
+                    ControlTabTitleUpdate::Clear => None,
+                };
+                if tab.custom_title != next_title {
+                    tab.custom_title = next_title;
+                    changed = true;
+                }
+            }
+            if let Some(color_update) = color_tag {
+                let next_color = match color_update {
+                    ControlTabColorUpdate::Set(tag) => Some(tag),
+                    ControlTabColorUpdate::Clear => None,
+                };
+                if tab.color_tag != next_color {
+                    tab.color_tag = next_color;
+                    changed = true;
+                }
+            }
+        }
+        if let Some(pin) = pinned {
+            changed |= self.topology.set_tab_pinned(tab_id, pin);
+        }
+
+        if changed {
+            self.mark_workspace_state_dirty(Instant::now());
+        }
+
+        let tab = self
+            .topology
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .ok_or_else(|| anyhow!("tab {} does not exist", tab_id.0))?;
+        let summary = self.tab_status_summary(tab);
+        Ok((
+            ControlTabResult {
+                tab_id: tab.id,
+                title: summary.title,
+                custom_title: tab.custom_title.clone(),
+                color_tag: tab.color_tag,
+                pinned: tab.pinned,
             },
             changed,
         ))

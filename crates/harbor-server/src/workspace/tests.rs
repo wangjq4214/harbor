@@ -7490,3 +7490,161 @@ fn group_color_tag_is_single_source_and_clears_tab_color_on_group_entry() {
         );
     }
 }
+
+#[test]
+fn control_ls_and_control_tab_metadata_targeting_normalization_and_group_guard() {
+    use harbor_ipc::protocol::{
+        ControlFocusTarget, ControlTabColorUpdate, ControlTabTitleUpdate, TabColorTagDto,
+    };
+
+    let (_dir, mut ws, _state) = test_workspace_for_persistence(true);
+    let gid = GroupIdDto(20);
+    ws.topology.groups.push(ServerTabGroup {
+        id: gid,
+        name: "Grouped".to_owned(),
+        default_directory: None,
+        color_tag: Some(TabColorTagDto::Blue),
+        collapsed: false,
+        persistent: false,
+    });
+    for (tid, sid, group, dyn_title) in [
+        (1u64, 201u64, None, "shell-1"),
+        (2, 202, None, "shell-2"),
+        (3, 203, Some(gid), "shell-3"),
+    ] {
+        let s = SessionIdDto(sid);
+        insert_host_driven_headless_session(&mut ws, s, 12, 40);
+        ws.sessions.get_mut(&s).unwrap().title = dyn_title.to_owned();
+        ws.topology
+            .tabs
+            .push(ServerTab::single(TabIdDto(tid), group, PaneIdDto(tid), s));
+    }
+    ws.topology.rail_order = vec![
+        RailItemDto::Tab(TabIdDto(1)),
+        RailItemDto::Tab(TabIdDto(2)),
+        RailItemDto::Group(gid),
+    ];
+    ws.topology.active_tab = Some(TabIdDto(1));
+    ws.topology.normalize_tab_order();
+    ws.flush_workspace_state_if_enabled();
+
+    // Missing mutation flags and unknown targets fail.
+    assert!(ws.control_tab(None, None, None, None).is_err());
+    assert!(
+        ws.control_tab(
+            Some(ControlFocusTarget::Tab(TabIdDto(99))),
+            None,
+            None,
+            Some(true),
+        )
+        .is_err()
+    );
+    assert!(
+        ws.control_tab(
+            Some(ControlFocusTarget::Pane(PaneIdDto(99))),
+            None,
+            None,
+            Some(true),
+        )
+        .is_err()
+    );
+
+    // Active-tab fallback (target = None) sets normalized custom title, color tag, and pins.
+    let (res, changed) = ws
+        .control_tab(
+            None,
+            Some(ControlTabTitleUpdate::Set("  API\x07 Server  ".to_owned())),
+            Some(ControlTabColorUpdate::Set(TabColorTagDto::Green)),
+            Some(true),
+        )
+        .unwrap();
+    assert!(changed);
+    assert_eq!(res.tab_id, TabIdDto(1));
+    assert_eq!(res.title, "API Server");
+    assert_eq!(res.custom_title.as_deref(), Some("API Server"));
+    assert_eq!(res.color_tag, Some(TabColorTagDto::Green));
+    assert!(res.pinned);
+    assert!(ws.persistence.deadline().is_some());
+
+    // Pinning tab 2 floats it into ungrouped pinned zone; pane target addresses tab 2.
+    ws.flush_workspace_state_if_enabled();
+    let (res2, changed2) = ws
+        .control_tab(
+            Some(ControlFocusTarget::Pane(PaneIdDto(2))),
+            Some(ControlTabTitleUpdate::Set("Build".to_owned())),
+            None,
+            Some(true),
+        )
+        .unwrap();
+    assert!(changed2);
+    assert_eq!(res2.tab_id, TabIdDto(2));
+    assert!(res2.pinned);
+    assert!(ws.persistence.deadline().is_some());
+
+    // Clearing title after dynamic title change restores live dynamic title.
+    ws.sessions.get_mut(&SessionIdDto(201)).unwrap().title = "shell-1-live".to_owned();
+    let (cleared, changed3) = ws
+        .control_tab(
+            Some(ControlFocusTarget::Tab(TabIdDto(1))),
+            Some(ControlTabTitleUpdate::Clear),
+            Some(ControlTabColorUpdate::Clear),
+            Some(false),
+        )
+        .unwrap();
+    assert!(changed3);
+    assert_eq!(cleared.title, "shell-1-live");
+    assert_eq!(cleared.custom_title, None);
+    assert_eq!(cleared.color_tag, None);
+    assert!(!cleared.pinned);
+
+    // Unpinning tab 1 keeps pinned tab 2 ahead of tab 1 in the ungrouped rail.
+    let ls = ws.control_ls();
+    let ungrouped_order: Vec<u64> = ls
+        .tabs
+        .iter()
+        .filter(|t| t.group_id.is_none())
+        .map(|t| t.id.0)
+        .collect();
+    assert_eq!(ungrouped_order, vec![2, 1]);
+    let tab2 = ls.tabs.iter().find(|t| t.id == TabIdDto(2)).unwrap();
+    assert_eq!(tab2.custom_title.as_deref(), Some("Build"));
+    assert_eq!(tab2.color_tag, None);
+    assert!(tab2.pinned);
+    let tab1 = ls.tabs.iter().find(|t| t.id == TabIdDto(1)).unwrap();
+    assert_eq!(tab1.custom_title, None);
+    assert_eq!(tab1.title, "shell-1-live");
+    assert!(!tab1.pinned);
+
+    // Repeating an identical mutation reports changed = false.
+    ws.flush_workspace_state_if_enabled();
+    let (_, changed_noop) = ws
+        .control_tab(
+            Some(ControlFocusTarget::Tab(TabIdDto(2))),
+            Some(ControlTabTitleUpdate::Set("Build".to_owned())),
+            None,
+            Some(true),
+        )
+        .unwrap();
+    assert!(!changed_noop);
+    assert!(ws.persistence.deadline().is_none());
+
+    // Grouped tab rejects color_tag updates without mutating title or pin state.
+    assert!(
+        ws.control_tab(
+            Some(ControlFocusTarget::Tab(TabIdDto(3))),
+            Some(ControlTabTitleUpdate::Set("ShouldNotApply".to_owned())),
+            Some(ControlTabColorUpdate::Set(TabColorTagDto::Red)),
+            Some(true),
+        )
+        .is_err()
+    );
+    let tab3 = ws
+        .topology
+        .tabs
+        .iter()
+        .find(|t| t.id == TabIdDto(3))
+        .unwrap();
+    assert_eq!(tab3.custom_title, None);
+    assert_eq!(tab3.color_tag, None);
+    assert!(!tab3.pinned);
+}
