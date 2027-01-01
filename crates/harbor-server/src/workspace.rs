@@ -331,6 +331,8 @@ pub struct ServerWorkspace {
     resume: resume::ResumeCoordinator,
     notification_limiter: NotificationRateLimiter,
     background_resize_cursor: usize,
+    shell_integration_dir: Option<PathBuf>,
+    shell_integration_materialized: Option<PathBuf>,
 }
 
 impl ServerWorkspace {
@@ -350,6 +352,8 @@ impl ServerWorkspace {
             config_path.as_deref(),
             instance_key,
         );
+        let shell_integration_dir =
+            crate::shell_integration::resolve_dir(config_path.as_deref(), instance_key);
         let topology = topology_state::WorkspaceTopology::from_restored_groups(restored);
         Self {
             topology,
@@ -366,6 +370,8 @@ impl ServerWorkspace {
             resume,
             notification_limiter: NotificationRateLimiter::default(),
             background_resize_cursor: 0,
+            shell_integration_dir,
+            shell_integration_materialized: None,
         }
     }
 

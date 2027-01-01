@@ -638,7 +638,7 @@ fn reject_reparse_point(path: &Path) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn apply_owner_only_dacl(path: &Path, owner_sid: &str) -> Result<()> {
+pub(crate) fn apply_owner_only_dacl(path: &Path, owner_sid: &str) -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows::{
         Win32::Security::{
@@ -715,7 +715,7 @@ fn apply_owner_only_dacl(path: &Path, owner_sid: &str) -> Result<()> {
 }
 
 #[cfg(not(windows))]
-fn apply_owner_only_dacl(path: &Path, _owner_sid: &str) -> Result<()> {
+pub(crate) fn apply_owner_only_dacl(path: &Path, _owner_sid: &str) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     Ok(())

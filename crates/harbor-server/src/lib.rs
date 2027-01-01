@@ -9,6 +9,7 @@ mod project_recognition;
 mod resume_executor;
 mod resume_state;
 mod runtime;
+mod shell_integration;
 #[cfg(windows)]
 mod tray;
 mod updater;

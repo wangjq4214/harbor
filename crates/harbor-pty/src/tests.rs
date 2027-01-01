@@ -88,6 +88,7 @@ fn shell_command_and_launch_provenance_debug_redact_environment_values() {
         directory: None,
         inject_osc7577_token: false,
         pane_id: None,
+        shell_integration_dir: None,
     };
     let prov = LaunchProvenance {
         program: "pwsh.exe".into(),

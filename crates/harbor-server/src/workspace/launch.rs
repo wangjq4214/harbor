@@ -42,6 +42,7 @@ pub(super) fn profile_shell_command(
         directory,
         inject_osc7577_token,
         pane_id: None,
+        shell_integration_dir: None,
     }
 }
 
@@ -63,6 +64,30 @@ pub(super) fn resolve_group_directory_with_home(raw: &str, home: Option<&Path>) 
 impl ServerWorkspace {
     pub(super) fn resolve_group_directory(&self, raw: &str) -> Result<PathBuf> {
         resolve_group_directory_with(raw, harbor_config::expand_tilde_path)
+    }
+
+    pub(super) fn resolve_shell_integration_dir(&mut self, enabled: bool) -> Option<PathBuf> {
+        if !enabled {
+            return None;
+        }
+        if let Some(cached) = &self.shell_integration_materialized {
+            return Some(cached.clone());
+        }
+        let target = self.shell_integration_dir.clone()?;
+        match crate::shell_integration::materialize_scripts(&target) {
+            Ok(dir) => {
+                self.shell_integration_materialized = Some(dir.clone());
+                Some(dir)
+            }
+            Err(err) => {
+                tracing::warn!(
+                    path = %target.display(),
+                    %err,
+                    "failed to materialize shell integration scripts; launching without injection"
+                );
+                None
+            }
+        }
     }
 
     pub(super) fn default_shell_in_dir(&self, directory: Option<PathBuf>) -> ShellCommand {

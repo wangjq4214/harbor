@@ -36,6 +36,7 @@ pub(crate) fn capture_recipe_with_resume(
             args: provenance.args.clone(),
             directory: None, // Initial cwd and OSC 7 are not save-time evidence.
             environment: provenance.configured_environment.clone(),
+            integration: true,
         },
     })
 }

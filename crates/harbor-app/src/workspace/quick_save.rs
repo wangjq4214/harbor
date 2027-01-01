@@ -253,6 +253,7 @@ impl WorkspaceUiController {
                     name,
                     launch,
                     project: Some(project),
+                    integration: None,
                 },
             });
             // Keep the layer blocked until Host completion. Duplicate delivery is denied.

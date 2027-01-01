@@ -106,12 +106,14 @@ mod tests {
         let source = "# do not erase\n[shell]\nprogram = 'cmd.exe' # ordinary\n[profiles.old]\nname='Old'\nprogram='cmd.exe'\n";
         let profile = SessionProfile {
             project: None,
+            integration: None,
             name: "New\" 名".into(),
             launch: ShellSettings {
                 program: Some("cmd.exe".into()),
                 args: vec!["".into(), "a b".into(), "quote\"\\".into()],
                 directory: Some(std::env::current_dir().unwrap()),
                 environment: [("SYNTHETIC".into(), "literal $HOME".into())].into(),
+                integration: true,
             },
         };
         let (text, loaded) = append_profile(&path, source, &profile).unwrap();
@@ -147,12 +149,14 @@ mod tests {
         };
         let mut profile = SessionProfile {
             project: Some(project.clone()),
+            integration: None,
             name: "WSL Codex".into(),
             launch: ShellSettings {
                 program: Some("wsl.exe".into()),
                 args: vec![],
                 directory: None,
                 environment: Default::default(),
+                integration: true,
             },
         };
 
@@ -190,6 +194,7 @@ mod tests {
         let path = std::env::current_dir().unwrap().join("config.toml");
         let base = SessionProfile {
             project: None,
+            integration: None,
             name: "Valid".into(),
             launch: ShellSettings {
                 program: Some("cmd.exe".into()),

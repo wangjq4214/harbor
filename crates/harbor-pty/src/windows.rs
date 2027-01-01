@@ -3,6 +3,7 @@ mod handle;
 mod io;
 mod process_inspect;
 mod security;
+mod shell_integration;
 mod spawn;
 
 use std::{
