@@ -170,7 +170,7 @@ dependencies = [
 
 [[package]]
 name = "harbor-text"
-version = "0.2.4"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "hashbrown",
@@ -183,7 +183,7 @@ dependencies = [
 
 [[package]]
 name = "harbor-widget"
-version = "0.2.4"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -198,7 +198,7 @@ dependencies = [
 
 [[package]]
 name = "harbor-widget-macros"
-version = "0.2.4"
+version = "0.2.6"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
