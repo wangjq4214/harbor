@@ -643,8 +643,6 @@ impl TerminalRenderPipeline {
             &viewport,
             scrollbar_visible,
         );
-        let after_sticky_scalar_rev = self.shared.scalar_atlas_revision();
-        let after_sticky_color_rev = self.shared.color_atlas_revision();
         self.text.prepare_command_durations(
             gpu,
             snap,
@@ -652,6 +650,10 @@ impl TerminalRenderPipeline {
             &viewport,
             scrollbar_visible,
         );
+        // Sample atlas revisions after both overlays prepare so glyphs added by
+        // command durations do not trigger a redundant re-prepare of both layers.
+        let after_overlay_scalar_rev = self.shared.scalar_atlas_revision();
+        let after_overlay_color_rev = self.shared.color_atlas_revision();
         self.text.set_selection(visible_selection);
         self.text.set_block_cursor(block_cover);
         self.text.prepare_with_preedit_layout(
@@ -661,6 +663,7 @@ impl TerminalRenderPipeline {
             &viewport,
             update.preedit.as_ref(),
             preedit_layout.as_ref(),
+            scroll_fast.as_ref().map(|(d, r)| (*d, r.as_slice())),
         );
         self.decoration.set_selection(visible_selection);
         self.decoration.set_block_cursor(block_cover);
@@ -690,8 +693,8 @@ impl TerminalRenderPipeline {
             blink_visible,
             focused,
         );
-        if self.shared.scalar_atlas_revision() != after_sticky_scalar_rev
-            || self.shared.color_atlas_revision() != after_sticky_color_rev
+        if self.shared.scalar_atlas_revision() != after_overlay_scalar_rev
+            || self.shared.color_atlas_revision() != after_overlay_color_rev
         {
             self.sticky_header.prepare(
                 gpu,

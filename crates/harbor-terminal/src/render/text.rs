@@ -434,6 +434,32 @@ impl Text {
         )
     }
 
+    fn ensure_scalar_glyphs(
+        &mut self,
+        gpu: TerminalGpuAccess<'_>,
+        chars: impl IntoIterator<Item = char>,
+    ) {
+        let mut state_ref = self.shared.inner.borrow_mut();
+        let state = &mut *state_ref;
+        let mut missing = Vec::new();
+        for ch in chars {
+            if state.scalar_atlas.glyph_by_char(ch).is_none() && !missing.contains(&ch) {
+                missing.push(ch);
+            }
+        }
+        if !missing.is_empty() {
+            let result = state.scalar_atlas.rasterize_new(&state.fonts, &missing);
+            Self::apply_rasterize_result_with(
+                &mut self.dirty,
+                gpu,
+                &state.scalar_atlas,
+                &mut state.scalar_gpu,
+                result,
+            );
+            self.last_scalar_revision = state.scalar_atlas.revision();
+        }
+    }
+
     /// Prepares transient Quick Select hint cells directly in the terminal grid.
     pub(super) fn prepare_quick_select(
         &mut self,
@@ -442,27 +468,7 @@ impl Text {
         viewport: &RenderViewport,
     ) {
         if !cells.is_empty() {
-            let mut state_ref = self.shared.inner.borrow_mut();
-            let state = &mut *state_ref;
-            let mut missing = Vec::new();
-            for cell in cells {
-                if state.scalar_atlas.glyph_by_char(cell.ch).is_none()
-                    && !missing.contains(&cell.ch)
-                {
-                    missing.push(cell.ch);
-                }
-            }
-            if !missing.is_empty() {
-                let result = state.scalar_atlas.rasterize_new(&state.fonts, &missing);
-                Self::apply_rasterize_result_with(
-                    &mut self.dirty,
-                    gpu,
-                    &state.scalar_atlas,
-                    &mut state.scalar_gpu,
-                    result,
-                );
-                self.last_scalar_revision = state.scalar_atlas.revision();
-            }
+            self.ensure_scalar_glyphs(gpu, cells.iter().map(|cell| cell.ch));
         }
         let state = self.shared.inner.borrow();
         self.quick_select_overlay.prepare(
@@ -508,7 +514,7 @@ impl Text {
         viewport: &RenderViewport,
         preedit: Option<&Preedit>,
     ) {
-        self.prepare_with_preedit_layout(gpu, snap, dirty_ranges, viewport, preedit, None);
+        self.prepare_with_preedit_layout(gpu, snap, dirty_ranges, viewport, preedit, None, None);
     }
 
     pub(super) fn prepare_with_preedit_layout(
@@ -519,6 +525,7 @@ impl Text {
         viewport: &RenderViewport,
         preedit: Option<&Preedit>,
         preedit_layout: Option<&crate::layout::PreeditLayout>,
+        precomputed_scroll: Option<(i64, &[usize])>,
     ) {
         #[cfg(test)]
         {
@@ -558,130 +565,147 @@ impl Text {
             && self.preedit_spans.is_empty()
             && self.sequences.is_empty()
             && self.cell_overlays.is_empty()
-            && let Some(prev) = &self.prev_cells
         {
             let next_start = snap.view_start_generation();
-            let delta = next_start as i64 - self.prev_view_start as i64;
-            if delta != 0 && delta.unsigned_abs() < snap.rows as u64 {
-                let mut scroll_dirty = Vec::new();
-                for r in 0..snap.rows {
-                    let old_r = r as i64 + delta;
-                    let unchanged = old_r >= 0
-                        && (old_r as usize) < snap.rows
-                        && snap.cells.row_ptr_eq(r, prev, old_r as usize);
-                    if !unchanged {
-                        scroll_dirty.push(DirtyRange {
-                            row: r,
+            let scroll_candidate = if let Some((delta, rows)) = precomputed_scroll {
+                Some((
+                    delta,
+                    rows.iter()
+                        .map(|&row| DirtyRange {
+                            row,
                             start_col: 0,
                             end_col: snap.cols,
-                        });
-                    }
-                }
-                if scroll_dirty.len() < snap.rows / 2 {
-                    let prev_ring = self.ring_head;
-                    let next_ring =
-                        (self.ring_head as i64 + delta).rem_euclid(self.rows as i64) as usize;
-                    let scalar_changed = Self::rasterize_frame_chars(
-                        &mut self.dirty,
-                        &mut self.last_scalar_revision,
-                        gpu,
-                        state,
-                        snap,
-                        &scroll_dirty,
-                        None,
-                        false,
-                        false,
-                    );
-                    if !self.dirty {
-                        self.ring_head = next_ring;
-                        self.viewport_uniform.sync_uniform(
-                            gpu,
-                            gpu::ViewportUniform::from_viewport_ext(
-                                viewport,
-                                self.rows as u32,
-                                self.cols as u32,
-                                self.ring_head as u32,
-                                false,
-                                gpu.format().is_srgb(),
-                            ),
-                        );
-                        let extra = self.sequences.prepare_with_dirty(
-                            gpu,
-                            SequenceView {
-                                fonts: &state.fonts,
-                                scalar: &state.scalar_atlas,
-                                snap,
-                                viewport,
-                                palette: &self.palette,
-                                scale: self.raster_scale,
-                            },
-                            SequenceDamage {
-                                dirty: &scroll_dirty,
-                                preedit_spans: &[],
-                                force_full: false,
-                                scalar_changed,
-                            },
-                        );
-                        if !extra.is_empty() {
-                            extend_merged_dirty_ranges(&mut scroll_dirty, extra);
+                        })
+                        .collect::<Vec<_>>(),
+                ))
+            } else if let Some(prev) = &self.prev_cells {
+                let delta = next_start as i64 - self.prev_view_start as i64;
+                if delta != 0 && delta.unsigned_abs() < snap.rows as u64 {
+                    let mut scroll_dirty = Vec::new();
+                    for r in 0..snap.rows {
+                        let old_r = r as i64 + delta;
+                        let unchanged = old_r >= 0
+                            && (old_r as usize) < snap.rows
+                            && snap.cells.row_ptr_eq(r, prev, old_r as usize);
+                        if !unchanged {
+                            scroll_dirty.push(DirtyRange {
+                                row: r,
+                                start_col: 0,
+                                end_col: snap.cols,
+                            });
                         }
-                        self.cell_overlays.prepare(
-                            gpu,
-                            snap,
-                            OverlayView {
-                                atlas: &state.scalar_atlas,
-                                metrics: &self.metrics,
-                                palette: &self.palette,
-                                viewport,
-                            },
-                            OverlayDamage {
-                                suppressed: self.sequences.suppressed_cells(),
-                                preedit_spans: &[],
-                                dirty: &scroll_dirty,
-                                force_full: false,
-                            },
-                        );
-                        let instances = &mut state.textured_instance_staging;
-                        instances.clear();
-                        let text_ctx = TextPassContext {
-                            metrics: &self.metrics,
-                            palette: &self.palette,
-                            selection: None,
-                            block_cursor: None,
-                            sequences: &self.sequences,
-                            preedit_spans: &[],
-                            atlas: &state.scalar_atlas,
+                    }
+                    (scroll_dirty.len() < snap.rows / 2).then_some((delta, scroll_dirty))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some((delta, mut scroll_dirty)) = scroll_candidate {
+                let prev_ring = self.ring_head;
+                let next_ring =
+                    (self.ring_head as i64 + delta).rem_euclid(self.rows as i64) as usize;
+                let scalar_changed = Self::rasterize_frame_chars(
+                    &mut self.dirty,
+                    &mut self.last_scalar_revision,
+                    gpu,
+                    state,
+                    snap,
+                    &scroll_dirty,
+                    None,
+                    false,
+                    false,
+                );
+                if !self.dirty {
+                    self.ring_head = next_ring;
+                    self.viewport_uniform.sync_uniform(
+                        gpu,
+                        gpu::ViewportUniform::from_viewport_ext(
+                            viewport,
+                            self.rows as u32,
+                            self.cols as u32,
+                            self.ring_head as u32,
+                            false,
+                            gpu.format().is_srgb(),
+                        ),
+                    );
+                    let extra = self.sequences.prepare_with_dirty(
+                        gpu,
+                        SequenceView {
+                            fonts: &state.fonts,
+                            scalar: &state.scalar_atlas,
                             snap,
                             viewport,
-                        };
-                        let plan = gpu::UploadPlan {
-                            mode: UploadMode::Incremental,
-                            dirty_range_count: scroll_dirty.len(),
-                            dirty_cells: scroll_dirty.len() * snap.cols,
-                            dirty_bytes: scroll_dirty.len() * snap.cols * bytes_per_cell,
-                            full_bytes: snap.rows * snap.cols * bytes_per_cell,
-                        };
-                        Self::upload_text_instances(
-                            gpu,
-                            &self.instance_buffer,
-                            &text_ctx,
-                            instances,
-                            &mut self.cell_non_empty,
-                            &mut self.row_glyph_counts,
-                            self.ring_head,
-                            &scroll_dirty,
-                            false,
-                            plan,
-                        );
-                        self.prev_cells = Some(snap.cells.clone());
-                        self.prev_view_start = next_start;
-                        self.prev_is_alt = snap.is_alt;
-                        self.prev_selection = None;
-                        return;
+                            palette: &self.palette,
+                            scale: self.raster_scale,
+                        },
+                        SequenceDamage {
+                            dirty: &scroll_dirty,
+                            preedit_spans: &[],
+                            force_full: false,
+                            scalar_changed,
+                        },
+                    );
+                    if !extra.is_empty() {
+                        extend_merged_dirty_ranges(&mut scroll_dirty, extra);
                     }
-                    // Atlas growth/eviction dirtied the whole layer; reset ring and rebuild full.
-                    self.ring_head = prev_ring;
+                    self.cell_overlays.prepare(
+                        gpu,
+                        snap,
+                        OverlayView {
+                            atlas: &state.scalar_atlas,
+                            metrics: &self.metrics,
+                            palette: &self.palette,
+                            viewport,
+                        },
+                        OverlayDamage {
+                            suppressed: self.sequences.suppressed_cells(),
+                            preedit_spans: &[],
+                            dirty: &scroll_dirty,
+                            force_full: false,
+                        },
+                    );
+                    let instances = &mut state.textured_instance_staging;
+                    instances.clear();
+                    let text_ctx = TextPassContext {
+                        metrics: &self.metrics,
+                        palette: &self.palette,
+                        selection: None,
+                        block_cursor: None,
+                        sequences: &self.sequences,
+                        preedit_spans: &[],
+                        atlas: &state.scalar_atlas,
+                        snap,
+                        viewport,
+                    };
+                    let plan = gpu::UploadPlan {
+                        mode: UploadMode::Incremental,
+                        dirty_range_count: scroll_dirty.len(),
+                        dirty_cells: scroll_dirty.len() * snap.cols,
+                        dirty_bytes: scroll_dirty.len() * snap.cols * bytes_per_cell,
+                        full_bytes: snap.rows * snap.cols * bytes_per_cell,
+                    };
+                    Self::upload_text_instances(
+                        gpu,
+                        &self.instance_buffer,
+                        &text_ctx,
+                        instances,
+                        &mut self.cell_non_empty,
+                        &mut self.row_glyph_counts,
+                        self.ring_head,
+                        &scroll_dirty,
+                        false,
+                        plan,
+                    );
+                    self.prev_cells = Some(snap.cells.clone());
+                    self.prev_view_start = next_start;
+                    self.prev_is_alt = snap.is_alt;
+                    self.prev_selection = None;
+                    return;
                 }
+                // Atlas growth/eviction dirtied the whole layer; reset ring and rebuild full.
+                self.ring_head = prev_ring;
             }
         }
 
@@ -899,27 +923,7 @@ impl Text {
     ) {
         let pills = resolve_duration_pills(snap, durations, viewport, scrollbar_visible);
         if !pills.is_empty() {
-            let mut state_ref = self.shared.inner.borrow_mut();
-            let state = &mut *state_ref;
-            let mut missing = Vec::new();
-            for pill in &pills {
-                for ch in pill.label.chars() {
-                    if state.scalar_atlas.glyph_by_char(ch).is_none() && !missing.contains(&ch) {
-                        missing.push(ch);
-                    }
-                }
-            }
-            if !missing.is_empty() {
-                let result = state.scalar_atlas.rasterize_new(&state.fonts, &missing);
-                Self::apply_rasterize_result_with(
-                    &mut self.dirty,
-                    gpu,
-                    &state.scalar_atlas,
-                    &mut state.scalar_gpu,
-                    result,
-                );
-                self.last_scalar_revision = state.scalar_atlas.revision();
-            }
+            self.ensure_scalar_glyphs(gpu, pills.iter().flat_map(|pill| pill.label.chars()));
         }
         let state = self.shared.inner.borrow();
         self.command_duration_overlay.prepare(

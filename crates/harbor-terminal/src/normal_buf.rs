@@ -285,20 +285,39 @@ impl NormalBuf {
         self.snapshot_cache.borrow_mut().project(self)
     }
 
-    #[inline]
-    fn touch_row_idx(&mut self, idx: usize) {
-        if let Some(boundary) = self.producer_live_boundary
-            && (idx == self.head_row + self.scroll_count
-                || self.row_metadata_at(idx).logical_line_id == boundary.logical_line_id)
-        {
-            self.producer_live_boundary = None;
-        }
-        self.content_revision = self
-            .content_revision
+    #[inline(always)]
+    fn bump_row_revision_in_page(
+        content_revision: &mut u64,
+        producer_live_boundary: &mut Option<ProducerLiveBoundary>,
+        page: &mut Page,
+        row_in_page: usize,
+        idx: usize,
+        live_top_idx: usize,
+    ) {
+        *content_revision = content_revision
             .checked_add(1)
             .expect("terminal content revision exhausted");
+        page.meta.row_versions[row_in_page] = *content_revision;
+        if let Some(boundary) = *producer_live_boundary
+            && (idx == live_top_idx
+                || page.meta.row_metadata[row_in_page].logical_line_id == boundary.logical_line_id)
+        {
+            *producer_live_boundary = None;
+        }
+    }
+
+    #[inline]
+    fn touch_row_idx(&mut self, idx: usize) {
+        let live_top_idx = self.head_row + self.scroll_count;
         let (page_idx, row_in_page) = Self::page_coords(idx);
-        self.pages[page_idx].meta.row_versions[row_in_page] = self.content_revision;
+        Self::bump_row_revision_in_page(
+            &mut self.content_revision,
+            &mut self.producer_live_boundary,
+            &mut self.pages[page_idx],
+            row_in_page,
+            idx,
+            live_top_idx,
+        );
     }
 
     pub(crate) fn producer_live_boundary(&self) -> Option<ProducerLiveBoundary> {
@@ -730,21 +749,18 @@ impl NormalBuf {
         let cols = self.cols;
         let (page_idx, row_in_page) = Self::page_coords(idx);
         let cell_index = row_in_page * cols + col;
-        self.content_revision = self
-            .content_revision
-            .checked_add(1)
-            .expect("terminal content revision exhausted");
-        let revision = self.content_revision;
         let page = &mut self.pages[page_idx];
         page.cells[cell_index] = cell;
         page.cell_state[cell_index] = state;
-        page.meta.row_versions[row_in_page] = revision;
+        Self::bump_row_revision_in_page(
+            &mut self.content_revision,
+            &mut self.producer_live_boundary,
+            page,
+            row_in_page,
+            idx,
+            live_top_idx,
+        );
         let meta = &mut page.meta.row_metadata[row_in_page];
-        if let Some(boundary) = self.producer_live_boundary
-            && (idx == live_top_idx || meta.logical_line_id == boundary.logical_line_id)
-        {
-            self.producer_live_boundary = None;
-        }
         if state.is_meaningful() {
             if col + 1 > meta.meaningful_extent {
                 meta.meaningful_extent = col + 1;
@@ -851,18 +867,16 @@ impl NormalBuf {
             }
         }
 
-        self.content_revision = self
-            .content_revision
-            .checked_add(1)
-            .expect("terminal content revision exhausted");
-        page.meta.row_versions[row_in_page] = self.content_revision;
+        Self::bump_row_revision_in_page(
+            &mut self.content_revision,
+            &mut self.producer_live_boundary,
+            page,
+            row_in_page,
+            idx,
+            live_top_idx,
+        );
         let meta = &mut page.meta.row_metadata[row_in_page];
         meta.meaningful_extent = meta.meaningful_extent.max(start_col + clean_len);
-        if let Some(boundary) = self.producer_live_boundary
-            && (idx == live_top_idx || meta.logical_line_id == boundary.logical_line_id)
-        {
-            self.producer_live_boundary = None;
-        }
         self.mark_range_dirty(
             display_row,
             start_col,
@@ -1524,23 +1538,18 @@ impl NormalBuf {
         let state = CellState::fresh_fill(&cell);
         let mut metadata = self.fresh_metadata();
         metadata.meaningful_extent = if state.is_meaningful() { cols } else { 0 };
-        self.content_revision = self
-            .content_revision
-            .checked_add(1)
-            .expect("terminal content revision exhausted");
-        let revision = self.content_revision;
-        {
-            let page = &mut self.pages[page_idx];
-            page.cells[start..start + cols].fill(cell);
-            page.cell_state[start..start + cols].fill(state);
-            page.meta.row_metadata[row_in_page] = metadata;
-            page.meta.row_versions[row_in_page] = revision;
-        }
-        if let Some(boundary) = self.producer_live_boundary
-            && (idx == live_top_idx || metadata.logical_line_id == boundary.logical_line_id)
-        {
-            self.producer_live_boundary = None;
-        }
+        let page = &mut self.pages[page_idx];
+        page.cells[start..start + cols].fill(cell);
+        page.cell_state[start..start + cols].fill(state);
+        page.meta.row_metadata[row_in_page] = metadata;
+        Self::bump_row_revision_in_page(
+            &mut self.content_revision,
+            &mut self.producer_live_boundary,
+            page,
+            row_in_page,
+            idx,
+            live_top_idx,
+        );
         self.repair_following_soft_chain(display_row);
     }
 

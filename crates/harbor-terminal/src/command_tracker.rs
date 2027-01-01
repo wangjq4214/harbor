@@ -392,12 +392,105 @@ impl CommandTracker {
         }
     }
 
-    fn navigable_indices(&self) -> Vec<usize> {
-        self.records
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, record)| record.prompt_anchor().map(|_| idx))
-            .collect()
+    fn navigate_previous_matching(
+        &mut self,
+        projection: &ContentProjection,
+        live_cursor: GenPos,
+        matches: impl Fn(&CommandRecord) -> bool,
+    ) -> Option<(ContentAnchor, bool)> {
+        let mut first = None;
+        let mut last = None;
+        let mut prev_before_focused = None;
+        let mut last_before_live = None;
+        let mut focused_seen = false;
+        let focused_id = self.focused_command_id;
+
+        for (idx, record) in self.records.iter().enumerate() {
+            if let Some(fid) = focused_id
+                && record.id == fid
+            {
+                focused_seen = true;
+            }
+            if !matches(record) || record.prompt_anchor().is_none() {
+                continue;
+            }
+            if first.is_none() {
+                first = Some(idx);
+            }
+            last = Some(idx);
+            if focused_id.is_some() {
+                if !focused_seen {
+                    prev_before_focused = Some(idx);
+                }
+            } else if record
+                .prompt_anchor()
+                .and_then(|anchor| projection.resolve_cursor(anchor))
+                .is_some_and(|pos| pos.pos.generation < live_cursor.generation)
+            {
+                last_before_live = Some(idx);
+            }
+        }
+
+        let first_idx = first?;
+        let last_idx = last?;
+        let target_idx = if focused_id.is_some() {
+            if focused_seen {
+                prev_before_focused.unwrap_or(first_idx)
+            } else {
+                last_idx
+            }
+        } else {
+            last_before_live.unwrap_or(last_idx)
+        };
+
+        let target = &self.records[target_idx];
+        let focus_changed = self.focused_command_id != Some(target.id);
+        self.focused_command_id = Some(target.id);
+        target.prompt_anchor().map(|anchor| (anchor, focus_changed))
+    }
+
+    fn navigate_next_matching(
+        &mut self,
+        matches: impl Fn(&CommandRecord) -> bool,
+        clamp_if_no_following: bool,
+    ) -> Option<(ContentAnchor, bool)> {
+        let focused_id = self.focused_command_id?;
+        let mut focused_seen = false;
+        let mut next_after_focused = None;
+        let mut last_matching = None;
+
+        for (idx, record) in self.records.iter().enumerate() {
+            let is_match = matches(record) && record.prompt_anchor().is_some();
+            if is_match {
+                last_matching = Some(idx);
+            }
+            if record.id == focused_id {
+                focused_seen = true;
+                continue;
+            }
+            if is_match && focused_seen && next_after_focused.is_none() {
+                next_after_focused = Some(idx);
+            }
+        }
+
+        if !focused_seen {
+            if last_matching.is_none() {
+                self.focused_command_id = None;
+            }
+            return None;
+        }
+        let target_idx = if let Some(idx) = next_after_focused {
+            idx
+        } else if clamp_if_no_following {
+            last_matching?
+        } else {
+            return None;
+        };
+
+        let target = &self.records[target_idx];
+        let focus_changed = self.focused_command_id != Some(target.id);
+        self.focused_command_id = Some(target.id);
+        target.prompt_anchor().map(|anchor| (anchor, focus_changed))
     }
 
     pub(crate) fn navigate_previous(
@@ -405,70 +498,38 @@ impl CommandTracker {
         projection: &ContentProjection,
         live_cursor: GenPos,
     ) -> Option<(ContentAnchor, bool)> {
-        let navigable = self.navigable_indices();
-        if navigable.is_empty() {
+        let result = self.navigate_previous_matching(projection, live_cursor, |_| true);
+        if result.is_none() {
             self.focused_command_id = None;
-            return None;
         }
-
-        let target_idx = match self.focused_command_id {
-            Some(focused_id) => {
-                let pos = navigable
-                    .iter()
-                    .position(|&idx| self.records[idx].id == focused_id);
-                match pos {
-                    Some(0) => navigable[0],
-                    Some(p) => navigable[p - 1],
-                    None => *navigable.last().expect("non-empty navigable"),
-                }
-            }
-            None => navigable
-                .iter()
-                .rev()
-                .copied()
-                .find(|&idx| {
-                    self.records[idx]
-                        .prompt_anchor()
-                        .and_then(|anchor| projection.resolve_cursor(anchor))
-                        .is_some_and(|pos| pos.pos.generation < live_cursor.generation)
-                })
-                .unwrap_or_else(|| *navigable.last().expect("non-empty navigable")),
-        };
-
-        let target = &self.records[target_idx];
-        let focus_changed = self.focused_command_id != Some(target.id);
-        self.focused_command_id = Some(target.id);
-        target.prompt_anchor().map(|anchor| (anchor, focus_changed))
+        result
     }
 
     pub(crate) fn navigate_next(&mut self) -> Option<(ContentAnchor, bool)> {
         let focused_id = self.focused_command_id?;
-        let navigable = self.navigable_indices();
-        if navigable.is_empty() {
+        let mut has_any = false;
+        let mut focused_is_navigable = false;
+        for record in &self.records {
+            if record.prompt_anchor().is_some() {
+                has_any = true;
+                if record.id == focused_id {
+                    focused_is_navigable = true;
+                }
+            }
+        }
+        if !has_any {
             self.focused_command_id = None;
             return None;
         }
-
-        let pos = navigable
-            .iter()
-            .position(|&idx| self.records[idx].id == focused_id)?;
-        let target_idx = navigable[(pos + 1).min(navigable.len() - 1)];
-        let target = &self.records[target_idx];
-        let focus_changed = self.focused_command_id != Some(target.id);
-        self.focused_command_id = Some(target.id);
-        target.prompt_anchor().map(|anchor| (anchor, focus_changed))
+        if !focused_is_navigable {
+            return None;
+        }
+        self.navigate_next_matching(|_| true, false)
+            .or_else(|| self.focus_command(focused_id))
     }
 
-    fn failed_indices(&self) -> Vec<usize> {
-        self.records
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, record)| {
-                (matches!(record.state, CommandLifecycle::Finished(Some(code)) if code != 0)
-                    && record.prompt_anchor().is_some())
-                .then_some(idx)
-            })
-            .collect()
+    fn is_failed_record(record: &CommandRecord) -> bool {
+        matches!(record.state, CommandLifecycle::Finished(Some(code)) if code != 0)
     }
 
     pub(crate) fn navigate_previous_failed(
@@ -476,66 +537,11 @@ impl CommandTracker {
         projection: &ContentProjection,
         live_cursor: GenPos,
     ) -> Option<(ContentAnchor, bool)> {
-        let failed = self.failed_indices();
-        if failed.is_empty() {
-            return None;
-        }
-
-        let target_idx = match self.focused_command_id {
-            Some(focused_id) => {
-                match self
-                    .records
-                    .iter()
-                    .position(|record| record.id == focused_id)
-                {
-                    Some(focused_idx) => failed
-                        .iter()
-                        .rev()
-                        .copied()
-                        .find(|&idx| idx < focused_idx)
-                        .unwrap_or(failed[0]),
-                    None => *failed.last().expect("non-empty failed"),
-                }
-            }
-            None => failed
-                .iter()
-                .rev()
-                .copied()
-                .find(|&idx| {
-                    self.records[idx]
-                        .prompt_anchor()
-                        .and_then(|anchor| projection.resolve_cursor(anchor))
-                        .is_some_and(|pos| pos.pos.generation < live_cursor.generation)
-                })
-                .unwrap_or_else(|| *failed.last().expect("non-empty failed")),
-        };
-
-        let target = &self.records[target_idx];
-        let focus_changed = self.focused_command_id != Some(target.id);
-        self.focused_command_id = Some(target.id);
-        target.prompt_anchor().map(|anchor| (anchor, focus_changed))
+        self.navigate_previous_matching(projection, live_cursor, Self::is_failed_record)
     }
 
     pub(crate) fn navigate_next_failed(&mut self) -> Option<(ContentAnchor, bool)> {
-        let focused_id = self.focused_command_id?;
-        let failed = self.failed_indices();
-        if failed.is_empty() {
-            return None;
-        }
-
-        let focused_idx = self
-            .records
-            .iter()
-            .position(|record| record.id == focused_id)?;
-        let target_idx = failed
-            .iter()
-            .copied()
-            .find(|&idx| idx > focused_idx)
-            .unwrap_or_else(|| *failed.last().expect("non-empty failed"));
-        let target = &self.records[target_idx];
-        let focus_changed = self.focused_command_id != Some(target.id);
-        self.focused_command_id = Some(target.id);
-        target.prompt_anchor().map(|anchor| (anchor, focus_changed))
+        self.navigate_next_matching(Self::is_failed_record, true)
     }
 
     pub(crate) fn focus_command(&mut self, command_id: u64) -> Option<(ContentAnchor, bool)> {
@@ -611,21 +617,18 @@ impl CommandTracker {
 
             let (output_first_gen, mut command_last_gen) =
                 if let Some(out_start) = record.output_start {
-                    let Some(out_proj) = projection.resolve_cursor(out_start.anchor) else {
+                    let Some((start, at_line_end)) =
+                        Self::resolve_output_start(out_start.anchor, projection)
+                    else {
                         continue;
                     };
-                    let (at_line_end, output_first_gen) =
-                        match projection.is_at_or_after_line_end(out_start.anchor) {
-                            Some((true, last_gen)) => (true, last_gen.saturating_add(1)),
-                            _ => (false, out_proj.pos.generation),
+                    let output_first_gen = start.generation;
+                    let cmd_last =
+                        if output_first_gen > prompt_start_gen && (start.col == 0 || at_line_end) {
+                            output_first_gen - 1
+                        } else {
+                            output_first_gen.max(prompt_start_gen)
                         };
-                    let cmd_last = if output_first_gen > prompt_start_gen
-                        && (out_proj.pos.col == 0 || at_line_end)
-                    {
-                        output_first_gen - 1
-                    } else {
-                        out_proj.pos.generation.max(prompt_start_gen)
-                    };
                     (output_first_gen, cmd_last)
                 } else {
                     let cmd_last = prompt_end_gen
@@ -644,21 +647,10 @@ impl CommandTracker {
                 continue;
             }
 
-            let mut output_end_gen = if let Some(end_tracked) = record.output_end {
-                let Some(end_proj) = projection.resolve_cursor(end_tracked.anchor) else {
-                    continue;
-                };
-                if end_proj.pending_wrap || end_proj.pos.col > 0 {
-                    end_proj.pos.generation
-                } else {
-                    let Some(prev_gen) = end_proj.pos.generation.checked_sub(1) else {
-                        continue;
-                    };
-                    prev_gen
-                }
-            } else if record.state == CommandLifecycle::Running {
-                live_cursor.generation
-            } else {
+            let Some(mut output_end_gen) =
+                Self::resolve_output_end(record, projection, live_cursor, false)
+                    .map(|end| end.generation)
+            else {
                 continue;
             };
 
@@ -792,23 +784,23 @@ impl CommandTracker {
         self.project_record_output_range(target, projection, live_cursor, live_pending_wrap)
     }
 
-    fn project_record_output_range(
-        &self,
+    fn resolve_output_start(
+        start_anchor: ContentAnchor,
+        projection: &ContentProjection,
+    ) -> Option<(GenPos, bool)> {
+        let start_proj = projection.resolve_cursor(start_anchor)?;
+        match projection.is_at_or_after_line_end(start_anchor) {
+            Some((true, last_gen)) => Some((GenPos::new(last_gen.saturating_add(1), 0), true)),
+            _ => Some((start_proj.pos, false)),
+        }
+    }
+
+    fn resolve_output_end(
         target: &CommandRecord,
         projection: &ContentProjection,
         live_cursor: GenPos,
         live_pending_wrap: bool,
-    ) -> Option<(GenPos, GenPos)> {
-        if target.output_evicted {
-            return None;
-        }
-        let start_anchor = target.output_start?.anchor;
-        let start_proj = projection.resolve_cursor(start_anchor)?;
-        let start = match projection.is_at_or_after_line_end(start_anchor) {
-            Some((true, last_gen)) => GenPos::new(last_gen.saturating_add(1), 0),
-            _ => start_proj.pos,
-        };
-
+    ) -> Option<GenPos> {
         let (end_pos, end_pending_wrap) = if let Some(end_tracked) = target.output_end {
             let projected = projection.resolve_cursor(end_tracked.anchor)?;
             (projected.pos, projected.pending_wrap)
@@ -819,15 +811,28 @@ impl CommandTracker {
         };
 
         let last_col = projection.cols().saturating_sub(1);
-        let end = if end_pending_wrap {
-            GenPos::new(end_pos.generation, last_col)
+        if end_pending_wrap {
+            Some(GenPos::new(end_pos.generation, last_col))
         } else if end_pos.col == 0 {
             let prev_gen = end_pos.generation.checked_sub(1)?;
-            GenPos::new(prev_gen, last_col)
+            Some(GenPos::new(prev_gen, last_col))
         } else {
-            GenPos::new(end_pos.generation, end_pos.col - 1)
-        };
+            Some(GenPos::new(end_pos.generation, end_pos.col - 1))
+        }
+    }
 
+    fn project_record_output_range(
+        &self,
+        target: &CommandRecord,
+        projection: &ContentProjection,
+        live_cursor: GenPos,
+        live_pending_wrap: bool,
+    ) -> Option<(GenPos, GenPos)> {
+        if target.output_evicted {
+            return None;
+        }
+        let (start, _) = Self::resolve_output_start(target.output_start?.anchor, projection)?;
+        let end = Self::resolve_output_end(target, projection, live_cursor, live_pending_wrap)?;
         (start <= end).then_some((start, end))
     }
 }
