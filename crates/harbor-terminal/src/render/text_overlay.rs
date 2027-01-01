@@ -367,19 +367,16 @@ impl QuadGlyphBatch {
         let _ = self.flush(gpu);
     }
 
-    fn push_quad(
-        &mut self,
-        left: f32,
-        top: f32,
-        right: f32,
-        bottom: f32,
-        color: [f32; 4],
-        surf_w: f32,
-        surf_h: f32,
-    ) {
+    fn push_quad(&mut self, rect: [f32; 4], color: [f32; 4], surf_size: (f32, f32)) {
         self.quad_scratch
             .extend_from_slice(&PackedColoredVertex::from_pixel_rect(
-                left, top, right, bottom, color, surf_w, surf_h,
+                rect[0],
+                rect[1],
+                rect[2],
+                rect[3],
+                color,
+                surf_size.0,
+                surf_size.1,
             ));
     }
 
@@ -387,8 +384,7 @@ impl QuadGlyphBatch {
         &mut self,
         atlas: &GlyphAtlas,
         ch: char,
-        left: f32,
-        baseline: f32,
+        origin: (f32, f32),
         color: [f32; 4],
         surf_size: (f32, f32),
         deps: &mut Vec<GlyphDependency>,
@@ -400,6 +396,7 @@ impl QuadGlyphBatch {
         if glyph.width == 0 || glyph.height == 0 {
             return;
         }
+        let (left, baseline) = origin;
         let gx = left + glyph.bearing_x as f32;
         let gy_bottom = baseline - glyph.bearing_y as f32;
         self.glyph_scratch
@@ -513,13 +510,9 @@ impl ImeOverlay {
                 .clamp(1.0, 2.0)
                 .min((bottom - top).max(0.0));
             self.batches.push_quad(
-                left,
-                bottom - thickness,
-                right,
-                bottom,
+                [left, bottom - thickness, right, bottom],
                 color,
-                surf_w,
-                surf_h,
+                (surf_w, surf_h),
             );
         }
         let ascent_ceil = view.metrics.ascent.ceil();
@@ -528,8 +521,7 @@ impl ImeOverlay {
             self.batches.push_atlas_glyph(
                 view.atlas,
                 positioned.ch,
-                cell_x,
-                cell_y + ascent_ceil,
+                (cell_x, cell_y + ascent_ceil),
                 color,
                 (surf_w, surf_h),
                 &mut self.glyphs,
@@ -626,12 +618,11 @@ impl QuickSelectCellOverlay {
                 (unmatched_bg, unmatched_fg)
             };
             self.batches
-                .push_quad(left, top, right, bottom, cell_bg, surf_w, surf_h);
+                .push_quad([left, top, right, bottom], cell_bg, (surf_w, surf_h));
             self.batches.push_atlas_glyph(
                 view.atlas,
                 cell.ch,
-                left,
-                top + ascent_ceil,
+                (left, top + ascent_ceil),
                 cell_fg,
                 (surf_w, surf_h),
                 &mut self.glyph_deps,
@@ -952,21 +943,19 @@ impl CommandDurationOverlay {
         for pill in &self.pills {
             let (pill_bg, pill_fg) = command_duration_pill_colors(view.palette, pill.status);
             self.batches.push_quad(
-                pill.left,
-                pill.top,
-                pill.right,
-                pill.bottom,
+                [pill.left, pill.top, pill.right, pill.bottom],
                 pill_bg,
-                surf_w,
-                surf_h,
+                (surf_w, surf_h),
             );
             let baseline = pill.row_top + ascent_ceil;
             for (idx, ch) in pill.label.chars().enumerate() {
                 self.batches.push_atlas_glyph(
                     view.atlas,
                     ch,
-                    pill.text_left + idx as f32 * view.viewport.cell_width,
-                    baseline,
+                    (
+                        pill.text_left + idx as f32 * view.viewport.cell_width,
+                        baseline,
+                    ),
                     pill_fg,
                     (surf_w, surf_h),
                     &mut self.glyph_deps,

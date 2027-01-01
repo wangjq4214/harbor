@@ -20,6 +20,8 @@ use crate::widgets::{
 };
 use std::rc::Rc;
 
+pub(super) type PanelCallbacks = (Rc<dyn Fn()>, Rc<dyn Fn(usize)>);
+
 /// Builds the shared `(on_back, on_activate_index)` callbacks for any menu state signal
 /// exposing a [`MenuNavState`].
 pub(super) fn make_panel_callbacks<S: Clone + PartialEq + 'static>(
@@ -27,7 +29,7 @@ pub(super) fn make_panel_callbacks<S: Clone + PartialEq + 'static>(
     entries: Rc<Vec<GlassMenuEntry>>,
     nav_mut: fn(&mut S) -> &mut MenuNavState,
     on_leaf_activated: impl Fn(&mut S) + 'static,
-) -> (Rc<dyn Fn()>, Rc<dyn Fn(usize)>) {
+) -> PanelCallbacks {
     let st_back = state.clone();
     let on_back: Rc<dyn Fn()> = Rc::new(move || {
         let mut next = st_back.read().clone();

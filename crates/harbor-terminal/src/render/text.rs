@@ -103,6 +103,15 @@ pub struct PresentationStats {
     pub color_atlas_revision: u64,
 }
 
+pub(super) struct TextPrepareInput<'a> {
+    pub snap: &'a TerminalSnapshot,
+    pub dirty_ranges: &'a [DirtyRange],
+    pub viewport: &'a RenderViewport,
+    pub preedit: Option<&'a Preedit>,
+    pub preedit_layout: Option<&'a crate::layout::PreeditLayout>,
+    pub precomputed_scroll: Option<(i64, &'a [usize])>,
+}
+
 /// Text rendering: shared glyph atlas + per-pane vertex buffer for every grid cell.
 pub struct Text {
     shared: SharedTerminalRenderResources,
@@ -514,19 +523,32 @@ impl Text {
         viewport: &RenderViewport,
         preedit: Option<&Preedit>,
     ) {
-        self.prepare_with_preedit_layout(gpu, snap, dirty_ranges, viewport, preedit, None, None);
+        self.prepare_with_preedit_layout(
+            gpu,
+            TextPrepareInput {
+                snap,
+                dirty_ranges,
+                viewport,
+                preedit,
+                preedit_layout: None,
+                precomputed_scroll: None,
+            },
+        );
     }
 
     pub(super) fn prepare_with_preedit_layout(
         &mut self,
         gpu: TerminalGpuAccess<'_>,
-        snap: &TerminalSnapshot,
-        dirty_ranges: &[DirtyRange],
-        viewport: &RenderViewport,
-        preedit: Option<&Preedit>,
-        preedit_layout: Option<&crate::layout::PreeditLayout>,
-        precomputed_scroll: Option<(i64, &[usize])>,
+        input: TextPrepareInput<'_>,
     ) {
+        let TextPrepareInput {
+            snap,
+            dirty_ranges,
+            viewport,
+            preedit,
+            preedit_layout,
+            precomputed_scroll,
+        } = input;
         #[cfg(test)]
         {
             super::observations::reset_text();

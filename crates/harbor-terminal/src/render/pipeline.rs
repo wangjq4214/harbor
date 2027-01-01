@@ -658,12 +658,14 @@ impl TerminalRenderPipeline {
         self.text.set_block_cursor(block_cover);
         self.text.prepare_with_preedit_layout(
             gpu,
-            snap,
-            &foreground_dirty_ranges,
-            &viewport,
-            update.preedit.as_ref(),
-            preedit_layout.as_ref(),
-            scroll_fast.as_ref().map(|(d, r)| (*d, r.as_slice())),
+            super::text::TextPrepareInput {
+                snap,
+                dirty_ranges: &foreground_dirty_ranges,
+                viewport: &viewport,
+                preedit: update.preedit.as_ref(),
+                preedit_layout: preedit_layout.as_ref(),
+                precomputed_scroll: scroll_fast.as_ref().map(|(d, r)| (*d, r.as_slice())),
+            },
         );
         self.decoration.set_selection(visible_selection);
         self.decoration.set_block_cursor(block_cover);

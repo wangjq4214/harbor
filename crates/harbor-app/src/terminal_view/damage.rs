@@ -24,7 +24,7 @@ pub(super) fn compute_remote_damage(
         return Some(full);
     };
     let diff = state.evaluate_diff(renderer, target, std::time::Instant::now())?;
-    let &(_, ref projection, _) = state.projection.as_ref()?;
+    let (_, projection, _) = state.projection.as_ref()?;
     let viewport = diff.viewport;
     let blink_changed = diff.blink_changed;
     let update_changed = diff.update_changed;
