@@ -5731,12 +5731,10 @@ fn test_leaf(pane: u64, session: u64) -> PaneTree {
     }
 }
 
-fn collect_norm_rects(node: &PaneTree) -> Vec<(PaneIdDto, (f32, f32, f32, f32))> {
-    fn visit(
-        node: &PaneTree,
-        rect: (f32, f32, f32, f32),
-        out: &mut Vec<(PaneIdDto, (f32, f32, f32, f32))>,
-    ) {
+type NormRect = (f32, f32, f32, f32);
+
+fn collect_norm_rects(node: &PaneTree) -> Vec<(PaneIdDto, NormRect)> {
+    fn visit(node: &PaneTree, rect: NormRect, out: &mut Vec<(PaneIdDto, NormRect)>) {
         match node {
             PaneTree::Leaf { pane_id, .. } => out.push((*pane_id, rect)),
             PaneTree::Split {
@@ -6162,11 +6160,13 @@ fn apply_settings_propagates_cursor_baseline_while_preserving_decscusr_override(
         },
     );
 
-    let mut next_settings = harbor_config::Settings::default();
-    next_settings.cursor = harbor_config::CursorSettings {
-        shape: harbor_config::CursorShape::Bar,
-        blink: false,
-        unfocused: harbor_config::UnfocusedCursorStyle::Hollow,
+    let next_settings = harbor_config::Settings {
+        cursor: harbor_config::CursorSettings {
+            shape: harbor_config::CursorShape::Bar,
+            blink: false,
+            unfocused: harbor_config::UnfocusedCursorStyle::Hollow,
+        },
+        ..Default::default()
     };
     let (dto, _updates) = ws.apply_settings(
         harbor_config::SettingsLoad {

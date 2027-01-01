@@ -156,8 +156,10 @@ fn push_coalesced_control_merges_consecutive_matching_pointer_moves_only() {
 
     let mut queue = VecDeque::new();
     let make_move = |session: u64, x: f32, y: f32, button: TerminalPointerButton, ctrl: bool| {
-        let mut modifiers = TerminalModifiers::default();
-        modifiers.ctrl = ctrl;
+        let modifiers = TerminalModifiers {
+            ctrl,
+            ..Default::default()
+        };
         ServerControl::ClientMessage {
             client_id: 1,
             message: Box::new(ClientMessage::TerminalInput {

@@ -100,6 +100,9 @@ fn main() -> Result<()> {
         return spawn_daemonized_self(&forwarded_args);
     }
 
+    #[cfg(windows)]
+    harbor_server::enable_tray_dpi_awareness();
+
     let _log_guard = harbor_server::init_tracing();
     harbor_server::install_panic_hook();
 

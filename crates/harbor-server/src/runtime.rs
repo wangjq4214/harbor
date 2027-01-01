@@ -77,7 +77,7 @@ pub enum ServerControl {
     TrayNewTab,
     TrayFocusSession(SessionIdDto),
     TrayCheckForUpdates,
-    TraySwitchChannel(harbor_ipc::protocol::UpdateChannelDto),
+    TraySelectChannel(harbor_ipc::protocol::UpdateChannelDto),
     UpdateEvent(Box<UpdateWorkerEvent>),
     TrayQuit,
     Shutdown,
@@ -291,6 +291,15 @@ impl ServerState {
         }
     }
 
+    fn select_update_channel(&mut self, channel: harbor_ipc::protocol::UpdateChannelDto) {
+        if let Err(err) = self.updater.select_channel(from_channel_dto(channel)) {
+            self.send_update_notice(true, err);
+        } else {
+            self.sync_tray_channel();
+            self.send_update_status();
+        }
+    }
+
     fn start_update_channel_switch(&mut self, channel: harbor_ipc::protocol::UpdateChannelDto) {
         let settings = self.workspace.update_settings();
         if let Err(err) =
@@ -299,7 +308,18 @@ impl ServerState {
         {
             self.send_update_notice(true, err);
         } else {
+            self.sync_tray_channel();
             self.send_update_status();
+        }
+    }
+
+    fn sync_tray_channel(&self) {
+        #[cfg(windows)]
+        if let Some(tray) = self.tray_handle.as_ref() {
+            tray.set_active_channel(
+                self.updater
+                    .effective_channel(self.workspace.update_settings()),
+            );
         }
     }
 
@@ -352,6 +372,7 @@ impl ServerState {
             Ok((cfg, updates)) => {
                 self.updater
                     .on_config_reloaded(self.workspace.update_settings(), now);
+                self.sync_tray_channel();
                 self.broadcast_config_reload(cfg, updates);
             }
             Err(err) => {
@@ -458,9 +479,29 @@ fn run_server_loop(
     })
     .ok();
 
+    let updater = UpdateCoordinator::new(
+        workspace.update_settings(),
+        endpoint.instance_key.as_deref(),
+    );
+
     #[cfg(windows)]
     let tray_handle = if options.enable_tray && std::env::var_os(NO_TRAY_ENV_VAR).is_none() {
-        match crate::tray::TrayHandle::start(control_tx.clone(), endpoint.tray_tooltip()) {
+        let tooltip = endpoint.tray_tooltip();
+        let build = updater.local_build();
+        let header_label = crate::tray::format_tray_header(
+            &tooltip,
+            &build.version,
+            build
+                .channel
+                .map(crate::updater::coordinator::to_channel_dto),
+        );
+        let initial_channel = updater.effective_channel(workspace.update_settings());
+        match crate::tray::TrayHandle::start(
+            control_tx.clone(),
+            tooltip,
+            header_label,
+            initial_channel,
+        ) {
             Ok(handle) => Some(handle),
             Err(err) => {
                 tracing::warn!(%err, "failed to initialize system tray icon");
@@ -477,11 +518,6 @@ fn run_server_loop(
         control_tx.clone(),
         Arc::clone(&quitting),
     )?;
-
-    let updater = UpdateCoordinator::new(
-        workspace.update_settings(),
-        endpoint.instance_key.as_deref(),
-    );
 
     let mut state = ServerState {
         workspace,
@@ -594,8 +630,8 @@ fn run_server_loop(
                 state.handle_tray_focus_session(session_id);
             }
             ServerControl::TrayCheckForUpdates => state.start_update_check(),
-            ServerControl::TraySwitchChannel(channel) => {
-                state.start_update_channel_switch(channel);
+            ServerControl::TraySelectChannel(channel) => {
+                state.select_update_channel(channel);
             }
             ServerControl::UpdateEvent(event) => {
                 if state.handle_update_event(*event) {
