@@ -215,6 +215,17 @@ impl ServerWorkspace {
         let mut command = command.clone();
         command.inject_osc7577_token = self.should_inject_osc7577_token(command.program.as_deref());
         command.pane_id = pane_id.map(|id| id.0);
+        let integration_enabled = match profile_id
+            .as_ref()
+            .and_then(|id| self.settings.profiles.get(id.as_str()))
+        {
+            Some(profile) if profile.project.is_some() => false,
+            Some(profile) => profile
+                .integration
+                .unwrap_or(self.settings.shell.integration),
+            None => self.settings.shell.integration,
+        };
+        command.shell_integration_dir = self.resolve_shell_integration_dir(integration_enabled);
         let endpoints = PtyEndpoints::spawn_shell(size, &command)?;
         let shell_name = endpoints.shell_name().to_owned();
         let exit_tx = wake_tx.clone();

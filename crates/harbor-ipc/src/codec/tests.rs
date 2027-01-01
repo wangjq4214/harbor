@@ -148,6 +148,7 @@ fn client_and_server_messages_round_trip_all_variants() {
                     "bar".to_owned(),
                 )]),
                 directory: Some(std::path::PathBuf::from(r"D:\Code\harbor")),
+                integration: false,
             },
             project: Some(harbor_config::ProjectRecipe {
                 environment: harbor_config::ProjectEnvironment::LocalPwsh,
@@ -157,6 +158,7 @@ fn client_and_server_messages_round_trip_all_variants() {
                     args: vec!["--resume".to_owned()],
                 }),
             }),
+            integration: Some(true),
         },
     );
     let config = ConfigUpdateDto {
@@ -381,6 +383,7 @@ fn client_and_server_messages_round_trip_all_variants() {
                 name: "Quick".to_owned(),
                 launch: harbor_config::ShellSettings::default(),
                 project: None,
+                integration: Some(false),
             },
         },
         ClientMessage::CancelQuickSave,
@@ -524,6 +527,7 @@ fn client_and_server_messages_round_trip_all_variants() {
                     args: Vec::new(),
                     environment: std::collections::BTreeMap::new(),
                     directory: None,
+                    integration: true,
                 },
                 project: None,
             }),
@@ -573,7 +577,7 @@ fn client_and_server_messages_round_trip_all_variants() {
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::input::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 32);
+    assert_eq!(crate::PROTOCOL_VERSION, 33);
 
     for progress in [
         ProgressState::Hidden,

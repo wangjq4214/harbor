@@ -39,11 +39,7 @@ pub(super) fn create_shell_process(
     } else {
         None
     };
-    let environment_block = build_environment_block(
-        &command.environment,
-        osc7577_token.as_ref(),
-        command.pane_id,
-    )?;
+    let inherited_env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
     let initial_directory = command
         .directory
         .clone()
@@ -78,7 +74,34 @@ pub(super) fn create_shell_process(
                 !args.iter().any(|arg| arg.contains('\0')),
                 "launch arguments contain NUL"
             );
-            let mut command_line = shell_command_line(program, args);
+            let (spawn_args, environment_block) = if let Some(integration_dir) =
+                command.shell_integration_dir.as_deref()
+                && let Some(augmented) = super::shell_integration::augment_launch(
+                    program,
+                    args,
+                    &command.environment,
+                    &inherited_env,
+                    integration_dir,
+                ) {
+                let merged_env =
+                    merge_environment_overrides(&command.environment, &augmented.extra_env);
+                let block = build_environment_block_from(
+                    inherited_env.iter().cloned(),
+                    &merged_env,
+                    osc7577_token.as_ref(),
+                    command.pane_id,
+                )?;
+                (augmented.args, block)
+            } else {
+                let block = build_environment_block_from(
+                    inherited_env.iter().cloned(),
+                    &command.environment,
+                    osc7577_token.as_ref(),
+                    command.pane_id,
+                )?;
+                (args.to_vec(), block)
+            };
+            let mut command_line = shell_command_line(program, &spawn_args);
             let process = try_create_shell_process(
                 &startup_info,
                 &mut command_line,
@@ -86,6 +109,7 @@ pub(super) fn create_shell_process(
                 Some(&directory),
             )
             .map_err(anyhow::Error::from)?;
+            // Record the un-augmented program/args so LaunchProvenance stays clean.
             Ok((process, program.to_os_string(), args.to_vec()))
         })?;
     Ok((
@@ -267,7 +291,28 @@ fn compare_environment_names(a: &OsStr, b: &OsStr) -> std::cmp::Ordering {
     }
 }
 
+fn merge_environment_overrides(
+    configured: &std::collections::BTreeMap<String, String>,
+    extra: &std::collections::BTreeMap<String, String>,
+) -> std::collections::BTreeMap<String, String> {
+    let mut merged = configured.clone();
+    for (key, value) in extra {
+        if key.eq_ignore_ascii_case("WSLENV") {
+            merged.retain(|k, _| !k.eq_ignore_ascii_case("WSLENV"));
+            merged.insert(key.clone(), value.clone());
+        } else if !merged.keys().any(|existing| {
+            compare_environment_names(OsStr::new(existing), OsStr::new(key))
+                == std::cmp::Ordering::Equal
+        }) {
+            merged.insert(key.clone(), value.clone());
+        }
+    }
+    merged
+}
+
 /// Validate even callers which bypass TOML, before attempting any shell fallback.
+#[cfg(test)]
+#[allow(dead_code)]
 fn build_environment_block(
     overrides: &std::collections::BTreeMap<String, String>,
     osc7577_token: Option<&crate::Osc7577Token>,

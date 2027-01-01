@@ -36,7 +36,7 @@ Harbor 默认监听所选配置文件并对连续保存做防抖合并，未完�
 | --- | --- |
 | `appearance.*`、`cursor.*`、`history.*`、`font.*`、`colors.*`、`keybindings.*` | **即时热生效**，作用于适用的既有及未来会话/界面资源 |
 | `shells.<id>.*` | 供 `[shell]` 与 `[profiles.<id>]` 复用的目录；重载后仅作用于**新建会话**；不直接出现在配置选择器中 |
-| `shell.shell`、`shell.program`、`shell.args`、`shell.extra_args`、`shell.environment`、`shell.directory` | 影响首次启动子进程，重载后仅作用于**新建会话**；已有子进程保持不变 |
+| `shell.shell`、`shell.program`、`shell.args`、`shell.extra_args`、`shell.environment`、`shell.directory`、`shell.integration` | 影响首次启动子进程，重载后仅作用于**新建会话**；已有子进程保持不变 |
 | `profiles.<id>.*` | 仅更新**命名启动策略**及共享选择器；不影响普通启动或已有会话；Quick Save 通过显式确认写入或更新条目 |
 | `clipboard.osc52_write` | **需要重启**（对运行中进程的新建标签页亦如此） |
 | `clipboard.paste_image_path` | **即时热生效**，作用于后续 `terminal.paste` 操作 |
@@ -146,6 +146,7 @@ HARBOR_SHELL_BASE = "1"
 | `shell.extra_args` | 追加到 `shells.<id>.args` 末尾的字符串数组；须搭配 `shell.shell` 且与 `shell.args` 互斥 | 省略 | 忽略 `extra_args`（若与 `args` 冲突则置空参数） |
 | `shell.environment` | 字符串到字符串映射表（规则见下）；引用 `shell` 时覆盖/扩展 `shells.<id>.environment` | 在继承环境（或 Shell 基础环境）上覆盖，保留受保护的 `TERM` | 丢弃整张无效表，保留继承环境与 `TERM` |
 | `shell.directory` | 不含 NUL 的非空路径（支持 `~` / `~/...` / `~\...` 展开为用户主目录），必须解析为可访问的已存在目录 | 省略：用户主目录 `~`（不可用时兜底为 Harbor 进程目录） | 默认目录（`~` 或进程目录兜底） |
+| `shell.integration` | 布尔值（`true` / `false`），控制是否为 `pwsh`/`powershell.exe`、`cmd.exe`、WSL（`bash`/`zsh`/`fish`）与 Git Bash 自动注入 Shell 集成（不修改用户配置文件） | `true` | 启动时回退为 `true` 并报告诊断；热重载时原子拒绝 |
 
 若指定的 `shell.program`（直接配置或从 `[shells.<id>]` 解析而来）启动失败，Harbor 会不带其 `shell.args` 回退尝试默认 Shell（`LegacyFallback`）。仅配置 `shell.args` 而未配置 `shell.program` 时，参数会传递给选中的默认 Shell。默认顺序见[快速入门](getting-started.md#1-在-windows-上启动)。
 
@@ -168,7 +169,7 @@ directory = "projects" # 已存在的目录，相对当前配置文件解析
 HARBOR_EXAMPLE = "literal value"
 ```
 
-表键 `work` 为稳定 ID（非空 ASCII 字母、数字、`_` 与 `-`）；修改显示名 `name` 不会改变稳定 ID。`name` 为必填项，且显示名不可为空、含控制字符或与其他配置重复（区分大小写）；同时须在 `program` 与 `shell = "<id>"` 中**二选一**（互斥）。引用 `shell` 时：同时省略 `args` 与 `extra_args` 则沿用 `shells.<id>.args`；`args = [...]` 完全替换（`[]` 清空）；`extra_args = [...]` 追加到末尾（`args` 与 `extra_args` 互斥，未设置 `shell` 时使用 `extra_args` 会报错）。`directory` 与 `environment` 沿用上述字段规则（包括跨层启动层覆盖基础层环境变量、以及 `~` / `~/...` / `~\...` 展开；项目预设目录不展开 `~`）。项目预设（`[profiles.<id>.project]`）禁止使用 `shell` 与 `extra_args`；Quick Save 继续写入自包含的独立配置并保留 `[shells]` 表与注释。命名配置既不继承 `[shell]`，也不继承其他配置；出现不支持的字段视为错误。
+表键 `work` 为稳定 ID（非空 ASCII 字母、数字、`_` 与 `-`）；修改显示名 `name` 不会改变稳定 ID。`name` 为必填项，且显示名不可为空、含控制字符或与其他配置重复（区分大小写）；同时须在 `program` 与 `shell = "<id>"` 中**二选一**（互斥）。引用 `shell` 时：同时省略 `args` 与 `extra_args` 则沿用 `shells.<id>.args`；`args = [...]` 完全替换（`[]` 清空）；`extra_args = [...]` 追加到末尾（`args` 与 `extra_args` 互斥，未设置 `shell` 时使用 `extra_args` 会报错）。`directory` 与 `environment` 沿用上述字段规则（包括跨层启动层覆盖基础层环境变量、以及 `~` / `~/...` / `~\...` 展开；项目预设目录不展开 `~`）。可选的 `integration`（`true` / `false`）可为单个配置覆盖 `[shell].integration`（省略时继承 `[shell].integration`；`[shells.<id>]` 不支持 `integration`）。项目预设（`[profiles.<id>.project]`）禁止使用 `shell` 与 `extra_args`，且启动时跳过自动集成注入；Quick Save 继续写入自包含的独立配置并保留 `[shells]` 表与注释。命名配置不继承其他 `[shell]` 启动字段或其他配置；出现不支持的字段视为错误。
 
 任意无效命名配置会导致启动时跳过该配置并产生诊断提示，而在热重载时则会拒绝整份候选配置。启动目录解析优先级为：显式传入的绝对启动目录 → 配置的 `directory` → 所属标签组的 `default_directory`（在标签组内新建时） → 可用的本地源会话 `OSC 9;9` / `OSC 7` 目录 → 用户主目录 `~`（仅在主目录不可用时兜底为 Harbor 进程目录）。显式或配置的目录无效时直接报错，不静默回退；可执行文件启动失败也不会启动替代 Shell。
 

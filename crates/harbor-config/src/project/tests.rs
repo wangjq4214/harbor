@@ -38,6 +38,7 @@ fn complete_project_roundtrip_and_invalid_candidates_are_atomic() {
                     ..Default::default()
                 },
                 project: Some(project.clone()),
+                integration: None,
             };
             let (text, loaded) =
                 append_profile(&path, "# preserved\n[font]\nsize=17\n", &profile).unwrap();

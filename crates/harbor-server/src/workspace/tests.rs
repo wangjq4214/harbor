@@ -687,8 +687,10 @@ fn profile_launch_precedence_honors_explicit_configured_osc7_and_fallback() {
                 args: vec!["-NoLogo".into()],
                 environment: BTreeMap::from([("PROF".into(), "yes".into())]),
                 directory: None,
+                integration: true,
             },
             project: None,
+            integration: None,
         },
     );
     ws.settings.profiles.insert(
@@ -700,8 +702,10 @@ fn profile_launch_precedence_honors_explicit_configured_osc7_and_fallback() {
                 args: Vec::new(),
                 environment: BTreeMap::new(),
                 directory: Some(configured_dir.clone()),
+                integration: true,
             },
             project: None,
+            integration: None,
         },
     );
     ws.settings.profiles.insert(
@@ -713,8 +717,10 @@ fn profile_launch_precedence_honors_explicit_configured_osc7_and_fallback() {
                 args: Vec::new(),
                 environment: BTreeMap::new(),
                 directory: Some(temp.path().join("missing-profile-dir")),
+                integration: true,
             },
             project: None,
+            integration: None,
         },
     );
     ws.settings.profiles.insert(
@@ -726,12 +732,14 @@ fn profile_launch_precedence_honors_explicit_configured_osc7_and_fallback() {
                 args: Vec::new(),
                 environment: BTreeMap::new(),
                 directory: None,
+                integration: true,
             },
             project: Some(harbor_config::ProjectRecipe {
                 environment: harbor_config::ProjectEnvironment::LocalPwsh,
                 directory: project_dir.to_string_lossy().into_owned(),
                 agent: None,
             }),
+            integration: None,
         },
     );
 
@@ -812,8 +820,10 @@ fn quick_save_transaction_preserves_comments_and_rejects_conflicts() {
             args: vec!["-NoLogo".into()],
             environment: BTreeMap::new(),
             directory: None,
+            integration: true,
         },
         project: None,
+        integration: None,
     };
 
     // External modification blocks commit without clobbering disk content.
@@ -1172,8 +1182,10 @@ fn profile_and_hover_merge_accept_osc99_with_existing_precedence() {
                 args: Vec::new(),
                 environment: BTreeMap::new(),
                 directory: None,
+                integration: true,
             },
             project: None,
+            integration: None,
         },
     );
 
@@ -1325,8 +1337,10 @@ fn split_profile_strictness_hot_reload_and_group_precedence() {
                 args: vec!["-NoLogo".into()],
                 environment: BTreeMap::new(),
                 directory: None,
+                integration: true,
             },
             project: None,
+            integration: None,
         },
     );
     ws.settings.shell.directory = Some(shell_v1);
@@ -1505,8 +1519,10 @@ fn profile_launch_precedence_with_group_fallback_and_missing_group_dir_error() {
                 args: Vec::new(),
                 environment: BTreeMap::new(),
                 directory: Some(profile_dir.clone()),
+                integration: true,
             },
             project: None,
+            integration: None,
         },
     );
     ws.settings.profiles.insert(
@@ -1518,8 +1534,10 @@ fn profile_launch_precedence_with_group_fallback_and_missing_group_dir_error() {
                 args: Vec::new(),
                 environment: BTreeMap::new(),
                 directory: None,
+                integration: true,
             },
             project: None,
+            integration: None,
         },
     );
 
@@ -4115,6 +4133,7 @@ fn workspace_restore_cwd_fallback_chain_and_profile_resolution() {
             ..harbor_config::ShellSettings::default()
         },
         project: None,
+        integration: None,
     };
     settings
         .profiles

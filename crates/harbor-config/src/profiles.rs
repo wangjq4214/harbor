@@ -39,6 +39,9 @@ pub struct SessionProfile {
     pub name: String,
     pub launch: ShellSettings,
     pub project: Option<crate::ProjectRecipe>,
+    /// Optional per-profile override for automatic shell integration injection.
+    /// `None` inherits `[shell].integration`.
+    pub integration: Option<bool>,
 }
 
 pub(super) fn parse(
@@ -89,12 +92,25 @@ pub(super) fn parse(
                     | "extra_args"
                     | "directory"
                     | "environment"
+                    | "integration"
             )
         }) {
             diagnostics.push(error(
                 "profile contains unsupported fields; inheritance is not supported",
             ));
         }
+        let integration = match table.get("integration") {
+            None => None,
+            Some(value) => match value.as_bool() {
+                Some(enabled) => Some(enabled),
+                None => {
+                    diagnostics.push(error(
+                        "profiles.integration must be a boolean; profile unavailable",
+                    ));
+                    None
+                }
+            },
+        };
         let has_shell = table.contains_key("shell");
         let has_extra_args = table.contains_key("extra_args");
 
@@ -137,6 +153,7 @@ pub(super) fn parse(
                     name: name.unwrap().to_owned(),
                     launch,
                     project,
+                    integration,
                 },
             );
         }

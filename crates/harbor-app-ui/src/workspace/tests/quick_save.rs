@@ -21,6 +21,7 @@ fn draft() -> QuickSaveDraft {
                 ("TWO".into(), "synthetic-secret-two".into()),
             ]
             .into(),
+            integration: true,
         },
     }
 }
@@ -510,6 +511,7 @@ fn quick_save_invalid_names_ime_and_repeated_enter_never_commit_or_leak() {
             ProfileId::new("old").unwrap(),
             SessionProfile {
                 project: None,
+                integration: None,
                 name: "Duplicate".into(),
                 launch: ShellSettings {
                     program: Some("cmd.exe".into()),

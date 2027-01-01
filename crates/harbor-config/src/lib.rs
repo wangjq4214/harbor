@@ -25,12 +25,13 @@ pub use parse::{
 };
 pub use paths::{
     CLIPBOARD_IMAGES_DIRNAME, EDITOR_SNAPSHOTS_DIRNAME, RESUME_RECORDS_FILENAME,
-    TAB_GROUPS_FILENAME, UPDATES_DIRNAME, WINDOW_STATE_FILENAME, WORKSPACE_STATE_FILENAME,
-    clipboard_images_dir_with, default_clipboard_images_dir, default_config_path,
-    default_editor_snapshots_dir, default_launch_directory, default_resume_records_path,
-    default_tab_groups_path, default_updates_dir, default_window_state_path,
-    editor_snapshots_dir_with, expand_tilde_path, expand_tilde_path_with, is_portable_mode,
-    portable_dir_for, resume_records_path_in_dir, resume_records_path_with, tab_groups_path_in_dir,
+    SHELL_INTEGRATION_DIRNAME, TAB_GROUPS_FILENAME, UPDATES_DIRNAME, WINDOW_STATE_FILENAME,
+    WORKSPACE_STATE_FILENAME, clipboard_images_dir_with, default_clipboard_images_dir,
+    default_config_path, default_editor_snapshots_dir, default_launch_directory,
+    default_resume_records_path, default_shell_integration_dir, default_tab_groups_path,
+    default_updates_dir, default_window_state_path, editor_snapshots_dir_with, expand_tilde_path,
+    expand_tilde_path_with, is_portable_mode, portable_dir_for, resume_records_path_in_dir,
+    resume_records_path_with, shell_integration_dir_in_dir, tab_groups_path_in_dir,
     tab_groups_path_with, updates_dir_with, validate_directory_string, window_state_path_in_dir,
     window_state_path_with, workspace_state_path_in_dir,
 };
@@ -339,7 +340,7 @@ impl Default for FontSettings {
     }
 }
 
-#[derive(Clone, Default, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct ShellSettings {
     /// Requested executable. `None` uses platform defaults (Windows: pwsh → powershell → COMSPEC/cmd).
     pub program: Option<String>,
@@ -348,6 +349,20 @@ pub struct ShellSettings {
     pub environment: BTreeMap<String, String>,
     /// Validated absolute directory, anchored at the configuration file.
     pub directory: Option<PathBuf>,
+    /// Whether to inject built-in automatic shell integration (`[shell].integration`, default `true`).
+    pub integration: bool,
+}
+
+impl Default for ShellSettings {
+    fn default() -> Self {
+        Self {
+            program: None,
+            args: Vec::new(),
+            environment: BTreeMap::new(),
+            directory: None,
+            integration: true,
+        }
+    }
 }
 
 impl std::fmt::Debug for ShellSettings {
@@ -357,6 +372,7 @@ impl std::fmt::Debug for ShellSettings {
             .field("argument_count", &self.args.len())
             .field("environment", &"<redacted>")
             .field("directory", &self.directory)
+            .field("integration", &self.integration)
             .finish()
     }
 }

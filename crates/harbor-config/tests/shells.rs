@@ -413,8 +413,10 @@ extra_args = ["-NoProfile"]
             args: vec!["/K".into()],
             directory: None,
             environment: Default::default(),
+            integration: true,
         },
         project: None,
+        integration: None,
     };
     let (updated, saved_loaded) = append_profile(&config.0, source, &new_profile).unwrap();
     assert!(updated.contains("# keep header"));
@@ -441,4 +443,84 @@ extra_args = ["-NoProfile"]
 
     // Ensure Settings::default() stays empty when no shells table is present.
     assert!(Settings::default().shells.is_empty());
+}
+
+#[test]
+fn shell_and_profile_integration_flags_validate_and_reload_atomically() {
+    let config = Config::new();
+
+    // Default: enabled.
+    let defaults = load_from_path(&config.0);
+    assert!(defaults.settings.shell.integration);
+    assert!(defaults.diagnostics.is_empty());
+
+    // Explicit [shell].integration = false and per-profile overrides.
+    let source = r#"
+[shell]
+integration = false
+
+[profiles.inherited]
+name = "Inherited"
+program = "pwsh.exe"
+
+[profiles.forced_on]
+name = "ForcedOn"
+program = "pwsh.exe"
+integration = true
+
+[profiles.forced_off]
+name = "ForcedOff"
+program = "cmd.exe"
+integration = false
+"#;
+    let loaded = candidate_from_source(&config.0, source).expect("valid candidate");
+    assert!(!loaded.settings.shell.integration);
+    assert_eq!(loaded.settings.profiles["inherited"].integration, None);
+    assert_eq!(
+        loaded.settings.profiles["forced_on"].integration,
+        Some(true)
+    );
+    assert_eq!(
+        loaded.settings.profiles["forced_off"].integration,
+        Some(false)
+    );
+
+    // [shells.<id>].integration is rejected (ADR 0134).
+    let bad_shell_def = r#"
+[shells.pwsh]
+program = "pwsh.exe"
+integration = false
+"#;
+    assert!(candidate_from_source(&config.0, bad_shell_def).is_err());
+
+    // Non-boolean [shell].integration falls back to true on startup with a diagnostic,
+    // and rejects live reload atomically.
+    std::fs::write(&config.0, "[shell]\nintegration = \"yes\"\n").unwrap();
+    let startup = load_from_path(&config.0);
+    assert!(startup.settings.shell.integration);
+    assert!(
+        startup
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("shell.integration must be a boolean"))
+    );
+    assert!(candidate_from_source(&config.0, "[shell]\nintegration = \"yes\"\n").is_err());
+
+    // Non-boolean [profiles.<id>].integration rejects live reload and makes profile unavailable.
+    let bad_profile = r#"
+[profiles.bad]
+name = "Bad"
+program = "pwsh.exe"
+integration = 1
+"#;
+    assert!(candidate_from_source(&config.0, bad_profile).is_err());
+    std::fs::write(&config.0, bad_profile).unwrap();
+    let startup_bad_profile = load_from_path(&config.0);
+    assert!(!startup_bad_profile.settings.profiles.contains_key("bad"));
+    assert!(
+        startup_bad_profile
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("profiles.integration must be a boolean"))
+    );
 }

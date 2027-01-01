@@ -38,6 +38,7 @@ pub(super) fn base_split_command(
                     directory: default_cmd.directory,
                     inject_osc7577_token: false,
                     pane_id: None,
+                    shell_integration_dir: None,
                 },
                 None,
             ),
@@ -50,6 +51,7 @@ pub(super) fn base_split_command(
                     directory: default_cmd.directory,
                     inject_osc7577_token: false,
                     pane_id: None,
+                    shell_integration_dir: None,
                 },
                 None,
             ),
@@ -65,6 +67,7 @@ pub(super) fn base_split_command(
             directory: default_cmd.directory,
             inject_osc7577_token: false,
             pane_id: None,
+            shell_integration_dir: None,
         },
         Some(id.clone()),
     )
@@ -314,8 +317,10 @@ mod tests {
                 args: vec!["/K".into()],
                 directory: None,
                 environment: env.clone(),
+                integration: true,
             },
             project: None,
+            integration: None,
         };
         let (cmd, pid) = base_split_command(Some(&work_id), Some(&named), false, default.clone());
         assert_eq!(cmd.executable_policy, ExecutablePolicy::Strict);
@@ -339,6 +344,7 @@ mod tests {
                 args: Vec::new(),
                 directory: None,
                 environment: env.clone(),
+                integration: true,
             },
             project: Some(ProjectRecipe {
                 environment,
@@ -348,6 +354,7 @@ mod tests {
                     args: vec!["--resume".into()],
                 }),
             }),
+            integration: None,
         };
 
         let (pwsh_cmd, pwsh_pid) = base_split_command(

@@ -710,6 +710,7 @@ mod tests {
                 ProfileId::new(id).unwrap(),
                 SessionProfile {
                     project: None,
+                    integration: None,
                     name: name.into(),
                     launch: ShellSettings::default(),
                 },

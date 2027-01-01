@@ -864,6 +864,7 @@ impl_struct_codec!(ShellSettings {
     args: Vec<String>,
     environment: BTreeMap<String, String>,
     directory: Option<PathBuf>,
+    integration: bool,
 });
 
 impl_struct_codec!(AgentInvocation {
@@ -908,6 +909,7 @@ impl_struct_codec!(SessionProfile {
     name: String,
     launch: ShellSettings,
     project: Option<ProjectRecipe>,
+    integration: Option<bool>,
 });
 
 impl RgbaImagePayload {

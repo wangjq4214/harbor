@@ -220,6 +220,8 @@ pub struct ShellCommand {
     pub inject_osc7577_token: bool,
     /// Server-assigned regular pane identifier injected as `HARBOR_PANE_ID`.
     pub pane_id: Option<u64>,
+    /// Materialized built-in shell integration script directory when enabled for this launch.
+    pub shell_integration_dir: Option<std::path::PathBuf>,
 }
 
 impl ShellCommand {
@@ -242,6 +244,7 @@ impl std::fmt::Debug for ShellCommand {
             .field("directory", &self.directory)
             .field("inject_osc7577_token", &self.inject_osc7577_token)
             .field("pane_id", &self.pane_id)
+            .field("shell_integration", &self.shell_integration_dir.is_some())
             .finish()
     }
 }

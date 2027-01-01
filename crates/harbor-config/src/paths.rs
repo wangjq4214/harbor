@@ -21,6 +21,8 @@ pub const CLIPBOARD_IMAGES_DIRNAME: &str = "clipboard-images";
 pub const EDITOR_SNAPSHOTS_DIRNAME: &str = "editor-snapshots";
 /// Dedicated temporary directory name for downloaded and verified update packages.
 pub const UPDATES_DIRNAME: &str = "updates";
+/// Dedicated runtime directory name for materialized automatic shell integration scripts.
+pub const SHELL_INTEGRATION_DIRNAME: &str = "shell-integration";
 
 /// Resolves Harbor's configuration path without creating directories or files.
 pub fn default_config_path() -> Option<PathBuf> {
@@ -94,6 +96,26 @@ pub fn window_state_path_in_dir(config_dir: &Path, instance_key: Option<&str>) -
 /// under `<config_dir>/instances/<instance_key>/workspace-state.json`.
 pub fn workspace_state_path_in_dir(config_dir: &Path, instance_key: Option<&str>) -> PathBuf {
     state_file_path_in_dir(config_dir, instance_key, WORKSPACE_STATE_FILENAME)
+}
+
+/// Resolves Harbor's shell-integration script directory (`<exe_dir>/shell-integration` in
+/// Portable Mode, `<base>/instances/<instance_key>/shell-integration` for dev/named instances,
+/// or `~/.harbor/shell-integration` in Installed mode) without creating directories or files.
+pub fn default_shell_integration_dir(instance_key: Option<&str>) -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok();
+    let home = dirs::home_dir();
+    state_file_path_with(
+        executable.as_deref(),
+        home.as_deref(),
+        instance_key,
+        SHELL_INTEGRATION_DIRNAME,
+    )
+}
+
+/// Resolves `shell-integration` inside `config_dir`, isolating dev/named instances
+/// under `<config_dir>/instances/<instance_key>/shell-integration`.
+pub fn shell_integration_dir_in_dir(config_dir: &Path, instance_key: Option<&str>) -> PathBuf {
+    state_file_path_in_dir(config_dir, instance_key, SHELL_INTEGRATION_DIRNAME)
 }
 
 /// Resolves Harbor's program resume records path (`<exe_dir>/resume-records.json` in

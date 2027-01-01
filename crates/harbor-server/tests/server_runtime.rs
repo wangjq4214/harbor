@@ -495,7 +495,8 @@ fn osc7_split_inheritance_vs_new_tab_and_ipc_v4_shell_workflows() {
 
     let config_path = temp.path().join("config.toml");
     // Leave [shell].directory unset so SplitPane inherits OSC 7 while NewTab uses process cwd.
-    std::fs::write(&config_path, "").expect("write empty config");
+    // Disable automatic shell integration so prompt hooks do not overwrite the synthetic OSC 7/133 markers.
+    std::fs::write(&config_path, "[shell]\nintegration = false\n").expect("write config");
     let _ = default_dir;
 
     let pipe = unique_pipe("shell_workflows_v4");
@@ -908,7 +909,7 @@ fn shell_directory_override_and_prompt_navigation_across_resize_and_alt_screen()
     let configured_toml = configured_dir.to_string_lossy().replace('\\', "/");
     std::fs::write(
         &config_path,
-        format!("[shell]\ndirectory = \"{configured_toml}\"\n"),
+        format!("[shell]\ndirectory = \"{configured_toml}\"\nintegration = false\n"),
     )
     .expect("write configured directory");
 
@@ -1151,7 +1152,11 @@ fn shell_directory_override_and_prompt_navigation_across_resize_and_alt_screen()
 fn quick_save_and_profile_launch_osc7_round_trip_over_ipc() {
     let temp = tempfile::tempdir().expect("temp dir");
     let config_path = temp.path().join("config.toml");
-    std::fs::write(&config_path, "# Keep this comment\n").expect("write initial config");
+    std::fs::write(
+        &config_path,
+        "# Keep this comment\n[shell]\nintegration = false\n",
+    )
+    .expect("write initial config");
 
     let osc7_dir = temp.path().join("profile_osc7_dir");
     std::fs::create_dir_all(&osc7_dir).expect("create osc7 dir");
@@ -1197,8 +1202,10 @@ fn quick_save_and_profile_launch_osc7_round_trip_over_ipc() {
             args: draft.launch.args.clone(),
             environment: std::collections::BTreeMap::new(),
             directory: None,
+            integration: true,
         },
         project: None,
+        integration: None,
     };
     write_message(
         &mut writer,

@@ -188,10 +188,19 @@ pub(super) fn parse_shell(
             "extra_args",
             "environment",
             "directory",
+            "integration",
         ],
         "shell",
         diagnostics,
     );
+    if let Some(value) = table.get("integration") {
+        match value.as_bool() {
+            Some(enabled) => settings.integration = enabled,
+            None => diagnostics.push(error(
+                "shell.integration must be a boolean; using default true",
+            )),
+        }
+    }
     resolve_shell_launch(
         table,
         shells,
