@@ -168,6 +168,7 @@ pub(super) struct RailCtx<'a> {
     pub(super) pane_drag: harbor_app::pane::drag::PaneDragController,
     pub(super) dispatcher: Dispatcher<AppCommandRequest>,
     pub(super) tokens: &'a ProductTokens,
+    pub(super) tooltip_appearance: ResolvedAppearance,
     pub(super) highlight: RailSelectionHighlight,
 }
 
@@ -279,6 +280,10 @@ impl Component for DockedRailView {
         let drag_visual = *controller.drag().visual().read();
         let pane_drag_visual = *self.ui.pane_drag().visual().read();
         let tokens = ProductTokens::resolve(self.appearance);
+        let tooltip_appearance = crate::appearance::terminal_overlay_appearance(
+            self.appearance,
+            self.ui.terminal_palette().background,
+        );
         rail_contents(
             cx,
             &state,
@@ -292,6 +297,7 @@ impl Component for DockedRailView {
                 pane_drag: self.ui.pane_drag().clone(),
                 dispatcher: self.dispatcher.clone(),
                 tokens: &tokens,
+                tooltip_appearance,
                 highlight: self.highlight.clone(),
             },
             controller.scroll().clone(),
@@ -328,6 +334,7 @@ pub(super) fn rail_contents(
             request,
             rail_ctx.dispatcher.clone(),
             rail_ctx.tokens,
+            rail_ctx.tooltip_appearance,
         )
         .keyed(rail_ctx.key(key))
     });

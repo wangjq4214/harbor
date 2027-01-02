@@ -230,3 +230,61 @@ fn set_backdrop_updates_state_reactively_and_ignores_noops() {
     assert!(updated.backdrop_available);
     assert_eq!(updated.backdrop_fallback, [0.1, 0.2, 0.3]);
 }
+
+#[test]
+fn compact_flyout_stays_open_while_tab_context_menu_is_open_and_collapses_after_dismiss() {
+    use crate::tab_rail::{hover::RAIL_HOVER_DWELL, view::RailPresentation};
+
+    let controller = WorkspaceUiController::new(vec![], None, 1200.0);
+    controller.tabs().update_presentation(1200.0);
+    assert!(controller.tabs().toggle_compact());
+    assert_eq!(
+        controller.tabs().state().read().presentation,
+        RailPresentation::Compact
+    );
+
+    // Open the compact hover flyout via dwell.
+    let t_open = std::time::Instant::now();
+    controller.tabs().hover().set_trigger_hovered(
+        true,
+        t_open,
+        controller.should_hold_rail_overlay_open(),
+    );
+    controller.advance_rail_hover(t_open + RAIL_HOVER_DWELL);
+    assert!(controller.tabs().hover().is_visible());
+
+    // Right-click opens TabContextMenuState; pointer then leaves the flyout surface.
+    let _menu_focus = controller.open_tab_context_menu(crate::tab_model::TabId(1), (120.0, 80.0));
+    assert!(controller.is_popup_open::<TabContextMenuState>());
+    assert!(controller.should_hold_rail_overlay_open());
+
+    controller.set_rail_overlay_hovered(false);
+    controller.set_rail_trigger_hovered(false);
+    let t_after_exit = std::time::Instant::now() + RAIL_HOVER_DWELL * 2;
+    let (_, deadline) = controller.advance_rail_hover(t_after_exit);
+    assert_eq!(deadline, None);
+    assert!(controller.tabs().hover().is_visible());
+
+    // Dismissing the menu restores normal hover-dwell collapse.
+    let generation = controller
+        .store
+        .state()
+        .read()
+        .popups
+        .generation()
+        .expect("tab context menu generation");
+    assert!(controller.close_tab_popup(generation));
+    assert!(!controller.is_popup_open::<TabContextMenuState>());
+    assert!(!controller.should_hold_rail_overlay_open());
+
+    let t_dismiss = std::time::Instant::now();
+    let (changed, next_deadline) = controller.advance_rail_hover(t_dismiss);
+    assert!(!changed);
+    let close_at = next_deadline.expect("close dwell armed after menu dismiss");
+    assert!(controller.tabs().hover().is_visible());
+
+    let (changed, next_deadline) = controller.advance_rail_hover(close_at);
+    assert!(changed);
+    assert_eq!(next_deadline, None);
+    assert!(!controller.tabs().hover().is_visible());
+}

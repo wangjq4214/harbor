@@ -59,13 +59,7 @@ impl crate::WithChildren for FocusScope {
 
 impl AnyView for FocusScope {
     fn intrinsic_size(&self, constraints: BoxConstraints, _metrics: &TextMetrics) -> Size {
-        // FocusScope delegates to its optional child — it's a passthrough container
-        let child_size = if self.child.is_none() {
-            Size::ZERO
-        } else {
-            constraints.fill_bounded(Size::ZERO)
-        };
-        constraints.constrain(child_size)
+        constraints.constrain(Size::ZERO)
     }
 
     fn layout_children(
@@ -74,12 +68,8 @@ impl AnyView for FocusScope {
         child_sizes: &[Size],
         _metrics: &TextMetrics,
     ) -> (Size, Vec<Point>) {
-        let natural = child_sizes.iter().fold(Size::ZERO, |size, child| {
-            Size::new(size.width.max(child.width), size.height.max(child.height))
-        });
-        let own = constraints.fill_bounded(natural);
-        let positions = vec![Point::ZERO; child_sizes.len()];
-        (own, positions)
+        let size = constraints.constrain(child_sizes.first().copied().unwrap_or(Size::ZERO));
+        (size, vec![Point::ZERO; child_sizes.len()])
     }
 
     fn handle_event(&self, _event: &UiEvent, _ctx: &mut EventCtx, _rect: Rect) -> EventHandled {
@@ -214,8 +204,8 @@ mod tests {
         let scope = FocusScope::new().child(SizedBox::new(Size::new(100.0, 50.0)).unwrap());
         let constraints = BoxConstraints::loose(Size::new(800.0, 600.0));
         let size = scope.intrinsic_size(constraints, &crate::runtime::DEFAULT_TEXT_METRICS);
-        // FocusScope fills available max space
-        assert_eq!(size, Size::new(800.0, 600.0));
+        // FocusScope is layout-transparent and does not greedily fill bounded space.
+        assert_eq!(size, Size::ZERO);
     }
 
     #[test]
@@ -237,7 +227,7 @@ mod tests {
             &child_sizes,
             &crate::runtime::DEFAULT_TEXT_METRICS,
         );
-        assert_eq!(own, Size::new(800.0, 600.0));
+        assert_eq!(own, Size::new(100.0, 50.0));
         assert_eq!(positions.len(), 1);
         assert_eq!(positions[0], Point::ZERO);
     }
@@ -248,7 +238,69 @@ mod tests {
         let constraints = BoxConstraints::loose(Size::new(800.0, 600.0));
         let (own, positions) =
             scope.layout_children(constraints, &[], &crate::runtime::DEFAULT_TEXT_METRICS);
-        assert_eq!(own, Size::new(800.0, 600.0));
+        assert_eq!(own, Size::ZERO);
         assert!(positions.is_empty());
+    }
+
+    #[test]
+    fn focus_scope_in_column_does_not_starve_expanded_sibling() {
+        use crate::ComponentExt as _;
+        use crate::layout::CrossAxisAlignment;
+        use crate::renderer::Viewport;
+        use crate::runtime::Runtime;
+        use crate::widgets::{Column, Expanded, Portal, SizedBox};
+
+        for modal in [false, true] {
+            let mut runtime = Runtime::new();
+            runtime.set_viewport(Viewport::new(400, 300, 1.0));
+            runtime.set_root(move |_cx: &mut BuildCx| {
+                crate::view! {
+                    Column::new().cross_axis_alignment(CrossAxisAlignment::Stretch) => {
+                        Expanded::new().keyed("main") => {
+                            SizedBox::new(Size::ZERO).expect("zero size");
+                        }
+                        FocusScope::new().modal(modal).keyed("portal-scope") => {
+                            Portal::new() => {
+                                SizedBox::new(Size::new(120.0, 80.0)).expect("popup size");
+                            }
+                        }
+                        FocusScope::new().modal(modal).keyed("inline-scope") => {
+                            SizedBox::new(Size::new(100.0, 40.0)).expect("inline size");
+                        }
+                    }
+                }
+            });
+            runtime.update(std::time::Instant::now());
+
+            let mut pending = vec![runtime.root_id().unwrap()];
+            let mut main_rect = None;
+            let mut portal_scope_rect = None;
+            let mut inline_scope_rect = None;
+            while let Some(id) = pending.pop() {
+                let fiber = runtime.arena().get(id).unwrap();
+                pending.extend_from_slice(fiber.children());
+                match fiber.key().map(|k| k.text()) {
+                    Some("main") => main_rect = fiber.layout_rect(),
+                    Some("portal-scope") => portal_scope_rect = fiber.layout_rect(),
+                    Some("inline-scope") => inline_scope_rect = fiber.layout_rect(),
+                    _ => {}
+                }
+            }
+            assert_eq!(
+                portal_scope_rect.map(|r| r.size()),
+                Some(Size::new(400.0, 0.0)),
+                "modal={modal}: FocusScope wrapping only a Portal must collapse to 0 height"
+            );
+            assert_eq!(
+                inline_scope_rect.map(|r| r.size()),
+                Some(Size::new(400.0, 40.0)),
+                "modal={modal}: FocusScope wrapping an inline child must match child height"
+            );
+            assert_eq!(
+                main_rect.map(|r| r.size()),
+                Some(Size::new(400.0, 260.0)),
+                "modal={modal}: Expanded sibling must keep all remaining height"
+            );
+        }
     }
 }

@@ -30,7 +30,7 @@ struct HoverInner {
 }
 
 /// Manages trigger/overlay occupancy, `150ms` open/close dwell deadlines,
-/// hold locks (active drag / group context menu), idle ghost timeout,
+/// hold locks (active drag / rail-anchored popups), idle ghost timeout,
 /// and immediate dismissal.
 #[derive(Clone)]
 pub struct RailHoverController {

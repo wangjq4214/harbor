@@ -147,9 +147,9 @@ impl Component for CompactFlyoutOverlayView {
             .clamp(compact_w, expanded_w);
         let drag_visual = *controller.drag().visual().read();
         let pane_drag_visual = *self.ui.pane_drag().visual().read();
-        let effective_appearance =
+        let tokens = ProductTokens::resolve(self.appearance);
+        let tooltip_appearance =
             terminal_overlay_appearance(self.appearance, self.ui.terminal_palette().background);
-        let tokens = ProductTokens::resolve(effective_appearance);
         let flyout_contents = rail_contents(
             cx,
             &state,
@@ -163,11 +163,15 @@ impl Component for CompactFlyoutOverlayView {
                 pane_drag: self.ui.pane_drag().clone(),
                 dispatcher: self.dispatcher.clone(),
                 tokens: &tokens,
+                tooltip_appearance,
                 highlight,
             },
             overlay_scroll,
         );
-        let surface = GlassAppearance::floating_rail_for(effective_appearance);
+        let surface = GlassAppearance::compact_flyout_for(
+            self.appearance,
+            self.ui.terminal_palette().background,
+        );
         let ui_ov_enter = self.ui.clone();
         let ui_ov_exit = self.ui.clone();
         harbor_widget::view! {
@@ -297,6 +301,7 @@ impl Component for HiddenRailView {
                     pane_drag: ui.pane_drag().clone(),
                     dispatcher,
                     tokens: &tokens,
+                    tooltip_appearance: appearance,
                     highlight,
                 },
                 overlay_scroll,

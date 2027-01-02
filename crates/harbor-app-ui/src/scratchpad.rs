@@ -414,6 +414,7 @@ fn expanded_floating_window(
             }
     };
 
+    let tooltip_style = GlassAppearance::tooltip_for(appearance);
     let header = harbor_widget::view! {
         Row::with_options(FlexOptions {
             gap: 0.0,
@@ -428,6 +429,7 @@ fn expanded_floating_window(
                     ..Default::default()
                 }) => {
                     Tooltip::new(minimize_tooltip.clone())
+                        .style(tooltip_style)
                         => IconButton::new(LucideIcon::ChevronDown, &minimize_tooltip)
                             .style(action_style.clone())
                             .expect("valid scratchpad minimize style")
@@ -443,6 +445,7 @@ fn expanded_floating_window(
                             })
                             .keyed("scratchpad-minimize-button");
                     Tooltip::new("Promote to tab")
+                        .style(tooltip_style)
                         => IconButton::new(LucideIcon::Layers, "Promote to tab")
                             .style(action_style.clone())
                             .expect("valid scratchpad promote style")
@@ -458,6 +461,7 @@ fn expanded_floating_window(
                             })
                             .keyed("scratchpad-promote-button");
                     Tooltip::new("Close scratchpad")
+                        .style(tooltip_style)
                         => IconButton::new(LucideIcon::X, "Close scratchpad")
                             .style(action_style)
                             .expect("valid scratchpad close style")

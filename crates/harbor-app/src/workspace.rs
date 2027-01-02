@@ -477,16 +477,15 @@ impl WorkspaceUiController {
         self.tabs.drag().advance_dwell(now)
     }
 
-    pub fn is_group_context_menu_open(&self) -> bool {
-        self.store
-            .state()
-            .read()
-            .popups
-            .is_open::<GroupContextMenuState>()
-    }
-
     pub fn should_hold_rail_overlay_open(&self) -> bool {
-        self.tabs.drag().is_dragging() || self.is_group_context_menu_open()
+        self.tabs.drag().is_dragging()
+            || self
+                .store
+                .state()
+                .read()
+                .popups
+                .active()
+                .is_some_and(|popup| !popup.dismisses_rail_hover())
     }
 
     pub fn set_rail_trigger_hovered(&self, hovered: bool) {

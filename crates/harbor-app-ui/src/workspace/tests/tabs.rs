@@ -1633,7 +1633,7 @@ fn compact_hover_expand_flyout_respects_dwell_zero_reflow_and_dismissal() {
     controller.tabs().hover().set_overlay_hovered(
         false,
         t3,
-        controller.is_group_context_menu_open(),
+        controller.should_hold_rail_overlay_open(),
     );
     assert_eq!(
         controller.advance_rail_hover(t3 + Duration::from_secs(1)),
@@ -3331,7 +3331,9 @@ fn floating_tab_rail_overlays_adapt_tone_to_terminal_background_while_docked_rai
     };
 
     // 1. Light app + dark terminal in Compact mode:
-    //    Docked rail stays Light; CompactFlyout inverts to Dark and reacts live to palette changes.
+    //    CompactFlyout straddles the Light host-Acrylic compact strip and dark terminal,
+    //    so both docked rail and CompactFlyout stay Light using shader-native GlassStyle::tint
+    //    with no external DecoratedBox scrim or Border obstructing glass optics.
     let ctrl = controller(
         800.0,
         vec![snapshot(1, true, false), snapshot(2, false, false)],
@@ -3381,8 +3383,7 @@ fn floating_tab_rail_overlays_adapt_tone_to_terminal_background_while_docked_rai
         "docked compact icon in Light mode must keep dark ink, got {docked_icon_color:?}"
     );
 
-    // Open CompactFlyout: outer Regular glass adapts to Dark, flyout text uses light ink,
-    // while docked compact icon stays dark ink.
+    // Open CompactFlyout: keeps Light Regular glass with native tint, dark ink, and 0 external scrim/border.
     ctrl.tabs().hover().set_trigger_hovered(true, t0, false);
     ctrl.advance_rail_hover(t0 + RAIL_HOVER_DWELL);
     rt.update(t0 + RAIL_HOVER_DWELL + Duration::from_millis(16));
@@ -3394,14 +3395,47 @@ fn floating_tab_rail_overlays_adapt_tone_to_terminal_background_while_docked_rai
         .iter()
         .chain(&delta_flyout_dark.modified)
         .filter_map(|item| match item.primitive {
-            Primitive::Glass { spec, .. } => Some((spec.variant(), spec.is_dark())),
+            Primitive::Glass { spec, .. } => Some((spec.variant(), spec.is_dark(), spec.tint())),
             _ => None,
         })
         .collect();
     assert_eq!(
-        flyout_glass,
-        vec![(harbor_widget::GlassVariant::Regular, true)],
-        "CompactFlyout over dark terminal must invert to Dark Regular glass with 0 nested glass"
+        flyout_glass.len(),
+        1,
+        "CompactFlyout in Light app over dark terminal must emit 1 outer Regular glass with 0 nested glass"
+    );
+    assert_eq!(flyout_glass[0].0, harbor_widget::GlassVariant::Regular);
+    assert!(!flyout_glass[0].1);
+    assert!(
+        matches!(flyout_glass[0].2, Some(c) if (c.a - 0.50).abs() < 1e-4),
+        "Light CompactFlyout over dark terminal must apply native tint (~0.50), got {:?}",
+        flyout_glass[0].2
+    );
+    assert!(
+        !delta_flyout_dark
+            .added
+            .iter()
+            .chain(&delta_flyout_dark.modified)
+            .any(|item| matches!(
+                item.primitive,
+                Primitive::Quad {
+                    rect,
+                    paint: harbor_widget::Paint::Solid(c),
+                    ..
+                } if rect == flyout_rect && c.a > 0.0
+            )),
+        "Light CompactFlyout must not paint an external scrim Quad over the glass"
+    );
+    assert!(
+        !delta_flyout_dark
+            .added
+            .iter()
+            .chain(&delta_flyout_dark.modified)
+            .any(|item| matches!(
+                item.primitive,
+                Primitive::Border { rect, .. } if rect == flyout_rect
+            )),
+        "Light CompactFlyout must not paint an external Border over the glass"
     );
     let flyout_label_color = delta_flyout_dark
         .added
@@ -3418,8 +3452,8 @@ fn floating_tab_rail_overlays_adapt_tone_to_terminal_background_while_docked_rai
         })
         .expect("flyout tab label");
     assert!(
-        flyout_label_color.r > 0.9,
-        "adapted dark CompactFlyout text must use light ink, got {flyout_label_color:?}"
+        flyout_label_color.r < 0.2,
+        "Light CompactFlyout text over dark terminal must use dark ink, got {flyout_label_color:?}"
     );
     let docked_icon_while_flyout_open = delta_flyout_dark
         .added
@@ -3436,10 +3470,10 @@ fn floating_tab_rail_overlays_adapt_tone_to_terminal_background_while_docked_rai
         .expect("docked compact tab icon while flyout open");
     assert!(
         docked_icon_while_flyout_open.r < 0.2,
-        "docked compact icon must stay dark ink even when flyout adapts, got {docked_icon_while_flyout_open:?}"
+        "docked compact icon must stay dark ink when flyout is open, got {docked_icon_while_flyout_open:?}"
     );
 
-    // Live terminal palette update to light background flips open CompactFlyout back to Light.
+    // Live terminal palette update to light background keeps CompactFlyout Light and clears tint.
     ctrl.publish_terminal_palette(light_terminal);
     rt.update(t0 + RAIL_HOVER_DWELL + Duration::from_millis(32));
     let delta_flyout_light = rt.pending_delta().unwrap();
@@ -3448,13 +3482,13 @@ fn floating_tab_rail_overlays_adapt_tone_to_terminal_background_while_docked_rai
         .iter()
         .chain(&delta_flyout_light.modified)
         .filter_map(|item| match item.primitive {
-            Primitive::Glass { spec, .. } => Some((spec.variant(), spec.is_dark())),
+            Primitive::Glass { spec, .. } => Some((spec.variant(), spec.is_dark(), spec.tint())),
             _ => None,
         })
         .collect();
     assert_eq!(
         flyout_glass_light,
-        vec![(harbor_widget::GlassVariant::Regular, false)]
+        vec![(harbor_widget::GlassVariant::Regular, false, None)]
     );
     let flyout_label_light = delta_flyout_light
         .added
@@ -3473,6 +3507,99 @@ fn floating_tab_rail_overlays_adapt_tone_to_terminal_background_while_docked_rai
     assert!(
         flyout_label_light.r < 0.2,
         "CompactFlyout over light terminal must use dark ink, got {flyout_label_light:?}"
+    );
+
+    // 1b. Dark app + light terminal in Compact mode:
+    //     CompactFlyout stays Dark with native tint, light ink, and 0 external scrim/border.
+    let ctrl_dark_compact = controller(
+        800.0,
+        vec![snapshot(1, true, false), snapshot(2, false, false)],
+        1,
+    );
+    ctrl_dark_compact.publish_appearance_config(AppearanceSettings {
+        mode: AppearanceMode::Dark,
+        reduced_transparency: AccessibilityOverride::Disabled,
+        reduced_motion: AccessibilityOverride::Enabled,
+    });
+    ctrl_dark_compact.publish_terminal_palette(light_terminal);
+    let mut rt_dark_compact = mount(ctrl_dark_compact.clone(), 800, 480);
+    let d0 = Instant::now();
+    rt_dark_compact.update(d0);
+    ctrl_dark_compact
+        .tabs()
+        .hover()
+        .set_trigger_hovered(true, d0, false);
+    ctrl_dark_compact.advance_rail_hover(d0 + RAIL_HOVER_DWELL);
+    rt_dark_compact.update(d0 + RAIL_HOVER_DWELL + Duration::from_millis(16));
+
+    let dark_flyout_rect = keyed_rect(&rt_dark_compact, "compact-rail-flyout");
+    let delta_dark_flyout = rt_dark_compact.pending_delta().unwrap();
+    let dark_flyout_glass: Vec<_> = delta_dark_flyout
+        .added
+        .iter()
+        .chain(&delta_dark_flyout.modified)
+        .filter_map(|item| match item.primitive {
+            Primitive::Glass { spec, .. } => Some((spec.variant(), spec.is_dark(), spec.tint())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        dark_flyout_glass.len(),
+        1,
+        "CompactFlyout in Dark app over light terminal must emit 1 outer Regular glass with 0 nested glass"
+    );
+    assert_eq!(dark_flyout_glass[0].0, harbor_widget::GlassVariant::Regular);
+    assert!(dark_flyout_glass[0].1);
+    assert!(
+        matches!(dark_flyout_glass[0].2, Some(c) if (c.a - 0.50).abs() < 1e-4),
+        "Dark CompactFlyout over light terminal must apply native tint (~0.50), got {:?}",
+        dark_flyout_glass[0].2
+    );
+    assert!(
+        !delta_dark_flyout
+            .added
+            .iter()
+            .chain(&delta_dark_flyout.modified)
+            .any(|item| matches!(
+                item.primitive,
+                Primitive::Quad {
+                    rect,
+                    paint: harbor_widget::Paint::Solid(c),
+                    ..
+                } if rect == dark_flyout_rect && c.a > 0.0
+            )),
+        "Dark CompactFlyout must not paint an external scrim Quad over the glass"
+    );
+    assert!(
+        !delta_dark_flyout
+            .added
+            .iter()
+            .chain(&delta_dark_flyout.modified)
+            .any(|item| matches!(
+                item.primitive,
+                Primitive::Border { rect, .. } if rect == dark_flyout_rect
+            )),
+        "Dark CompactFlyout must not paint an external Border over the glass"
+    );
+    let dark_flyout_label = delta_dark_flyout
+        .added
+        .iter()
+        .chain(&delta_dark_flyout.modified)
+        .find_map(|item| match &item.primitive {
+            Primitive::Text {
+                text,
+                origin,
+                color,
+                ..
+            } if text.as_ref() == "Terminal 1" && dark_flyout_rect.contains(*origin) => {
+                Some(*color)
+            }
+            _ => None,
+        })
+        .expect("dark flyout tab label");
+    assert!(
+        dark_flyout_label.r > 0.9,
+        "Dark CompactFlyout text over light terminal must use light ink, got {dark_flyout_label:?}"
     );
 
     // 2. Dark app + light terminal in Hidden mode:
@@ -3855,4 +3982,133 @@ fn color_tagged_expanded_tab_accepts_primary_and_secondary_clicks() {
         ),
         "right-click on color-tagged tab must open context menu, got {actions:?}"
     );
+}
+
+#[test]
+fn tab_and_group_context_menus_keep_terminal_geometry_and_bounded_glass() {
+    use harbor_app::command::TabGroupCommand;
+    use harbor_app::tab_model::{RailItem, TabGroupId, TabGroupSnapshot};
+    use harbor_app::workspace::RemotePanesSync;
+
+    let g1 = TabGroupId(1);
+    let mut tab1 = snapshot(1, true, false);
+    tab1.group_id = Some(g1);
+    let ctrl = controller(1200.0, vec![tab1.clone()], 1);
+    ctrl.sync_remote_panes(RemotePanesSync {
+        snapshots: vec![tab1],
+        groups: vec![TabGroupSnapshot {
+            id: g1,
+            name: "Work".to_owned(),
+            default_directory: None,
+            color_tag: None,
+            collapsed: false,
+            persistent: false,
+        }],
+        rail_order: vec![RailItem::Group(g1)],
+        active_bridge: Some(bridge(1)),
+        layout: None,
+        live_sessions: &[SessionId(1)],
+        logical_width: 1200.0,
+    });
+    let mut rt = mount(ctrl.clone(), 1200, 720);
+    rt.update(Instant::now());
+
+    let baseline_terminal =
+        terminal_surface_rect(&rt).expect("baseline terminal surface must exist");
+    assert!(baseline_terminal.size().width > 0.0 && baseline_terminal.size().height > 0.0);
+
+    // 1. Tab context menu.
+    let tab_menu_focus = ctrl.open_tab_context_menu(TabId(1), (120.0, 64.0));
+    rt.request_focus(&tab_menu_focus);
+    rt.update(Instant::now());
+    assert_eq!(
+        terminal_surface_rect(&rt),
+        Some(baseline_terminal),
+        "opening tab context menu must not collapse or resize the terminal surface"
+    );
+    let delta = rt.pending_delta().expect("tab context menu delta");
+    let tab_glass_rects: Vec<Rect> = delta
+        .added
+        .iter()
+        .chain(&delta.modified)
+        .filter_map(|item| match item.primitive {
+            Primitive::Glass { rect, .. } => Some(rect),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !tab_glass_rects.is_empty(),
+        "tab context menu must emit its own bounded glass surface"
+    );
+    for rect in tab_glass_rects {
+        assert!(
+            rect.size().width <= 260.0 && rect.size().height < 720.0,
+            "tab context menu glass rect must stay bounded to the menu, got {rect:?}"
+        );
+    }
+    let outside = Point::new(900.0, 500.0);
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            outside,
+            phase,
+            PointerButton::Left,
+            10,
+        )));
+    }
+    let actions = ctrl.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].command, AppCommand::Tab(TabCommand::ClosePopup));
+    let CommandSource::Popup { generation } = actions[0].source else {
+        panic!("expected popup source, got {:?}", actions[0].source);
+    };
+    assert!(ctrl.close_tab_popup(generation));
+    rt.update(Instant::now());
+
+    // 2. Group context menu.
+    let group_menu_focus = ctrl.open_group_context_menu(g1, (120.0, 96.0));
+    rt.request_focus(&group_menu_focus);
+    rt.update(Instant::now());
+    assert_eq!(
+        terminal_surface_rect(&rt),
+        Some(baseline_terminal),
+        "opening group context menu must not collapse or resize the terminal surface"
+    );
+    let delta = rt.pending_delta().expect("group context menu delta");
+    let group_glass_rects: Vec<Rect> = delta
+        .added
+        .iter()
+        .chain(&delta.modified)
+        .filter_map(|item| match item.primitive {
+            Primitive::Glass { rect, .. } => Some(rect),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !group_glass_rects.is_empty(),
+        "group context menu must emit its own bounded glass surface"
+    );
+    for rect in group_glass_rects {
+        assert!(
+            rect.size().width <= 260.0 && rect.size().height < 720.0,
+            "group context menu glass rect must stay bounded to the menu, got {rect:?}"
+        );
+    }
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            outside,
+            phase,
+            PointerButton::Left,
+            11,
+        )));
+    }
+    let actions = ctrl.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].command,
+        AppCommand::Group(TabGroupCommand::ClosePopup)
+    );
+    let CommandSource::Popup { generation } = actions[0].source else {
+        panic!("expected popup source, got {:?}", actions[0].source);
+    };
+    assert!(ctrl.close_group_popup(generation));
 }

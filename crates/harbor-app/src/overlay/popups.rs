@@ -50,6 +50,10 @@ pub trait Popup: Any {
     fn admits_command(&self, _request: crate::command::AppCommandRequest) -> bool {
         true
     }
+    /// Whether opening this popup dismisses an open rail hover overlay.
+    ///
+    /// Returning `false` both skips immediate dismissal and holds an open rail
+    /// overlay open until the popup closes.
     fn dismisses_rail_hover(&self) -> bool {
         true
     }

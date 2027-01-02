@@ -179,6 +179,7 @@ pub(crate) fn search_bar_panel(
         None => harbor_widget::view! { entry; },
     };
     let style = search_icon_button_style(cx, effective_appearance);
+    let tooltip_style = GlassAppearance::tooltip_for(effective_appearance);
     let icon_button = |icon, label: String, selected: bool, command, key: Option<&'static str>| {
         let dispatcher = controller.dispatcher();
         let button = IconButton::new(icon, label.clone())
@@ -187,8 +188,10 @@ pub(crate) fn search_bar_panel(
             .selected(selected)
             .on_click(move |_| dispatcher.dispatch(dispatch.request(command)));
         match key {
-            Some(key) => harbor_widget::view! { Tooltip::new(label) => button.keyed(key); },
-            None => harbor_widget::view! { Tooltip::new(label) => button; },
+            Some(key) => {
+                harbor_widget::view! { Tooltip::new(label).style(tooltip_style) => button.keyed(key); }
+            }
+            None => harbor_widget::view! { Tooltip::new(label).style(tooltip_style) => button; },
         }
     };
     let divider_color = tokens.divider;

@@ -13,7 +13,7 @@ use harbor_app::{
     },
     tab_rail::drag::TabDropTarget,
     tab_rail::view::{RailPresentation, TabCommand, TabFocusPolicy},
-    workspace::ResolvedAppearancePreset,
+    workspace::{ResolvedAppearance, ResolvedAppearancePreset},
 };
 use harbor_widget::prelude::*;
 
@@ -245,7 +245,7 @@ pub(super) fn tab_row(
         command_duration_ms,
     );
     let highlight_for_obs = rctx.highlight.clone();
-    let tooltip_style = GlassAppearance::tooltip_for(tokens.appearance);
+    let tooltip_style = GlassAppearance::tooltip_for(rctx.tooltip_appearance);
     let row_view = harbor_widget::view! {
         Stack::new() => {
             region.keyed(format!("{key_prefix}tab-region-{id}"));
@@ -524,7 +524,7 @@ fn group_header_row(
     });
 
     let highlight_for_obs = rctx.highlight.clone();
-    let tooltip_style = GlassAppearance::tooltip_for(tokens.appearance);
+    let tooltip_style = GlassAppearance::tooltip_for(rctx.tooltip_appearance);
     let row_view = harbor_widget::view! {
         Stack::new() => {
             region.keyed(format!("{key_prefix}tab-group-region-{gid}"));
@@ -633,12 +633,13 @@ pub(super) fn rail_action(
     request: AppCommandRequest,
     dispatcher: Dispatcher<AppCommandRequest>,
     tokens: &ProductTokens,
+    tooltip_appearance: ResolvedAppearance,
 ) -> impl Component + use<> {
     let mut style = super::rail_style(cx, true, tokens);
     style.min_height = design::BUTTON_HEIGHT;
     style.horizontal_padding = 0.0;
     Tooltip::new(label)
-        .style(GlassAppearance::tooltip_for(tokens.appearance))
+        .style(GlassAppearance::tooltip_for(tooltip_appearance))
         .child(
             SizedBox::new(Size::new(design::BUTTON_HEIGHT, design::BUTTON_HEIGHT))
                 .expect("valid action size")

@@ -120,6 +120,10 @@ pub(crate) fn render_context_menu(
                 }),
         );
 
+    let tooltip_appearance = crate::appearance::terminal_overlay_appearance(
+        appearance,
+        ui.terminal_palette().background,
+    );
     let swatch_row = is_ungrouped.then(|| {
         let color_dispatcher = dispatcher.clone();
         render_color_swatch_row(
@@ -136,22 +140,23 @@ pub(crate) fn render_context_menu(
             },
             "tab-menu-color",
             &tokens,
+            tooltip_appearance,
         )
     });
 
     harbor_widget::view! {
-        FocusScope::new().modal(true)
+        AnchoredOverlay::point(anchor)
+            .modal(true)
+            .margin(8.0)
+            .expect("valid menu margin")
+            .dismiss_on_escape(false)
+            .on_dismiss(move || {
+                dismiss_dispatch.dispatch(AppCommandRequest::popup(
+                    AppCommand::Tab(TabCommand::ClosePopup),
+                    generation,
+                ));
+            })
             .keyed(format!("tab-context-menu-{generation}"))
-            => AnchoredOverlay::point(anchor)
-                .margin(8.0)
-                .expect("valid menu margin")
-                .dismiss_on_escape(false)
-                .on_dismiss(move || {
-                    dismiss_dispatch.dispatch(AppCommandRequest::popup(
-                        AppCommand::Tab(TabCommand::ClosePopup),
-                        generation,
-                    ));
-                })
             => SizedBox::width(248.0)
             => glass.glass_panel().padding_all(6.0)
             => Column::new()
@@ -172,7 +177,9 @@ pub(crate) fn render_color_swatch_row(
     on_select: impl Fn(Option<TabColorTag>) + Clone + 'static,
     key_prefix: &str,
     tokens: &ProductTokens,
+    tooltip_appearance: ResolvedAppearance,
 ) -> View {
+    let tooltip_style = GlassAppearance::tooltip_for(tooltip_appearance);
     let clear_selected = current.is_none();
     let clear_border = if clear_selected {
         Border::all(Color::WHITE, design::BORDER_HIGH_CONTRAST).expect("valid border")
@@ -223,7 +230,7 @@ pub(crate) fn render_color_swatch_row(
                 .border_radius(BorderRadius::all(design::RADIUS_PILL).expect("valid dot radius"));
             harbor_widget::view! {
                 Tooltip::new(tag.label())
-                    .style(GlassAppearance::tooltip_for(tokens.appearance))
+                    .style(tooltip_style)
                     .keyed(format!("{key_prefix}-{}", tag.id()))
                     => InteractiveRegion::new()
                         .style(base_swatch_style.clone())
@@ -263,7 +270,7 @@ pub(crate) fn render_color_swatch_row(
                     swatch;
                 }
                 Tooltip::new("Clear color")
-                    .style(GlassAppearance::tooltip_for(tokens.appearance))
+                    .style(tooltip_style)
                     .keyed(format!("{key_prefix}-clear"))
                     => InteractiveRegion::new()
                         .style(clear_style)

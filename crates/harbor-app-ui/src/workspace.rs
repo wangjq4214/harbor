@@ -208,12 +208,16 @@ impl Component for NotificationOverlayView {
             .map_or(0.0, |popup| popup.notification_inset());
         let revision = notices.revision;
         let dismiss_dispatcher = self.ui.dispatcher();
+        let effective_appearance = terminal_overlay_appearance(
+            self.resolved_appearance,
+            self.ui.terminal_palette().background,
+        );
         let notification = notices.message().map(|message| {
             configuration_notification_with_appearance(
                 notices.title().to_owned(),
                 message,
                 top_offset,
-                self.resolved_appearance,
+                effective_appearance,
                 move || {
                     dismiss_dispatcher.dispatch(AppCommandRequest {
                         command: AppCommand::DismissNotification(revision),
