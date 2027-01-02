@@ -2,7 +2,7 @@
 
 use super::{display_value, review_field, review_heading, review_line, review_message};
 use crate::appearance::{
-    GlassAppearance,
+    GlassAppearance, SurfaceTier,
     design_system::{self as design, ControlRole, ProductTokens, TextRole},
 };
 use harbor_app::workspace::{ProjectReview, WorkspaceUiController};
@@ -17,7 +17,7 @@ fn correction_fields(
     pending: bool,
     tokens: &ProductTokens,
 ) -> View {
-    let appearance = GlassAppearance::for_appearance(tokens.appearance, true);
+    let appearance = GlassAppearance::for_tier(SurfaceTier::ModalDialog, tokens.appearance);
     let change = ui.clone();
     let environment = SegmentedControl::new(
         [
@@ -47,7 +47,7 @@ fn correction_fields(
     })
     .keyed("project-environment");
     let environment = harbor_widget::view! {
-        DecoratedBox::new(appearance.input()) => Padding::all(4.0) => environment;
+        DecoratedBox::new(appearance.input()) => Padding::all(design::SPACE_1) => environment;
     };
     let target_field = (project.kind != "pwsh").then(|| {
         let target_change = ui.clone();

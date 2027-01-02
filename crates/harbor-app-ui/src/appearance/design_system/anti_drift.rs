@@ -7,20 +7,8 @@
 
 use std::path::{Path, PathBuf};
 
-/// Temporary migration exemptions for downstream modules owned by T0002–T0004.
-/// Every listed file must exist and currently contain at least one violation so
-/// exemptions cannot go stale silently.
-const TEMPORARY_MIGRATION_EXEMPTIONS: &[&str] = &[
-    // T0004: Modals & popups
-    "confirmation.rs",
-    "confirmation/preview.rs",
-    "disconnect.rs",
-    "group_popup.rs",
-    "pane_modal.rs",
-    "quick_save.rs",
-    "resume_overlay.rs",
-    "tab_popup.rs",
-];
+/// Zero temporary migration exemptions remain across `crates/harbor-app-ui/src/`.
+const TEMPORARY_MIGRATION_EXEMPTIONS: &[&str] = &[];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Violation {
@@ -137,8 +125,13 @@ fn scan_source(rel_path: &str, content: &str) -> Vec<Violation> {
             }
             continue;
         }
-        if trimmed.starts_with("#[cfg(test)]") {
-            let rest = trimmed["#[cfg(test)]".len()..].trim();
+        if trimmed.starts_with("#[cfg(test)]") || trimmed.starts_with("#[test]") {
+            let attr = if trimmed.starts_with("#[cfg(test)]") {
+                "#[cfg(test)]"
+            } else {
+                "#[test]"
+            };
+            let rest = trimmed[attr.len()..].trim();
             if rest.is_empty() {
                 skipping_test_item = true;
                 saw_test_item_brace = false;
@@ -285,6 +278,13 @@ fn anti_drift_detects_all_violation_categories_and_validates_allow_comments() {
     let hits = scan_source("sample.rs", after_test_fn);
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].rule, "raw-radius");
+    assert_eq!(hits[0].line, 5);
+
+    // #[test] functions are skipped cleanly even in standalone test-only modules.
+    let test_fn = "#[test]\nfn my_test() {\n    let c = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };\n}\nlet bad = Color::rgb(1, 2, 3);";
+    let hits = scan_source("sample.rs", test_fn);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].rule, "raw-color");
     assert_eq!(hits[0].line, 5);
 }
 

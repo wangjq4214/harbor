@@ -3,7 +3,7 @@
 mod project_review;
 
 use crate::appearance::{
-    GlassAppearance,
+    GlassAppearance, SurfaceTier,
     design_system::{self as design, ControlRole, ProductTokens, TextRole},
     popup_icon_button_style,
 };
@@ -339,14 +339,14 @@ fn review_footer(
     harbor_widget::view! {
         Column::new()
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .gap(8.0)
+            .gap(design::SPACE_2)
             .unwrap()
             .keyed("review-footer") => {
             review_divider("actions-divider", tokens);
             Row::new()
                 .wrap(true)
                 .main_axis_alignment(MainAxisAlignment::End)
-                .gap(8.0) => {
+                .gap(design::SPACE_2) => {
                 Button::text("Cancel")
                     .style(quiet_style)
                     .unwrap()
@@ -421,7 +421,7 @@ fn naming_step(
         ConstrainedBox::new().max_height_with(|metrics| metrics.line_height + 12.0)
             => Row::new()
                 .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                .gap(4.0) => {
+                .gap(design::SPACE_1) => {
                 Expanded::new() => input.keyed(format!("save-editor-{generation}"));
                 button.keyed("save-advance");
             }
@@ -443,7 +443,14 @@ fn panel(
     });
     let tokens = ProductTokens::resolve(resolved_appearance);
     let reviewing = save.review_name.is_some();
-    let appearance = GlassAppearance::for_appearance(resolved_appearance, reviewing);
+    let appearance = GlassAppearance::for_tier(
+        if reviewing {
+            SurfaceTier::ModalDialog
+        } else {
+            SurfaceTier::FloatingPanel
+        },
+        resolved_appearance,
+    );
     let dispatch = ui.dispatcher();
     let cancel = dispatch.clone();
     let actions = ActionHandler::new(move |command| {
@@ -492,7 +499,7 @@ fn panel(
     });
     harbor_widget::view! {
         Portal::new().keyed(format!("quick-save-{generation}"))
-            => Align::new(Alignment2D::TOP_CENTER).insets(Insets::all(12.0))
+            => Align::new(Alignment2D::TOP_CENTER).insets(Insets::all(design::SPACE_3))
             => ConstrainedBox::new()
                 .max_width(if reviewing { 600.0 } else { 620.0 })
                 .max_height(720.0)

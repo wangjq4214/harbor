@@ -22,6 +22,7 @@ harbor-widget = { workspace = true }
 harbor-app = { workspace = true, features = ["test-support"] }
 harbor-terminal = { workspace = true, features = ["renderer"] }
 harbor-widget = { workspace = true, features = ["winit"] }
+png = { workspace = true }
 pollster = { workspace = true }
 wgpu = { workspace = true }
 winit = { workspace = true }

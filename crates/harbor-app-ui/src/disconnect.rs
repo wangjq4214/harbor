@@ -22,10 +22,10 @@ pub(crate) fn panel(
         Column::new()
             .shrink_wrap(true)
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .gap(12.0) => {
+            .gap(design::FIELD_GAP) => {
             Row::new()
                 .cross_axis_alignment(CrossAxisAlignment::Center)
-                .gap(10.0) => {
+                .gap(design::ICON_LABEL_GAP) => {
                 Icon::new(LucideIcon::TriangleAlert)
                     .size(20.0)
                     .expect("valid icon size")
@@ -43,7 +43,7 @@ pub(crate) fn panel(
             Separator::horizontal().color(tokens.divider);
             Row::new()
                 .main_axis_alignment(MainAxisAlignment::End)
-                .gap(10.0) => {
+                .gap(design::SPACE_2) => {
                 Button::text("Exit Harbor")
                     .style(secondary)
                     .unwrap()
@@ -70,7 +70,7 @@ pub(crate) fn panel(
         "disconnect-overlay",
         480.0,
         None,
-        16.0,
+        design::SPACE_4,
         appearance,
         content,
     )

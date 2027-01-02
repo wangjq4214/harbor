@@ -392,6 +392,7 @@ impl GlassAppearance {
         }
     }
 
+    #[cfg(test)]
     pub fn for_appearance(appearance: ResolvedAppearance, command_palette_style: bool) -> Self {
         let tier = if command_palette_style {
             SurfaceTier::ModalDialog

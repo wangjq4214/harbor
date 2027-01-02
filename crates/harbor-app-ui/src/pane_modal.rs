@@ -1,7 +1,10 @@
 //! Shared pane-anchored transparent modal overlay and typographic status pill
 //! helpers for in-pane modal modes (`copy_mode`, `quick_select`).
 
-use crate::appearance::{GlassAppearance, design_system::ProductTokens};
+use crate::appearance::{
+    GlassAppearance,
+    design_system::{self as design, ProductTokens},
+};
 use harbor_widget::prelude::*;
 
 pub(crate) struct PaneModalOverlayProps {
@@ -47,7 +50,7 @@ pub(crate) fn pane_modal_overlay(
                 .keyed(format!("{key_prefix}-pane-box"))
             => Align::new(Alignment2D::BOTTOM_RIGHT)
                 .loose()
-                .insets(Insets::all(12.0))
+                .insets(Insets::all(design::SPACE_3))
                 .expect("valid pane modal status insets")
                 => status_pill;
     };
@@ -56,7 +59,7 @@ pub(crate) fn pane_modal_overlay(
     harbor_widget::view! {
         ModalOverlay::new()
             .alignment(Alignment2D::TOP_LEFT)
-            .insets(Insets::all(0.0))
+            .insets(Insets::default())
             .expect("valid pane modal zero insets")
             .barrier(true)
             .barrier_color(Color::TRANSPARENT)
@@ -86,11 +89,11 @@ pub(crate) fn typographic_status_pill(
 ) -> View {
     let mut row = Row::new()
         .cross_axis_alignment(CrossAxisAlignment::Center)
-        .gap(10.0)
+        .gap(design::SPACE_2)
         .expect("valid status pill gap")
         .push_child(
             TextLabel::new(props.title.to_owned())
-                .scale(0.86)
+                .scale(design::TextRole::Caption.scale())
                 .expect("valid status title scale")
                 .foreground(props.accent)
                 .expect("valid status title fg"),
@@ -107,7 +110,7 @@ pub(crate) fn typographic_status_pill(
     if let Some(line_text) = props.line_label {
         row = row.push_child(
             TextLabel::new(line_text)
-                .scale(0.84)
+                .scale(design::TextRole::Caption.scale())
                 .expect("valid status line scale")
                 .foreground(tokens.secondary)
                 .expect("valid status line fg"),
@@ -117,7 +120,7 @@ pub(crate) fn typographic_status_pill(
         if idx > 0 {
             row = row.push_child(
                 TextLabel::new("·")
-                    .scale(0.84)
+                    .scale(design::TextRole::Caption.scale())
                     .expect("valid separator scale")
                     .foreground(tokens.muted)
                     .expect("valid separator fg"),
@@ -126,15 +129,15 @@ pub(crate) fn typographic_status_pill(
         let pair = harbor_widget::view! {
             Row::new()
                 .cross_axis_alignment(CrossAxisAlignment::Center)
-                .gap(4.0)
+                .gap(design::SPACE_1)
                 .expect("valid hint pair gap") => {
                 TextLabel::new(key_text)
-                    .scale(0.84)
+                    .scale(design::TextRole::Caption.scale())
                     .expect("valid hint key scale")
                     .foreground(tokens.foreground)
                     .expect("valid hint key fg");
                 TextLabel::new(action_text)
-                    .scale(0.84)
+                    .scale(design::TextRole::Caption.scale())
                     .expect("valid hint action scale")
                     .foreground(tokens.secondary)
                     .expect("valid hint action fg");
@@ -146,7 +149,7 @@ pub(crate) fn typographic_status_pill(
     harbor_widget::view! {
         (*glass)
             .glass_panel()
-            .padding_symmetric(12.0, 6.0)
+            .padding_symmetric(design::SPACE_3, 6.0)
             .keyed(props.key)
             => row;
     }

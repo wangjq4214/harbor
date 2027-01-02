@@ -1,7 +1,7 @@
 //! In-window vertical tab group context menu and create/edit modal overlay.
 
 use crate::appearance::{
-    GlassAppearance,
+    GlassAppearance, SurfaceTier,
     design_system::{
         self as design, ControlRole, InteractiveRowStyleSpec, ProductTokens, TextRole,
     },
@@ -28,7 +28,7 @@ pub(crate) fn render_context_menu(
         return SizedBox::new(Size::ZERO).expect("zero size").build(cx);
     };
     let tokens = ProductTokens::resolve(appearance);
-    let glass = GlassAppearance::for_appearance(appearance, true);
+    let glass = GlassAppearance::for_tier(SurfaceTier::ModalDialog, appearance);
     let dispatcher = ui.dispatcher();
     let dismiss_dispatch = dispatcher.clone();
     let shortcut_dispatch = dispatcher.clone();
@@ -175,10 +175,10 @@ pub(crate) fn render_context_menu(
             => glass.glass_panel().padding_all(6.0)
             => Column::new()
                 .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                .gap(4.0) => {
+                .gap(design::SPACE_1) => {
                 menu_widget;
                 Separator::horizontal().color(tokens.divider).expect("valid divider");
-                Padding::trbl(2.0, 6.0, 4.0, 6.0).expect("valid swatch padding") => swatch_row;
+                Padding::trbl(2.0, 6.0, design::SPACE_1, 6.0).expect("valid swatch padding") => swatch_row;
             }
     }
 }
@@ -191,7 +191,7 @@ pub(crate) fn render_group_editor(
     appearance: ResolvedAppearance,
 ) -> View {
     let tokens = ProductTokens::resolve(appearance);
-    let glass = GlassAppearance::for_appearance(appearance, true);
+    let glass = GlassAppearance::for_tier(SurfaceTier::ModalDialog, appearance);
     let dispatcher = ui.dispatcher();
     let dismiss_dispatch = dispatcher.clone();
     let shortcut_dispatch = dispatcher.clone();
@@ -316,7 +316,7 @@ pub(crate) fn render_group_editor(
                 Separator::horizontal().color(tokens.divider).expect("valid divider");
                 Row::new()
                     .main_axis_alignment(MainAxisAlignment::End)
-                    .gap(10.0) => {
+                    .gap(design::SPACE_2) => {
                     Button::text("Cancel")
                         .style(cancel_style)
                         .expect("valid cancel style")
@@ -357,8 +357,8 @@ fn menu_row_style(cx: &BuildCx, foreground: Color, tokens: &ProductTokens) -> Co
         InteractiveRowStyleSpec {
             foreground,
             min_height: 30.0,
-            horizontal_padding: 8.0,
-            hc_border_width: 1.0,
+            horizontal_padding: design::SPACE_2,
+            hc_border_width: design::BORDER_HAIRLINE,
             hc_selected_border: false,
         },
     )

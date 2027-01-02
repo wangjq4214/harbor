@@ -1,7 +1,7 @@
 //! Shared application confirmation presentation for paste and clipboard-write requests.
 
 use crate::appearance::{
-    GlassAppearance,
+    GlassAppearance, SurfaceTier,
     design_system::{self as design, ControlRole, ProductTokens, TextRole},
 };
 use harbor_app::command::{AppCommand, AppCommandRequest, ConfirmationCommand};
@@ -41,7 +41,7 @@ fn panel(
     let cancel_dispatch = dispatcher.clone();
     let confirm_dispatch = dispatcher.clone();
     let tokens = ProductTokens::resolve(resolved_appearance);
-    let glass = GlassAppearance::for_appearance(resolved_appearance, true);
+    let glass = GlassAppearance::for_tier(SurfaceTier::ModalDialog, resolved_appearance);
     let row_height = LineNumberedTextView::default_row_height();
     let cancel_style = design::control_with_tokens(cx, ControlRole::Secondary, &tokens);
     let confirm_style = design::control_with_tokens(cx, ControlRole::Primary, &tokens);
@@ -135,10 +135,10 @@ fn panel(
             => Column::new()
                 .shrink_wrap(true)
                 .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                .gap(10.0) => {
+                .gap(design::FIELD_GAP) => {
                 Row::new()
                     .cross_axis_alignment(CrossAxisAlignment::Center)
-                    .gap(10.0)
+                    .gap(design::FIELD_GAP)
                     .unwrap()
                     .keyed("confirmation-header") => {
                     Icon::new(LucideIcon::TriangleAlert)
@@ -160,7 +160,7 @@ fn panel(
                     => DecoratedBox::new(glass.input())
                         .clip_behavior(ClipBehavior::None)
                         .keyed("confirmation-preview-frame")
-                    => Padding::symmetric(1.0, 4.0)
+                    => Padding::symmetric(design::BORDER_HAIRLINE, design::SPACE_1)
                     => ScrollView::new()
                         .controller(overlay.scroll_controller())
                         .line_step(row_height)
@@ -169,14 +169,14 @@ fn panel(
                     => preview_content;
                 Column::new()
                     .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .gap(10.0)
+                    .gap(design::FIELD_GAP)
                     .unwrap()
                     .keyed("confirmation-footer") => {
                     Separator::horizontal().color(tokens.divider);
                     Row::new()
                         .wrap(true)
                         .main_axis_alignment(MainAxisAlignment::End)
-                        .gap(10.0) => {
+                        .gap(design::SPACE_2) => {
                         Button::text(overlay.cancel_label())
                             .style(cancel_style)
                             .unwrap()
@@ -207,7 +207,7 @@ fn panel(
         format!("confirmation-{generation}"),
         600.0,
         Some(520.0),
-        12.0,
+        design::FIELD_GAP,
         resolved_appearance,
         content,
     )
