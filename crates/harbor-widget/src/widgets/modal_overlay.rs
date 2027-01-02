@@ -3,7 +3,7 @@ use crate::layout::{Alignment2D, Insets, LayoutConfigError};
 use crate::scene::primitive::Color;
 use crate::theme::ColorConfigError;
 use crate::view::{BuildCx, Component, View};
-use crate::widgets::{ConstrainedBox, FocusScope, Portal, align::Align};
+use crate::widgets::{ConstrainedBox, Portal, align::Align};
 use std::rc::Rc;
 
 /// Domain-agnostic modal overlay shell: `Portal` + optional `ModalBarrier` +
@@ -126,19 +126,15 @@ impl Component for ModalOverlay {
             self.dismiss_on_escape,
             self.on_dismiss.clone(),
         );
-        let scoped = crate::view! {
-            FocusScope::new().modal(true) => {
-                inner;
-            }
-        };
         let aligned = crate::view! {
             Align::new(self.alignment).insets(self.insets).expect("validated modal overlay insets") => {
                 constraints => {
-                    scoped;
+                    inner;
                 }
             }
         };
         super::overlay_shell::portal_overlay_shell(
+            true,
             self.barrier,
             self.barrier_color,
             self.block_scroll,
