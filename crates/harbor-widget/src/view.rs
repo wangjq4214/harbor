@@ -412,6 +412,12 @@ pub(crate) trait AnyView: 'static {
         TypeId::of::<Self>()
     }
 
+    /// Human-readable Rust type name of the concrete view for diagnostics.
+    #[cfg(debug_assertions)]
+    fn widget_type_name(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+
     /// Computes the intrinsic size given layout constraints and Runtime-owned
     /// text metrics. Default: clamps `Size::ZERO` into constraints.
     fn intrinsic_size(&self, constraints: BoxConstraints, _metrics: &TextMetrics) -> Size {
