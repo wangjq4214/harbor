@@ -464,6 +464,10 @@ impl AnyView for GlassMenuSurface {
         Some(CursorShape::Pointer)
     }
 
+    fn hit_test(&self, point: Point, rect: Rect) -> bool {
+        rect.contains(point)
+    }
+
     fn handle_event(&self, event: &UiEvent, ctx: &mut EventCtx, rect: Rect) -> EventHandled {
         match event {
             UiEvent::Pointer(pointer) => {

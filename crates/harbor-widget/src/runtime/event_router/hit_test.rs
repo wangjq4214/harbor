@@ -31,6 +31,9 @@ impl EventRouter {
         point: Point,
     ) -> Option<FiberId> {
         for portal in crate::fiber::portal_roots(arena, fiber).into_iter().rev() {
+            if Self::has_ignored_pointer_ancestor(arena, portal) {
+                continue;
+            }
             if arena
                 .get(portal)
                 .and_then(|f| f.layout_rect)
@@ -43,9 +46,34 @@ impl EventRouter {
         Self::hit_test_ordinary(arena, fiber, point)
     }
 
+    fn has_ignored_pointer_ancestor(arena: &FiberArena, fiber: FiberId) -> bool {
+        let mut current = arena.get(fiber).and_then(|f| f.parent);
+        while let Some(id) = current {
+            let Some(entry) = arena.get(id) else {
+                break;
+            };
+            if entry
+                .view
+                .as_ref()
+                .is_some_and(|view| view.ignores_pointer())
+            {
+                return true;
+            }
+            current = entry.parent;
+        }
+        false
+    }
+
     fn hit_test_ordinary(arena: &FiberArena, fiber: FiberId, point: Point) -> Option<FiberId> {
         let entry = arena.get(fiber)?;
         let rect = entry.layout_rect?;
+        if entry
+            .view
+            .as_ref()
+            .is_some_and(|view| view.ignores_pointer())
+        {
+            return None;
+        }
         if entry
             .view
             .as_ref()

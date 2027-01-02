@@ -406,6 +406,10 @@ impl AnyView for MenuKeySurface {
         })
     }
 
+    fn hit_test(&self, point: Point, rect: Rect) -> bool {
+        rect.contains(point)
+    }
+
     fn handle_event(&self, event: &UiEvent, _ctx: &mut EventCtx, _rect: Rect) -> EventHandled {
         let UiEvent::Keyboard(KeyboardEvent::KeyDown { key, modifiers, .. }) = event else {
             return EventHandled::Ignored;

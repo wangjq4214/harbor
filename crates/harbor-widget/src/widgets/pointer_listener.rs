@@ -117,6 +117,10 @@ impl AnyView for PointerListener {
             .map_or_else(Vec::new, |callback| callback(rect, metrics))
     }
 
+    fn hit_test(&self, point: Point, rect: Rect) -> bool {
+        rect.contains(point)
+    }
+
     fn handle_event(&self, event: &UiEvent, ctx: &mut EventCtx, rect: Rect) -> EventHandled {
         if let UiEvent::Pointer(pointer) = event
             && let Some(callback) = &self.on_pointer

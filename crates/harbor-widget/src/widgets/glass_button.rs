@@ -492,6 +492,10 @@ impl AnyView for GlassButtonInteractive {
         (!self.disabled).then_some(CursorShape::Pointer)
     }
 
+    fn hit_test(&self, point: Point, rect: Rect) -> bool {
+        rect.contains(point)
+    }
+
     fn accepts_pointer_boundaries(&self) -> bool {
         true
     }

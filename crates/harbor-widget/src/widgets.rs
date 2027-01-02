@@ -31,6 +31,7 @@ pub mod glass_tab_bar;
 pub mod glass_toolbar;
 pub mod icon;
 pub mod icon_button;
+pub mod ignore_pointer;
 pub mod interactive_region;
 pub mod keycap;
 pub mod layout_observer;
@@ -144,6 +145,7 @@ pub mod input {
     pub use super::drag_recognizer::DragRecognizer;
     pub use super::focus::{Focus, FocusHandle};
     pub use super::focus_scope::FocusScope;
+    pub use super::ignore_pointer::IgnorePointer;
     pub use super::interactive_region::{InteractionState, InteractiveRegion};
     pub use super::mouse_region::MouseRegion;
     pub use super::pointer_listener::PointerListener;

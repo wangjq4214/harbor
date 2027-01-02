@@ -236,6 +236,10 @@ impl AnyView for ExternalSurface {
         Some(self.draw_id)
     }
 
+    fn hit_test(&self, point: Point, rect: Rect) -> bool {
+        rect.contains(point)
+    }
+
     fn handle_event(&self, event: &UiEvent, ctx: &mut EventCtx, _rect: Rect) -> EventHandled {
         if matches!(event, UiEvent::Pointer(pointer) if pointer.phase == PointerPhase::Down)
             && let Some(fiber) = ctx.current_fiber()

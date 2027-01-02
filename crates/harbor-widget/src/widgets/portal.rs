@@ -45,9 +45,6 @@ impl crate::WithChildren for Portal {
 }
 
 impl AnyView for Portal {
-    fn hit_test(&self, _: Point, _: crate::layout::Rect) -> bool {
-        false
-    }
     fn is_portal(&self) -> bool {
         true
     }

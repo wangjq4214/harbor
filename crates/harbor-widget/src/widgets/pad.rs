@@ -324,6 +324,10 @@ impl AnyView for PadInteractive {
         (!self.disabled).then_some(CursorShape::Pointer)
     }
 
+    fn hit_test(&self, point: Point, rect: Rect) -> bool {
+        rect.contains(point)
+    }
+
     fn handle_event(&self, event: &UiEvent, ctx: &mut EventCtx, rect: Rect) -> EventHandled {
         if self.disabled {
             return EventHandled::Ignored;

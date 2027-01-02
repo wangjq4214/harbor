@@ -215,10 +215,6 @@ impl AnyView for Transform {
         )
     }
 
-    fn hit_test(&self, _: Point, _: Rect) -> bool {
-        false
-    }
-
     fn visual_transform(&self, rect: Rect) -> Option<VisualTransform> {
         let resolved = self.resolve(rect);
         (!resolved.is_identity()).then_some(resolved)
@@ -279,10 +275,6 @@ impl AnyView for LensContentCapture {
             constraints.constrain(children.first().copied().unwrap_or(Size::ZERO)),
             vec![Point::ZERO; children.len()],
         )
-    }
-
-    fn hit_test(&self, _: Point, _: Rect) -> bool {
-        false
     }
 
     fn is_lens_content_capture(&self) -> bool {

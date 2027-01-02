@@ -130,10 +130,6 @@ impl AnyView for Target {
         }
     }
 
-    fn hit_test(&self, _: Point, _: Rect) -> bool {
-        false
-    }
-
     fn handle_event(&self, event: &UiEvent, cx: &mut EventCtx, rect: Rect) -> EventHandled {
         if cx.is_capture_phase()
             && let UiEvent::Pointer(pointer) = event
@@ -162,12 +158,6 @@ impl AnyView for Hint {
     fn intrinsic_size(&self, constraints: BoxConstraints, _: &TextMetrics) -> Size {
         // Portal supplies the viewport, not the declaring parent's allocation.
         constraints.fill_bounded(Size::ZERO)
-    }
-
-    fn hit_test(&self, _: Point, _: Rect) -> bool {
-        // No interactive descendants either: even an overlapping hint cannot
-        // replace the target's hover path, cursor, click target or focus owner.
-        false
     }
 
     fn prepare_text_geometry(&self, _: &TextMetrics, advance: &mut dyn FnMut(char) -> f32) {

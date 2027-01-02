@@ -131,10 +131,6 @@ impl Component for LoosePosition {
 }
 
 impl AnyView for LoosePosition {
-    fn hit_test(&self, _: Point, _: Rect) -> bool {
-        false
-    }
-
     fn child_constraints(&self, constraints: BoxConstraints) -> BoxConstraints {
         BoxConstraints::loose(constraints.max)
     }

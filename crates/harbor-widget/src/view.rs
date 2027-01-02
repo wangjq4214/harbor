@@ -553,9 +553,21 @@ pub(crate) trait AnyView: 'static {
 
     /// Returns true if the point (in widget-local coordinates) is inside
     /// the widget's hit-testable region.
-    /// Default: point-in-rect test.
-    fn hit_test(&self, point: Point, rect: Rect) -> bool {
-        rect.contains(point)
+    ///
+    /// Hit-testing is opt-in: layout and decorative containers default to
+    /// `false` so they do not block clicks on interactive siblings behind them
+    /// in a `Stack`. Interactive or pointer-blocking views override this to
+    /// return `rect.contains(point)`.
+    fn hit_test(&self, _point: Point, _rect: Rect) -> bool {
+        false
+    }
+
+    /// Returns true to exclude this view and its entire subtree from hit-testing.
+    ///
+    /// Used by [`crate::widgets::IgnorePointer`] so decorative overlays (and any
+    /// interactive descendants inside them) never intercept pointer events.
+    fn ignores_pointer(&self) -> bool {
+        false
     }
 
     /// Local UI-font scale used for measuring this view's text. Zero hides text.
@@ -682,6 +694,9 @@ impl<T: PrimitiveLeaf> AnyView for PrimitiveLeafView<T> {
     }
     fn paint_primitives(&self, rect: Rect, metrics: &TextMetrics) -> Vec<Primitive> {
         self.0.paint_primitives(rect, metrics)
+    }
+    fn hit_test(&self, point: Point, rect: Rect) -> bool {
+        rect.contains(point)
     }
     fn handle_event(&self, event: &UiEvent, ctx: &mut EventCtx, rect: Rect) -> EventHandled {
         self.0.handle_event(event, ctx, rect)

@@ -433,6 +433,10 @@ impl AnyView for BarInteractive {
         (!self.disabled && !self.enabled_indices().is_empty()).then_some(CursorShape::Pointer)
     }
 
+    fn hit_test(&self, point: Point, rect: Rect) -> bool {
+        rect.contains(point)
+    }
+
     fn handle_event(&self, event: &UiEvent, ctx: &mut EventCtx, rect: Rect) -> EventHandled {
         if self.disabled || self.slots.is_empty() {
             return EventHandled::Ignored;

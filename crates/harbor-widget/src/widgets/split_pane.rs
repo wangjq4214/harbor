@@ -190,6 +190,9 @@ impl AnyView for SplitPane {
             },
         )
     }
+    fn hit_test(&self, point: Point, rect: Rect) -> bool {
+        rect.contains(point)
+    }
     fn handle_event(&self, event: &UiEvent, ctx: &mut EventCtx, rect: Rect) -> EventHandled {
         let UiEvent::Pointer(pointer) = event else {
             return EventHandled::Ignored;

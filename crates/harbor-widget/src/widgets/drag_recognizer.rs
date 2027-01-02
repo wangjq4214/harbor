@@ -166,7 +166,12 @@ impl Component for DragRecognizer {
         let mut listener =
             PointerListener::new().on_pointer(move |pointer, ctx, _rect| match pointer.phase {
                 PointerPhase::Down
-                    if pointer.button == button && ctx.is_capture_phase() != capture_phase =>
+                    if pointer.button == button
+                        && if ctx.is_target_phase() {
+                            capture_on_unhandled_press
+                        } else {
+                            ctx.is_capture_phase() != capture_phase
+                        } =>
                 {
                     if capture_on_unhandled_press {
                         let existing_matches = {
@@ -220,7 +225,12 @@ impl Component for DragRecognizer {
                     }
                 }
                 PointerPhase::Down
-                    if pointer.button == button && ctx.is_capture_phase() == capture_phase =>
+                    if pointer.button == button
+                        && if ctx.is_target_phase() {
+                            !capture_on_unhandled_press
+                        } else {
+                            ctx.is_capture_phase() == capture_phase
+                        } =>
                 {
                     {
                         let mut st = state.borrow_mut();

@@ -391,6 +391,9 @@ impl AnyView for EditorView {
     fn pointer_cursor(&self) -> Option<CursorShape> {
         self.config.enabled.then_some(CursorShape::Text)
     }
+    fn hit_test(&self, point: Point, rect: Rect) -> bool {
+        rect.contains(point)
+    }
     fn permits_pointer_capture(&self) -> bool {
         self.config.enabled
     }
