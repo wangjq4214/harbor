@@ -106,7 +106,9 @@ fn palette_rows_reserve_a_gutter_with_right_aligned_keycaps_and_translucent_sele
                     rect,
                     paint: Paint::Solid(color),
                     corner_radii,
-                } if corner_radii == [12.0; 4] && color.a > 0.0 => {
+                } if corner_radii == [crate::appearance::design_system::RAIL_ROW_RADIUS; 4]
+                    && color.a > 0.0 =>
+                {
                     assert!(color.a <= 0.15, "selection must reveal the glass below it");
                     Some(rect)
                 }
@@ -242,7 +244,11 @@ fn palette_uses_shared_local_blur_with_a_distinct_inset_editor() {
                     rect,
                     paint: Paint::Solid(color),
                     corner_radii,
-                } if corner_radii == [7.0; 4] && color == palette.input_fill => Some(rect),
+                } if corner_radii == [crate::appearance::design_system::INPUT_RADIUS; 4]
+                    && color == palette.input_fill =>
+                {
+                    Some(rect)
+                }
                 _ => None,
             })
             .expect("editor has its own inset surface");
@@ -254,7 +260,7 @@ fn palette_uses_shared_local_blur_with_a_distinct_inset_editor() {
         assert!(items.iter().any(|item| matches!(item.primitive,
             Primitive::Border { rect, paint: Paint::Solid(color), width: 1.0, corner_radii }
                 if rect == editor && color == palette.input_border.unwrap().color()
-                    && corner_radii == [7.0; 4])));
+                    && corner_radii == [crate::appearance::design_system::INPUT_RADIUS; 4])));
         assert!(painted(&runtime).contains("Type a command label or ID"));
         assert!(bytes.lock().unwrap().is_empty());
     }

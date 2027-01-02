@@ -290,7 +290,7 @@ fn search_button_surfaces(runtime: &Runtime) -> Vec<(Rect, f32)> {
                 paint: Paint::Solid(color),
                 corner_radii,
             } if rect.size() == Size::new(28.0, 28.0)
-                && corner_radii == [7.0; 4]
+                && corner_radii == [crate::appearance::design_system::INPUT_RADIUS; 4]
                 && color.a > 0.0 =>
             {
                 Some((rect, color.a))
