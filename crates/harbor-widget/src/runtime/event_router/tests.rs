@@ -31,6 +31,10 @@ impl AnyView for TraceNode {
         constraints.constrain(Size::new(80.0, 40.0))
     }
 
+    fn hit_test(&self, point: Point, rect: Rect) -> bool {
+        rect.contains(point)
+    }
+
     fn handle_event(&self, event: &UiEvent, ctx: &mut EventCtx, _: Rect) -> EventHandled {
         let phase = if ctx.is_capture_phase() {
             EventPhase::Capture

@@ -83,6 +83,10 @@ impl AnyView for MouseRegion {
         (size, vec![Point::ZERO; child_sizes.len()])
     }
 
+    fn hit_test(&self, point: Point, rect: Rect) -> bool {
+        rect.contains(point)
+    }
+
     fn handle_event(&self, event: &UiEvent, ctx: &mut EventCtx, _rect: Rect) -> EventHandled {
         match event {
             UiEvent::PointerBoundary(boundary) => match boundary.kind {

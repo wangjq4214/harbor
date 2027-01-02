@@ -329,6 +329,10 @@ impl AnyView for InteractiveRegionView {
             .paint(phase, rect, self.runtime.read().visual, metrics)
     }
 
+    fn hit_test(&self, point: crate::layout::Point, rect: Rect) -> bool {
+        rect.contains(point)
+    }
+
     fn handle_event(&self, event: &UiEvent, ctx: &mut EventCtx, rect: Rect) -> EventHandled {
         // Descendant controls get first refusal. In particular, a nested close
         // button must not also press or activate its enclosing selectable row.

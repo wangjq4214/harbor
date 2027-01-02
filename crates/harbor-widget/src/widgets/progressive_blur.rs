@@ -172,10 +172,6 @@ impl AnyView for ProgressiveBlur {
         )
     }
 
-    fn hit_test(&self, _: Point, _: Rect) -> bool {
-        false
-    }
-
     fn paint_primitives_for_phase(
         &self,
         phase: PaintPhase,

@@ -388,6 +388,10 @@ impl AnyView for ScrollViewport {
         true
     }
 
+    fn hit_test(&self, point: Point, rect: Rect) -> bool {
+        rect.contains(point)
+    }
+
     fn descendant_clip(&self, rect: Rect) -> Option<RoundedClip> {
         if !valid_rect(rect) {
             return None;

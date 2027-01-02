@@ -156,10 +156,6 @@ struct AnchoredPositioner {
 }
 
 impl AnyView for AnchoredPositioner {
-    fn hit_test(&self, _: Point, _: Rect) -> bool {
-        false
-    }
-
     fn intrinsic_size(&self, constraints: BoxConstraints, _metrics: &TextMetrics) -> Size {
         constraints.fill_bounded(Size::ZERO)
     }

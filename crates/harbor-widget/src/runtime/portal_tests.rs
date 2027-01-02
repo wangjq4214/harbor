@@ -144,10 +144,12 @@ fn portal_lifetime_updates_and_remounts_without_layout_slots_or_stale_hits() {
                 column = column.push_child(
                     Portal::new().child(
                         Align::new(crate::Alignment2D::BOTTOM_RIGHT).child(
-                            SizedBox::new(Size::new(width.get(), 30.0))
-                                .unwrap()
-                                .background(Color::RED)
-                                .expect("valid color"),
+                            crate::PointerListener::new().child(
+                                SizedBox::new(Size::new(width.get(), 30.0))
+                                    .unwrap()
+                                    .background(Color::RED)
+                                    .expect("valid color"),
+                            ),
                         ),
                     ),
                 );
@@ -385,7 +387,8 @@ fn focusing_escaped_content_does_not_scroll_its_declaring_scroll_view() {
 fn portal_layout_observer_does_not_intercept_hits_outside_child() {
     let mut rt = Runtime::new();
     rt.set_viewport(Viewport::new(300, 200, 1.0));
-    let background = crate::SizedBox::new(Size::new(300.0, 200.0)).unwrap();
+    let background =
+        crate::PointerListener::new().child(crate::SizedBox::new(Size::new(300.0, 200.0)).unwrap());
     let portal = Portal::new().child(
         crate::LayoutObserver::new(|_| {}).child(
             Align::new(crate::Alignment2D::TOP_LEFT)
@@ -412,7 +415,7 @@ fn portal_layout_observer_does_not_intercept_hits_outside_child() {
         EventRouter::hit_test_walk(&rt.arena, root, Point::new(200.0, 120.0)).unwrap();
     assert_eq!(
         rt.arena.get(outside_target).unwrap().widget_type(),
-        std::any::TypeId::of::<SizedBox>(),
+        std::any::TypeId::of::<crate::PointerListener>(),
         "hits outside portal child must pass through LayoutObserver to underlying content"
     );
 }

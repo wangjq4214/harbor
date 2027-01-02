@@ -86,10 +86,6 @@ impl AnyView for BackdropFilter {
         )
     }
 
-    fn hit_test(&self, _: Point, _: Rect) -> bool {
-        false
-    }
-
     fn glass_appearance(&self) -> Option<(GlassToneMode, bool)> {
         self.enabled.then_some((
             GlassToneMode::from_appearance(self.spec.appearance),

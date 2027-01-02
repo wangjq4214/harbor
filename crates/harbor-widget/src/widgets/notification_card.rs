@@ -79,9 +79,6 @@ impl NotificationCardPlacement {
 
 struct Position(NotificationCardPlacement);
 impl AnyView for Position {
-    fn hit_test(&self, _: Point, _: Rect) -> bool {
-        false
-    }
     fn layout(
         &self,
         constraints: BoxConstraints,

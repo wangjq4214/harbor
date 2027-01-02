@@ -98,6 +98,11 @@ impl EventCtx {
         self.phase == EventPhase::Capture
     }
 
+    /// Returns true while the event router is delivering this event directly to its hit target.
+    pub(crate) fn is_target_phase(&self) -> bool {
+        self.phase == EventPhase::Target
+    }
+
     /// Request that focus be moved to the given fiber after the event walk.
     pub fn request_focus(&mut self, id: FiberId) {
         self.commands.push(EventCommand::RequestFocus(id));

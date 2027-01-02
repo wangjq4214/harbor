@@ -201,6 +201,8 @@ fn layered_api_facades_expose_coherent_authoring_and_extension_surfaces() {
     let _lbl = harbor_widget::widgets::display::TextLabel::new("ok");
     let _btn = harbor_widget::widgets::controls::Button::text("go");
     let _focus = harbor_widget::widgets::input::Focus::new();
+    let _ignore = harbor_widget::widgets::input::IgnorePointer::new();
+    let _ignore_prelude = harbor_widget::prelude::IgnorePointer::new();
     let _portal = harbor_widget::widgets::overlay::Portal::new();
 
     // Layer 2: ext facade exposes keyboard Key, PrimitiveLeaf, ExternalSurface, Viewport.

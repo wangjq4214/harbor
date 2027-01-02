@@ -858,3 +858,157 @@ fn should_hit_rectangular_child_when_clip_policy_is_none() {
         "ClipBehavior::None must keep rectangular hit testing"
     );
 }
+
+// ── Layout containers & IgnorePointer hit-test passthrough ───────────────────
+
+#[test]
+fn layout_and_display_containers_do_not_block_underlying_stack_siblings() {
+    use harbor_widget::prelude::*;
+
+    let cases: Vec<(&'static str, Box<dyn Fn() -> View>)> = vec![
+        (
+            "SizedBox",
+            Box::new(|| {
+                SizedBox::new(Size::new(200.0, 60.0))
+                    .unwrap()
+                    .into_child_view()
+            }),
+        ),
+        (
+            "Padding",
+            Box::new(|| {
+                Padding::all(10.0)
+                    .unwrap()
+                    .child(SizedBox::new(Size::new(180.0, 40.0)).unwrap())
+                    .into_child_view()
+            }),
+        ),
+        (
+            "Row",
+            Box::new(|| {
+                Row::new()
+                    .push_child(SizedBox::new(Size::new(200.0, 60.0)).unwrap())
+                    .into_child_view()
+            }),
+        ),
+        (
+            "Column",
+            Box::new(|| {
+                Column::new()
+                    .push_child(SizedBox::new(Size::new(200.0, 60.0)).unwrap())
+                    .into_child_view()
+            }),
+        ),
+        (
+            "Flex",
+            Box::new(|| {
+                Flex::new(Axis::Horizontal)
+                    .push_child(SizedBox::new(Size::new(200.0, 60.0)).unwrap())
+                    .into_child_view()
+            }),
+        ),
+        (
+            "Stack",
+            Box::new(|| {
+                Stack::new()
+                    .push_child(SizedBox::new(Size::new(200.0, 60.0)).unwrap())
+                    .into_child_view()
+            }),
+        ),
+        (
+            "OverflowBox",
+            Box::new(|| {
+                OverflowBox::new(Size::new(200.0, 60.0))
+                    .unwrap()
+                    .child(SizedBox::new(Size::new(200.0, 60.0)).unwrap())
+                    .into_child_view()
+            }),
+        ),
+        (
+            "DecoratedBox",
+            Box::new(|| {
+                DecoratedBox::new(BoxDecoration::new().try_color(Color::RED).unwrap())
+                    .child(SizedBox::new(Size::new(200.0, 60.0)).unwrap())
+                    .into_child_view()
+            }),
+        ),
+        (
+            "Icon",
+            Box::new(|| {
+                Icon::new(LucideIcon::Dot)
+                    .size(48.0)
+                    .unwrap()
+                    .into_child_view()
+            }),
+        ),
+        (
+            "TextLabel",
+            Box::new(|| TextLabel::new("Overlay text").into_child_view()),
+        ),
+    ];
+
+    for (name, make_overlay) in cases {
+        let clicked = Arc::new(AtomicBool::new(false));
+        let clicked_cb = clicked.clone();
+        let overlay = make_overlay();
+        let mut rt = Runtime::new();
+        rt.set_viewport(harbor_widget::renderer::Viewport::new(200, 100, 1.0));
+        rt.set_root(
+            Stack::new()
+                .push_child(test_button("Target", clicked_cb))
+                .push_child(overlay),
+        );
+        rt.update(Instant::now());
+
+        // Hover then click over the overlapping area.
+        rt.dispatch(pointer_event(
+            Point::new(20.0, 12.0),
+            PointerPhase::Move,
+            PointerButton::Left,
+            0,
+        ));
+        assert!(
+            rt.input().hovered().is_some(),
+            "{name} above button must not block hover"
+        );
+        click(&mut rt, Point::new(20.0, 12.0));
+        assert!(
+            clicked.load(Ordering::SeqCst),
+            "{name} above button must not block clicks"
+        );
+    }
+}
+
+#[test]
+fn ignore_pointer_excludes_entire_subtree_and_supports_toggling() {
+    use harbor_widget::prelude::*;
+
+    for ignoring in [true, false] {
+        let behind = Arc::new(AtomicBool::new(false));
+        let overlay = Arc::new(AtomicBool::new(false));
+        let mut rt = Runtime::new();
+        rt.set_viewport(harbor_widget::renderer::Viewport::new(200, 100, 1.0));
+        rt.set_root(
+            Stack::new()
+                .push_child(test_button("Behind", behind.clone()))
+                .push_child(
+                    IgnorePointer::new()
+                        .ignoring(ignoring)
+                        .child(test_button("Overlay", overlay.clone())),
+                ),
+        );
+        rt.update(Instant::now());
+
+        click(&mut rt, Point::new(20.0, 16.0));
+        assert_eq!(
+            behind.load(Ordering::SeqCst),
+            ignoring,
+            "behind click mismatch for ignoring={ignoring}"
+        );
+        assert_eq!(
+            overlay.load(Ordering::SeqCst),
+            !ignoring,
+            "overlay click mismatch for ignoring={ignoring}"
+        );
+    }
+}

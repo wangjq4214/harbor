@@ -363,7 +363,8 @@ impl Component for PaneFileDropOverlay {
         }
         let decoration = accent_drop_decoration(self.appearance, 0.24, 0.14);
         harbor_widget::view! {
-            Padding::all(4.0).expect("valid file drop overlay padding")
+            IgnorePointer::new()
+                => Padding::all(4.0).expect("valid file drop overlay padding")
                 => DecoratedBox::new(decoration)
                     .keyed(format!("pane-file-drop-highlight-{}", self.pane_id.0));
         }
@@ -422,7 +423,8 @@ impl Component for PaneDropPreviewOverlay {
                 .border(dim_border)
                 .border_radius(BorderRadius::all(6.0).unwrap());
             return harbor_widget::view! {
-                Padding::all(2.0).expect("valid source dim padding")
+                IgnorePointer::new()
+                    => Padding::all(2.0).expect("valid source dim padding")
                     => DecoratedBox::new(dim_decoration)
                         .keyed(format!("pane-drag-source-dim-{}", self.pane_id.0));
             };
@@ -435,7 +437,8 @@ impl Component for PaneDropPreviewOverlay {
         match target {
             PaneDropTarget::SwapWithPane { target } if target == self.pane_id => {
                 harbor_widget::view! {
-                    Padding::all(8.0).expect("valid swap preview padding")
+                    IgnorePointer::new()
+                        => Padding::all(8.0).expect("valid swap preview padding")
                         => DecoratedBox::new(decoration)
                             .keyed(format!("pane-drop-swap-{}", self.pane_id.0));
                 }
@@ -446,25 +449,25 @@ impl Component for PaneDropPreviewOverlay {
                 let empty = SizedBox::new(Size::ZERO);
                 match side {
                     PaneDockSide::Left => harbor_widget::view! {
-                        Row::new() => {
+                        IgnorePointer::new() => Row::new() => {
                             Expanded::new() => preview;
                             Expanded::new() => empty;
                         }
                     },
                     PaneDockSide::Right => harbor_widget::view! {
-                        Row::new() => {
+                        IgnorePointer::new() => Row::new() => {
                             Expanded::new() => empty;
                             Expanded::new() => preview;
                         }
                     },
                     PaneDockSide::Up => harbor_widget::view! {
-                        harbor_widget::Column::new() => {
+                        IgnorePointer::new() => harbor_widget::Column::new() => {
                             Expanded::new() => preview;
                             Expanded::new() => empty;
                         }
                     },
                     PaneDockSide::Down => harbor_widget::view! {
-                        harbor_widget::Column::new() => {
+                        IgnorePointer::new() => harbor_widget::Column::new() => {
                             Expanded::new() => empty;
                             Expanded::new() => preview;
                         }
@@ -552,6 +555,7 @@ impl Component for PaneDragGhostOverlay {
                     .expect("valid drag ghost insets")
                 => SizedBox::new(Size::new(PANE_DRAG_GHOST_WIDTH, PANE_DRAG_GHOST_HEIGHT))
                     .expect("valid drag ghost size")
+                => IgnorePointer::new()
                 => glass.glass_panel().padding_all(8.0).keyed("pane-drag-ghost-card")
                 => harbor_widget::Column::with_options(FlexOptions {
                     gap: 6.0,

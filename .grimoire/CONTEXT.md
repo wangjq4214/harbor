@@ -26,6 +26,10 @@ Project-specific domain concepts, domain boundaries, and terminology. Code-deriv
 - **Definition:** Component-owned child cardinality classification: `Leaf` (no attachable slot; child block fails compilation), `SingleChild` (0-1 child), and `MultiChild` (ordered 0+ children) ([ADR 0080](./adr/0080-unify-child-cardinality-and-replacement-semantics.md)).
 - **Constraints:** Setters and `view!` child blocks replace existing content (empty clears), while `push_child`/`extend_children` append; dynamic cardinality violations return `ChildConstructionError` in handwritten builders and panic at construction in `view!`.
 
+### Opt-In Widget Hit Testing
+- **Definition:** Pointer hit-testing policy in `harbor-widget` where `AnyView::hit_test` defaults to `false` and `IgnorePointer` (`AnyView::ignores_pointer`) excludes a decorative subtree (and any portals under it) from hit-testing.
+- **Constraints:** Pure layout and decorative containers (`SizedBox`, `Padding`, `Row`, `Column`, `Flex`, `Stack`, `OverflowBox`, `DecoratedBox`, `Icon`, `TextLabel`, etc.) never intercept clicks on siblings behind them in a `Stack`; interactive or pointer-blocking views (`InteractiveRegion`, `MouseRegion`, `PointerListener`, `ScrollView`, `ExternalSurface`, `PrimitiveLeaf`, and controls) explicitly opt in via `rect.contains(point)`; modal/floating panel surfaces (such as `GlassPanel`) wrap their card in `PointerListener` so interior clicks do not fall through to a `ModalBarrier`.
+
 ### Widget View Macro
 - **Definition:** Default declarative Rust-expression `view!` macro for application UI composition (`;`, `expression => { children }`, `for`/`if`/`match`; no `cx` parameter) ([ADR 0079](./adr/0079-defer-root-construction-and-unify-content-slot-boundaries.md), [ADR 0116](./adr/0116-prefer-view-macro-for-application-ui-composition.md)).
 - **Synonyms:** view! DSL

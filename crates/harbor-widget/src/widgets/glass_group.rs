@@ -23,7 +23,7 @@
 use crate::{
     DecorationError, GlassStyle, GlassToneMode,
     glass::MAX_GLASS_SHAPES,
-    layout::{BoxConstraints, Point, Rect, Size},
+    layout::{BoxConstraints, Point, Size},
     text::TextMetrics,
     view::{AnyView, BuildCx, Component, GlassGroupConfig, View},
 };
@@ -164,10 +164,6 @@ impl AnyView for GlassGroup {
         )
     }
 
-    fn hit_test(&self, _: Point, _: Rect) -> bool {
-        false
-    }
-
     fn glass_group_config(&self) -> Option<GlassGroupConfig> {
         Some(GlassGroupConfig {
             spec: self.style.to_spec(),
@@ -184,6 +180,7 @@ impl AnyView for GlassGroup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::Rect;
     use crate::runtime::Runtime;
     use crate::scene::primitive::Primitive;
     use crate::{BackdropFilter, BorderRadius, Row, SizedBox, TextLabel};

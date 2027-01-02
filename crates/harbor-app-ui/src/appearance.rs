@@ -506,13 +506,15 @@ impl Component for GlassPanel {
                 None => card.child(child.clone()),
             };
         }
-        if let Some(style) = self.appearance.glass_style {
-            return BackdropFilter::glass(style)
+        let surface = if let Some(style) = self.appearance.glass_style {
+            BackdropFilter::glass(style)
                 .border_radius(self.appearance.radius)
                 .child(card)
-                .build(cx);
-        }
-        card.build(cx)
+                .into_child_view()
+        } else {
+            card.into_child_view()
+        };
+        PointerListener::new().child(surface).build(cx)
     }
 }
 
@@ -965,5 +967,47 @@ mod tests {
             style.hovered.background.r > 0.9,
             "adapted dark search bar hover fill must stay light-tinted"
         );
+    }
+
+    #[test]
+    fn modal_dialog_glass_panel_blocks_clicks_on_empty_interior() {
+        use harbor_widget::ext::{PointerButton, PointerEvent, PointerPhase, UiEvent};
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let dismissed = Rc::new(Cell::new(0));
+        let dm = dismissed.clone();
+        let mut runtime = Runtime::new();
+        runtime.set_viewport(Viewport::new(400, 300, 1.0));
+        runtime.set_root(move |_cx: &mut BuildCx| {
+            let dm = dm.clone();
+            let surface = GlassAppearance::for_appearance(ResolvedAppearance::default(), true);
+            harbor_widget::view! {
+                ModalOverlay::new()
+                    .max_width(240.0)
+                    .on_dismiss(move || dm.set(dm.get() + 1))
+                    => surface.glass_panel().padding_all(20.0)
+                    => SizedBox::new(Size::new(200.0, 100.0)).expect("dialog size");
+            }
+        });
+        runtime.update(Instant::now());
+
+        // Clicking empty interior inside the centered GlassPanel must NOT dismiss.
+        runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+            Point::new(200.0, 150.0),
+            PointerPhase::Down,
+            PointerButton::Left,
+            1,
+        )));
+        assert_eq!(dismissed.get(), 0);
+
+        // Clicking outside the GlassPanel must hit ModalBarrier and dismiss.
+        runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+            Point::new(10.0, 10.0),
+            PointerPhase::Down,
+            PointerButton::Left,
+            1,
+        )));
+        assert_eq!(dismissed.get(), 1);
     }
 }
