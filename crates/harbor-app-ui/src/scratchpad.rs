@@ -5,8 +5,9 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use crate::appearance::{
-    GHOST_TRANSITION, GlassAppearance, design_system::ProductTokens, ghost_pill_button_style,
-    popup_icon_button_style, terminal_overlay_appearance,
+    GHOST_TRANSITION, GlassAppearance, SurfaceTier,
+    design_system::{self as design, ProductTokens},
+    ghost_pill_button_style, popup_icon_button_style, terminal_overlay_appearance,
 };
 use crate::search_bar::{SearchBarDispatch, SearchBarKeys, SearchBarPanelProps, search_bar_panel};
 use harbor_app::{
@@ -25,10 +26,11 @@ use harbor_widget::prelude::*;
 const PILL_WIDTH_DP: f32 = 32.0;
 const PILL_BADGE_WIDTH_DP: f32 = 44.0;
 const PILL_HEIGHT_DP: f32 = 28.0;
-const PILL_MARGIN_DP: f32 = 8.0;
 const EDGE_HANDLE_THICKNESS_DP: f32 = 5.0;
 const CORNER_HANDLE_SIZE_DP: f32 = 10.0;
-const SCRATCHPAD_INNER_RADIUS_DP: f32 = 6.0;
+const SCRATCHPAD_TERMINAL_INSET_DP: f32 = 6.0;
+const SCRATCHPAD_SEARCH_TOP_INSET_DP: f32 = 43.0;
+const SCRATCHPAD_SEARCH_SIDE_INSET_DP: f32 = 14.0;
 
 type DragAnchor = Rc<Cell<Option<(Point, ScratchpadRect)>>>;
 type ResizeAnchor = Rc<Cell<Option<(ScratchpadResizeEdge, Point, ScratchpadRect)>>>;
@@ -225,12 +227,12 @@ fn minimized_corner_pill(
                     harbor_widget::view! {
                         Align::new(Alignment2D::CENTER).loose()
                             => Row::with_options(FlexOptions {
-                                gap: 4.0,
+                                gap: design::SPACE_1,
                                 cross_axis_alignment: CrossAxisAlignment::Center,
                                 ..Default::default()
                             }) => {
                                 Icon::new(LucideIcon::Terminal)
-                                    .size(16.0)
+                                    .size(design::ICON_MD)
                                     .expect("valid scratchpad pill icon size")
                                     .foreground(fg)
                                     .expect("valid scratchpad pill icon color");
@@ -240,7 +242,7 @@ fn minimized_corner_pill(
                                             .try_color(accent)
                                             .expect("valid scratchpad activity dot color")
                                             .border_radius(
-                                                BorderRadius::all(999.0)
+                                                BorderRadius::all(design::RADIUS_PILL)
                                                     .expect("valid activity dot radius"),
                                             ),
                                     )
@@ -262,7 +264,7 @@ fn minimized_corner_pill(
         Portal::new().keyed("scratchpad-pill-portal")
             => Align::new(Alignment2D::BOTTOM_RIGHT)
                 .loose()
-                .insets(Insets::all(PILL_MARGIN_DP))
+                .insets(Insets::all(design::SPACE_2))
                 .expect("valid scratchpad corner pill insets")
             => MouseRegion::new()
                 .on_enter(move |_| {
@@ -311,15 +313,15 @@ fn expanded_floating_window(
     let viewport = *portal_viewport.read();
     let rect = sp.effective_rect(viewport.width, viewport.height);
     let tokens = ProductTokens::resolve(appearance);
-    let glass = GlassAppearance::for_appearance(appearance, false);
+    let glass = GlassAppearance::for_tier(SurfaceTier::FloatingPanel, appearance);
     let terminal_palette = controller.terminal_palette();
     let dispatcher = controller.dispatcher();
 
     let mut action_style = popup_icon_button_style(cx, appearance);
     action_style.min_height = 22.0;
-    action_style.icon_size = 14.0;
-    action_style.horizontal_padding = 4.0;
-    action_style.radius = 6.0;
+    action_style.icon_size = design::ICON_SM;
+    action_style.horizontal_padding = design::SPACE_1;
+    action_style.radius = design::RAIL_ROW_RADIUS;
 
     let toggle_shortcut = bindings.format_first_shortcut(AppCommand::ToggleScratchpad);
     let minimize_tooltip =
@@ -392,19 +394,19 @@ fn expanded_floating_window(
                 .keyed("scratchpad-drag-bar")
             => Padding::trbl(6.0, 6.0, 4.0, 10.0).expect("valid scratchpad drag bar padding")
             => Row::with_options(FlexOptions {
-                gap: 6.0,
+                gap: design::ICON_LABEL_GAP,
                 cross_axis_alignment: CrossAxisAlignment::Center,
                 ..Default::default()
             }) => {
                 Icon::new(LucideIcon::Terminal)
-                    .size(14.0)
+                    .size(design::ICON_SM)
                     .expect("valid scratchpad header icon size")
                     .foreground(tokens.accent)
                     .expect("valid scratchpad header icon color");
                 Expanded::new()
                     => TextLabel::new(title_owned)
                         .ellipsis()
-                        .scale(0.9)
+                        .scale(design::TextRole::Supporting.scale())
                         .expect("valid scratchpad title scale")
                         .foreground(tokens.foreground)
                         .expect("valid scratchpad title color")
@@ -429,7 +431,7 @@ fn expanded_floating_window(
                         => IconButton::new(LucideIcon::ChevronDown, &minimize_tooltip)
                             .style(action_style.clone())
                             .expect("valid scratchpad minimize style")
-                            .icon_size(14.0)
+                            .icon_size(design::ICON_SM)
                             .expect("valid scratchpad minimize icon size")
                             .focusable(false)
                             .on_click(move |_| {
@@ -444,7 +446,7 @@ fn expanded_floating_window(
                         => IconButton::new(LucideIcon::Layers, "Promote to tab")
                             .style(action_style.clone())
                             .expect("valid scratchpad promote style")
-                            .icon_size(14.0)
+                            .icon_size(design::ICON_SM)
                             .expect("valid scratchpad promote icon size")
                             .focusable(false)
                             .on_click(move |_| {
@@ -459,7 +461,7 @@ fn expanded_floating_window(
                         => IconButton::new(LucideIcon::X, "Close scratchpad")
                             .style(action_style)
                             .expect("valid scratchpad close style")
-                            .icon_size(14.0)
+                            .icon_size(design::ICON_SM)
                             .expect("valid scratchpad close icon size")
                             .focusable(false)
                             .on_click(move |_| {
@@ -481,12 +483,15 @@ fn expanded_floating_window(
         .try_color(terminal_bg)
         .expect("valid scratchpad terminal backing color")
         .border_radius(
-            BorderRadius::all(SCRATCHPAD_INNER_RADIUS_DP)
-                .expect("valid scratchpad inner corner radius"),
+            BorderRadius::all(design::concentric_radius(
+                design::PANEL_RADIUS,
+                SCRATCHPAD_TERMINAL_INSET_DP,
+            ))
+            .expect("valid scratchpad inner corner radius"),
         );
     if appearance.preset == ResolvedAppearancePreset::HighContrast {
         terminal_card_decoration = terminal_card_decoration.border(
-            Border::all(tokens.border_subtle, 1.0)
+            Border::all(tokens.border_subtle, design::BORDER_HAIRLINE)
                 .expect("valid high-contrast scratchpad terminal border"),
         );
     }
@@ -498,7 +503,13 @@ fn expanded_floating_window(
                 bridge.draw_id().get()
             ));
             harbor_widget::view! {
-                Padding::trbl(2.0, 6.0, 6.0, 6.0).expect("valid scratchpad terminal padding")
+                Padding::trbl(
+                    2.0,
+                    SCRATCHPAD_TERMINAL_INSET_DP,
+                    SCRATCHPAD_TERMINAL_INSET_DP,
+                    SCRATCHPAD_TERMINAL_INSET_DP,
+                )
+                .expect("valid scratchpad terminal padding")
                     => DecoratedBox::new(terminal_card_decoration)
                         .clip_behavior(ClipBehavior::AntiAlias)
                         .keyed("scratchpad-terminal-card")
@@ -611,7 +622,12 @@ fn scratchpad_search_overlay(
     harbor_widget::view! {
         Align::new(Alignment2D::TOP_RIGHT)
             .loose()
-            .insets(Insets::trbl(43.0, 14.0, 0.0, 14.0))
+            .insets(Insets::trbl(
+                SCRATCHPAD_SEARCH_TOP_INSET_DP,
+                SCRATCHPAD_SEARCH_SIDE_INSET_DP,
+                0.0,
+                SCRATCHPAD_SEARCH_SIDE_INSET_DP,
+            ))
             .expect("valid scratchpad search bar insets")
             => consume_bubble_clicks("scratchpad-search-click-guard", panel);
     }

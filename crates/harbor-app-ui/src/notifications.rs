@@ -1,7 +1,7 @@
 //! Harbor's floating configuration-notice presentation.
 
 use crate::appearance::{
-    GlassAppearance,
+    GlassAppearance, SurfaceTier,
     design_system::{self, ProductTokens},
     glass_icon_button_style,
 };
@@ -39,10 +39,7 @@ pub(crate) fn configuration_notification_with_appearance(
         .close_alignment(PositionAlignment::Start);
     move |cx: &mut BuildCx| {
         let tokens = ProductTokens::resolve(resolved_appearance);
-        let appearance = GlassAppearance {
-            radius: BorderRadius::all(design_system::PANEL_RADIUS).unwrap(),
-            ..GlassAppearance::for_appearance(resolved_appearance, false)
-        };
+        let appearance = GlassAppearance::for_tier(SurfaceTier::ToastNotice, resolved_appearance);
         let card = notification
             .clone()
             .detail_foreground(tokens.secondary)
@@ -59,7 +56,12 @@ pub(crate) fn configuration_notification_with_appearance(
         harbor_widget::view! {
             Portal::new()
                 => Align::new(Alignment2D::TOP_RIGHT)
-                    .insets(Insets::trbl(top_offset + 12.0, 12.0, 12.0, 12.0))
+                    .insets(Insets::trbl(
+                        top_offset + design_system::SPACE_3,
+                        design_system::SPACE_3,
+                        design_system::SPACE_3,
+                        design_system::SPACE_3,
+                    ))
                 => appearance.glass_panel()
                 => card;
         }

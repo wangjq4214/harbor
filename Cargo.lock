@@ -981,6 +981,7 @@ dependencies = [
  "harbor-dev-dylib",
  "harbor-terminal",
  "harbor-widget",
+ "png 0.18.1",
  "pollster",
  "wgpu",
  "winit",

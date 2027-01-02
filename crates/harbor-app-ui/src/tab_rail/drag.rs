@@ -71,8 +71,8 @@ pub(super) fn rail_drag_listener(
             let Some(y) = indicator_y else {
                 return Vec::new();
             };
-            let min_x = rect.min.x + 6.0;
-            let max_x = (rect.max.x - 6.0).max(min_x);
+            let min_x = rect.min.x + super::RAIL_CONTENT_INSET;
+            let max_x = (rect.max.x - super::RAIL_CONTENT_INSET).max(min_x);
             let min_y = (y - 1.0).max(rect.min.y);
             let max_y = (y + 1.0).min(rect.max.y).max(min_y);
             vec![Primitive::quad(

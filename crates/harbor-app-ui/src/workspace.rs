@@ -277,14 +277,11 @@ fn build_pane_layout(
             let container = if broadcast_active {
                 let tokens = ProductTokens::resolve(appearance);
                 let border = if appearance.opaque_surfaces() {
-                    Border::all(tokens.warning, 2.0)
+                    Border::all(tokens.warning, design::BORDER_HIGH_CONTRAST)
                 } else {
                     Border::all(
-                        Color {
-                            a: 0.60,
-                            ..tokens.warning
-                        },
-                        1.25,
+                        design::with_alpha(tokens.warning, 0.60),
+                        design::BORDER_EMPHASIS,
                     )
                 }
                 .expect("valid broadcast border");
@@ -410,8 +407,8 @@ fn workspace_status_pill(
     let mut button_style = popup_icon_button_style(cx, appearance);
     button_style.min_height = 24.0;
     button_style.icon_size = spec.action_icon_size;
-    button_style.horizontal_padding = 5.0;
-    button_style.radius = 12.0;
+    button_style.horizontal_padding = design::SPACE_1;
+    button_style.radius = design::full_pill_radius(24.0);
     let action_command = spec.command;
     let button = IconButton::new(spec.action_icon, &spec.action_label)
         .style(button_style)
@@ -430,15 +427,25 @@ fn workspace_status_pill(
     harbor_widget::view! {
         Align::new(Alignment2D::TOP_CENTER)
             .loose()
-            .insets(Insets::trbl(10.0, 12.0, 0.0, 12.0))
+            .insets(Insets::trbl(
+                design::SPACE_3,
+                design::SPACE_3,
+                0.0,
+                design::SPACE_3,
+            ))
             .expect("valid status pill alignment insets")
             => spec
                 .glass
                 .glass_panel()
-                .padding(Insets::trbl(3.0, 6.0, 3.0, 12.0))
+                .padding(Insets::trbl(
+                    design::SPACE_1,
+                    design::SPACE_2,
+                    design::SPACE_1,
+                    design::SPACE_3,
+                ))
                 .keyed(spec.panel_key)
             => Row::with_options(FlexOptions {
-                gap: 8.0,
+                gap: design::ICON_LABEL_GAP,
                 cross_axis_alignment: CrossAxisAlignment::Center,
                 ..Default::default()
             }) => {
@@ -478,11 +485,11 @@ fn maximized_status_pill(
             panel_key: "maximized-status-pill",
             glass: GlassAppearance::pane_pill_for(appearance),
             icon: LucideIcon::Square,
-            icon_size: 13.0,
+            icon_size: design::ICON_SM,
             icon_color: tokens.accent,
             label: format!("Maximized (1/{pane_count})"),
             action_icon: LucideIcon::Columns2,
-            action_icon_size: 13.0,
+            action_icon_size: design::ICON_SM,
             action_label: restore_tooltip.clone(),
             action_key: "maximized-restore-button",
             action_tooltip: Some(restore_tooltip),
@@ -508,11 +515,11 @@ fn broadcast_warning_banner(
             panel_key: "broadcast-warning-banner",
             glass: GlassAppearance::broadcast_pill_for(appearance),
             icon: LucideIcon::Radio,
-            icon_size: 15.0,
+            icon_size: design::ICON_MD,
             icon_color: tokens.warning,
             label: "Broadcast".to_owned(),
             action_icon: LucideIcon::X,
-            action_icon_size: 14.0,
+            action_icon_size: design::ICON_SM,
             action_label: "Turn off broadcast input".to_owned(),
             action_key: "broadcast-turn-off-button",
             action_tooltip: None,
@@ -658,9 +665,9 @@ fn render_popup_with_appearance(
 /// Main-window root styling without attaching widget children by hand.
 pub fn root_padding(backdrop_available: bool, fallback_rgb: [f32; 3]) -> Padding {
     if backdrop_available {
-        Padding::all(4.0).unwrap()
+        Padding::all(design::SPACE_1).unwrap()
     } else {
-        Padding::all(4.0)
+        Padding::all(design::SPACE_1)
             .unwrap()
             .background(Color::from_srgb(
                 fallback_rgb[0],

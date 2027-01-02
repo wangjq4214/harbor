@@ -71,10 +71,10 @@ fn palette_selection_pixels_have_visible_rounded_cutouts_and_optical_edges_at_mu
                 "ancestor clip packing must not slice off the straight optical side"
             );
             for (x, y) in [
-                (row.min.x + 2.0, row.min.y + 2.0),
-                (row.max.x - 3.0, row.min.y + 2.0),
-                (row.min.x + 2.0, row.max.y - 3.0),
-                (row.max.x - 3.0, row.max.y - 3.0),
+                (row.min.x + 0.5, row.min.y + 0.5),
+                (row.max.x - 1.0, row.min.y + 0.5),
+                (row.min.x + 0.5, row.max.y - 1.0),
+                (row.max.x - 1.0, row.max.y - 1.0),
             ] {
                 let actual = pixel(&selected, x, y);
                 let original = pixel(&baseline, x, y);
@@ -812,7 +812,7 @@ fn confirmation_overlay_pixels_render_glass_warning_icon_inset_preview_and_focus
                             item.primitive,
                             Primitive::Glass { corner_radii, .. }
                                 if corner_radii
-                                    == [crate::appearance::design_system::BUTTON_PILL_RADIUS; 4]
+                                    == [crate::appearance::design_system::BUTTON_RADIUS; 4]
                         )
                     })
                     .count();

@@ -562,7 +562,7 @@ fn palette_disabled_and_high_contrast_rows_use_expected_highlight_colors() {
                 rect,
                 corner_radii,
                 paint: Paint::Solid(color),
-            } if corner_radii == [12.0; 4]
+            } if corner_radii == [crate::appearance::design_system::RAIL_ROW_RADIUS; 4]
                 && panel.contains(rect.min)
                 && rect.size().width < 620.0
                 && color.a > 0.0 =>

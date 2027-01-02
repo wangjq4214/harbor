@@ -290,7 +290,7 @@ fn search_button_surfaces(runtime: &Runtime) -> Vec<(Rect, f32)> {
                 paint: Paint::Solid(color),
                 corner_radii,
             } if rect.size() == Size::new(28.0, 28.0)
-                && corner_radii == [7.0; 4]
+                && corner_radii == [crate::appearance::design_system::INPUT_RADIUS; 4]
                 && color.a > 0.0 =>
             {
                 Some((rect, color.a))
@@ -558,9 +558,10 @@ fn broadcast_active_tab_renders_warning_chrome_and_one_click_shutoff() {
         banner_rect.size().width,
         surface_rect.size().width
     );
+    let expected_top_inset = crate::appearance::design_system::SPACE_3;
     assert!(
-        (banner_rect.min.y - (surface_rect.min.y + 10.0)).abs() <= 1.0,
-        "expected top inset ~10dp, got {} vs surface top {}",
+        (banner_rect.min.y - (surface_rect.min.y + expected_top_inset)).abs() <= 1.0,
+        "expected top inset ~{expected_top_inset}dp, got {} vs surface top {}",
         banner_rect.min.y,
         surface_rect.min.y
     );

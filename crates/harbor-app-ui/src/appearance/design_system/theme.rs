@@ -4,7 +4,10 @@ use harbor_widget::{
     theme::SplitDividerStyle,
 };
 
-use super::tokens::{PANEL_RADIUS, ProductTokens, colors, neutral_white, rgb, rgba};
+use super::tokens::{
+    BORDER_EMPHASIS, BORDER_HAIRLINE, BORDER_HIGH_CONTRAST, ProductTokens, RAIL_ROW_RADIUS, colors,
+    neutral_white, rgb, rgba,
+};
 
 /// Computes the flat row fill color for floating overlays (palette rows, popup icon buttons).
 pub(crate) fn overlay_row_fill(
@@ -88,6 +91,7 @@ pub(crate) fn overlay_row_fill(
 }
 
 /// Builds the flat non-glass `BoxDecoration` for an overlay row (e.g., command palette suggestion).
+/// Uses `RAIL_ROW_RADIUS` (`6 dp`) for category consistency with rail rows and concentric fit inside `12 dp` panels.
 pub(crate) fn overlay_row_decoration(
     tokens: &ProductTokens,
     foreground: Color,
@@ -97,7 +101,7 @@ pub(crate) fn overlay_row_decoration(
     let mut decoration = BoxDecoration::new()
         .try_color(fill)
         .expect("valid overlay row fill color")
-        .border_radius(BorderRadius::all(PANEL_RADIUS).expect("valid overlay row radius"));
+        .border_radius(BorderRadius::all(RAIL_ROW_RADIUS).expect("valid overlay row radius"));
     if tokens.appearance.opaque_surfaces() {
         let is_hc = tokens.appearance.preset == ResolvedAppearancePreset::HighContrast;
         let border_color = if (!state.disabled && state.pressed) || state.selected {
@@ -106,8 +110,15 @@ pub(crate) fn overlay_row_decoration(
             tokens.border_subtle
         };
         decoration = decoration.border(
-            Border::all(border_color, if is_hc { 1.5 } else { 1.0 })
-                .expect("valid overlay row border"),
+            Border::all(
+                border_color,
+                if is_hc {
+                    BORDER_EMPHASIS
+                } else {
+                    BORDER_HAIRLINE
+                },
+            )
+            .expect("valid overlay row border"),
         );
     }
     Some(decoration)
@@ -127,7 +138,7 @@ pub(crate) fn theme_for(inherited: &Theme, appearance: ResolvedAppearance) -> Th
         } else {
             tokens.border_subtle
         };
-        let primary_fg = Color::WHITE;
+        let primary_fg = tokens.accent_foreground;
         theme.button.normal = colors(tokens.accent, primary_fg, normal_border);
         theme.button.hovered = colors(tokens.accent_hover, primary_fg, tokens.border_strong);
         theme.button.pressed = colors(tokens.accent_pressed, primary_fg, tokens.border_strong);
@@ -159,7 +170,11 @@ pub(crate) fn theme_for(inherited: &Theme, appearance: ResolvedAppearance) -> Th
             tokens.muted,
             tokens.border_subtle,
         );
-        theme.button.border_width = if is_hc { 2.0 } else { 1.0 };
+        theme.button.border_width = if is_hc {
+            BORDER_HIGH_CONTRAST
+        } else {
+            BORDER_HAIRLINE
+        };
         theme.button.focus_ring = tokens.focus_ring;
         theme.button.pressed_feedback = !appearance.reduced_motion;
 
@@ -234,7 +249,7 @@ pub(crate) fn theme_for(inherited: &Theme, appearance: ResolvedAppearance) -> Th
                 a: if is_light { 0.86 } else { 0.52 },
                 ..tokens.accent
             },
-            Color::WHITE,
+            tokens.accent_foreground,
             Color::TRANSPARENT,
         );
         theme.button.hovered = colors(
@@ -242,7 +257,7 @@ pub(crate) fn theme_for(inherited: &Theme, appearance: ResolvedAppearance) -> Th
                 a: if is_light { 0.94 } else { 0.66 },
                 ..tokens.accent_hover
             },
-            Color::WHITE,
+            tokens.accent_foreground,
             Color::TRANSPARENT,
         );
         theme.button.pressed = colors(
@@ -250,7 +265,7 @@ pub(crate) fn theme_for(inherited: &Theme, appearance: ResolvedAppearance) -> Th
                 a: if is_light { 0.78 } else { 0.44 },
                 ..tokens.accent_pressed
             },
-            Color::WHITE,
+            tokens.accent_foreground,
             Color::TRANSPARENT,
         );
         theme.button.normal_backdrop = None;
@@ -259,7 +274,7 @@ pub(crate) fn theme_for(inherited: &Theme, appearance: ResolvedAppearance) -> Th
             if is_light {
                 tokens.foreground
             } else {
-                Color::WHITE
+                tokens.accent_foreground
             },
             Color::TRANSPARENT,
         );
@@ -324,9 +339,9 @@ pub(crate) fn theme_for(inherited: &Theme, appearance: ResolvedAppearance) -> Th
         hovered: tokens.divider_hovered,
         active: tokens.divider_active,
         thickness: if appearance.preset == ResolvedAppearancePreset::HighContrast {
-            2.0
+            BORDER_HIGH_CONTRAST
         } else {
-            1.0
+            BORDER_HAIRLINE
         },
     };
     theme.tooltip = crate::appearance::GlassAppearance::tooltip_for(appearance);

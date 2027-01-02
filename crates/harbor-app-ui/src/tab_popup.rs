@@ -1,7 +1,7 @@
 //! In-window tab context menu (rename, color tags, pin, close) and manual rename overlay.
 
 use crate::appearance::{
-    GlassAppearance,
+    GlassAppearance, SurfaceTier,
     design_system::{
         self as design, ControlRole, InteractiveRowStyleSpec, ProductTokens, TextRole,
     },
@@ -26,7 +26,7 @@ pub(crate) fn render_context_menu(
         return SizedBox::new(Size::ZERO).expect("zero size").build(cx);
     };
     let tokens = ProductTokens::resolve(appearance);
-    let glass = GlassAppearance::for_appearance(appearance, true);
+    let glass = GlassAppearance::for_tier(SurfaceTier::ModalDialog, appearance);
     let dispatcher = ui.dispatcher();
     let dismiss_dispatch = dispatcher.clone();
     let menu_dismiss = dispatcher.clone();
@@ -156,11 +156,11 @@ pub(crate) fn render_context_menu(
             => glass.glass_panel().padding_all(6.0)
             => Column::new()
                 .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                .gap(4.0) => {
+                .gap(design::SPACE_1) => {
                 menu_widget;
                 if let Some(swatch_row) = swatch_row {
                     Separator::horizontal().color(tokens.divider).expect("valid divider");
-                    Padding::trbl(2.0, 6.0, 4.0, 6.0).expect("valid swatch padding") => swatch_row;
+                    Padding::trbl(2.0, 6.0, design::SPACE_1, 6.0).expect("valid swatch padding") => swatch_row;
                 }
             }
     }
@@ -175,20 +175,20 @@ pub(crate) fn render_color_swatch_row(
 ) -> View {
     let clear_selected = current.is_none();
     let clear_border = if clear_selected {
-        Border::all(Color::WHITE, 2.0).expect("valid border")
+        Border::all(Color::WHITE, design::BORDER_HIGH_CONTRAST).expect("valid border")
     } else {
-        Border::all(tokens.border_subtle, 1.0).expect("valid border")
+        Border::all(tokens.border_subtle, design::BORDER_HAIRLINE).expect("valid border")
     };
     let clear_decoration = BoxDecoration::new()
         .try_color(Color::TRANSPARENT)
         .expect("valid color")
-        .border_radius(BorderRadius::all(999.0).expect("valid radius"))
+        .border_radius(BorderRadius::all(design::RADIUS_PILL).expect("valid radius"))
         .border(clear_border);
     let mut base_swatch_style = cx.theme().button.clone();
     base_swatch_style.min_height = 0.0;
     base_swatch_style.horizontal_padding = 0.0;
-    base_swatch_style.border_width = 0.0;
-    base_swatch_style.radius = 999.0;
+    base_swatch_style.border_width = design::BORDER_NONE;
+    base_swatch_style.radius = design::RADIUS_PILL;
     base_swatch_style.normal = ControlColors {
         background: Color::TRANSPARENT,
         foreground: tokens.foreground,
@@ -210,17 +210,17 @@ pub(crate) fn render_color_swatch_row(
             let selected = current == Some(tag);
             let select = on_select.clone();
             let ring_border = if selected {
-                Border::all(Color::WHITE, 2.0).expect("valid ring border")
+                Border::all(Color::WHITE, design::BORDER_HIGH_CONTRAST).expect("valid ring border")
             } else {
-                Border::all(Color::TRANSPARENT, 1.0).expect("valid ring border")
+                Border::all(Color::TRANSPARENT, design::BORDER_HAIRLINE).expect("valid ring border")
             };
             let outer_dec = BoxDecoration::new()
-                .border_radius(BorderRadius::all(999.0).expect("valid swatch radius"))
+                .border_radius(BorderRadius::all(design::RADIUS_PILL).expect("valid swatch radius"))
                 .border(ring_border);
             let inner_dec = BoxDecoration::new()
                 .try_color(color)
                 .expect("valid swatch color")
-                .border_radius(BorderRadius::all(999.0).expect("valid dot radius"));
+                .border_radius(BorderRadius::all(design::RADIUS_PILL).expect("valid dot radius"));
             harbor_widget::view! {
                 Tooltip::new(tag.label())
                     .style(GlassAppearance::tooltip_for(tokens.appearance))
@@ -252,7 +252,7 @@ pub(crate) fn render_color_swatch_row(
     harbor_widget::view! {
         Column::new()
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .gap(4.0) => {
+            .gap(design::SPACE_1) => {
             design::text_with_tokens("Color tag", TextRole::Supporting, tokens);
             Row::with_options(FlexOptions {
                 gap: 5.0,
@@ -276,7 +276,7 @@ pub(crate) fn render_color_swatch_row(
                         => DecoratedBox::new(clear_decoration)
                         => Align::new(Alignment2D::CENTER)
                         => Icon::new(LucideIcon::X)
-                            .size(12.0)
+                            .size(design::ICON_XS)
                             .expect("valid icon size")
                             .foreground(tokens.secondary)
                             .expect("valid icon color");
@@ -293,7 +293,7 @@ pub(crate) fn render_rename_dialog(
     appearance: ResolvedAppearance,
 ) -> View {
     let tokens = ProductTokens::resolve(appearance);
-    let glass = GlassAppearance::for_appearance(appearance, true);
+    let glass = GlassAppearance::for_tier(SurfaceTier::ModalDialog, appearance);
     let dispatcher = ui.dispatcher();
     let dismiss_dispatch = dispatcher.clone();
     let shortcut_dispatch = dispatcher.clone();
@@ -370,7 +370,7 @@ pub(crate) fn render_rename_dialog(
                 Separator::horizontal().color(tokens.divider).expect("valid divider");
                 Row::new()
                     .main_axis_alignment(MainAxisAlignment::End)
-                    .gap(10.0) => {
+                    .gap(design::SPACE_2) => {
                     Button::text("Cancel")
                         .style(cancel_style)
                         .expect("valid cancel style")
@@ -411,8 +411,8 @@ fn menu_row_style(cx: &BuildCx, foreground: Color, tokens: &ProductTokens) -> Co
         InteractiveRowStyleSpec {
             foreground,
             min_height: 30.0,
-            horizontal_padding: 8.0,
-            hc_border_width: 1.0,
+            horizontal_padding: design::SPACE_2,
+            hc_border_width: design::BORDER_HAIRLINE,
             hc_selected_border: false,
         },
     )

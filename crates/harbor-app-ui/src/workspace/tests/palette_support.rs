@@ -312,7 +312,10 @@ pub(super) fn palette_geometry(runtime: &Runtime) -> (Rect, Rect) {
                 rect,
                 paint: Paint::Solid(color),
                 corner_radii,
-            } if corner_radii == [12.0; 4] && panel.contains(rect.min) && color.a > 0.0 => {
+            } if corner_radii == [crate::appearance::design_system::RAIL_ROW_RADIUS; 4]
+                && panel.contains(rect.min)
+                && color.a > 0.0 =>
+            {
                 Some(rect)
             }
             _ => None,
@@ -363,7 +366,11 @@ pub(super) fn row_surface(runtime: &Runtime, alpha: f32) -> Option<Rect> {
                 rect,
                 paint: Paint::Solid(color),
                 corner_radii,
-            } if corner_radii == [12.0; 4] && color.a == alpha => Some(rect),
+            } if corner_radii == [crate::appearance::design_system::RAIL_ROW_RADIUS; 4]
+                && color.a == alpha =>
+            {
+                Some(rect)
+            }
             _ => None,
         })
 }
@@ -413,12 +420,16 @@ pub(super) fn selected_result_viewport(runtime: &Runtime) -> (Rect, Rect) {
         .find_map(|item| match item.primitive {
             Primitive::Quad {
                 rect,
-                corner_radii: [12.0, 12.0, 12.0, 12.0],
+                corner_radii,
                 paint: Paint::Solid(color),
-            } if color.a > 0.0 => Some((
-                rect,
-                item.clips.last().expect("result viewport clip").rect(),
-            )),
+            } if corner_radii == [crate::appearance::design_system::RAIL_ROW_RADIUS; 4]
+                && color.a > 0.0 =>
+            {
+                Some((
+                    rect,
+                    item.clips.last().expect("result viewport clip").rect(),
+                ))
+            }
             _ => None,
         })
         .expect("selected result")

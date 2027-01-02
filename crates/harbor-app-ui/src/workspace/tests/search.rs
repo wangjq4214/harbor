@@ -137,7 +137,7 @@ fn search_status_changes_do_not_resize_input_or_shift_result_and_buttons() {
         assert_eq!(initial.1.size().width, 108.0, "compact fixed result slot");
         assert_eq!(
             initial.0.size().width,
-            (search_panel_rect(&runtime).size().width - 329.0).max(0.0),
+            (search_panel_rect(&runtime).size().width - 327.0).max(0.0),
             "space released by the result slot belongs to the input"
         );
         for _ in 0..3 {
@@ -282,7 +282,7 @@ fn search_overlay_preserves_terminal_geometry_and_uses_equal_icon_controls() {
         assert!(items.iter().any(|item| matches!(&item.primitive,
             Primitive::Quad { rect, paint: harbor_widget::Paint::Solid(color), corner_radii }
                 if panel.contains(rect.min) && rect.size().width < panel.size().width
-                && color.r == 0.0 && color.a > 0.0 && color.a < 0.1 && *corner_radii == [7.0; 4])));
+                && color.r == 0.0 && color.a > 0.0 && color.a < 0.1 && *corner_radii == [crate::appearance::design_system::INPUT_RADIUS; 4])));
         assert!(
             items
                 .iter()
@@ -382,7 +382,7 @@ fn search_buttons_show_transient_glass_without_geometry_cursor_or_command_regres
                     paint: harbor_widget::Paint::Solid(color),
                     corner_radii,
                 } if rect == buttons[0]
-                    && corner_radii == [7.0; 4]
+                    && corner_radii == [crate::appearance::design_system::INPUT_RADIUS; 4]
                     && (color.r - tokens.accent.r).abs() < 1e-4
                     && (color.a - 0.20).abs() < 1e-4
             )
@@ -402,7 +402,7 @@ fn search_buttons_show_transient_glass_without_geometry_cursor_or_command_regres
                 .chain(&delta.modified)
                 .any(|item| matches!(
                     item.primitive, Primitive::Border { rect, width: 1.0, corner_radii: [r, ..], .. }
-                        if rect == buttons[0] && r == 7.0
+                        if rect == buttons[0] && r == crate::appearance::design_system::INPUT_RADIUS
                 ))
         );
         runtime.dispatch(UiEvent::Keyboard(KeyboardEvent::key_down(

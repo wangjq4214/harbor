@@ -214,6 +214,24 @@ const DEFAULT_INPUT_FILL: Color = Color {
     a: 0.07,
 };
 
+/// Named surface, material, and elevation tiers across Harbor chrome and overlays.
+#[allow(dead_code)] // DockedChrome and ToastNotice are consumed by T0002–T0003 migrations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SurfaceTier {
+    /// Flat docked chrome over Windows host Acrylic (ADR 0026 / ADR 0147: 0 outer glass).
+    DockedChrome,
+    /// Elevated floating panel (`CompactFlyout`, `HiddenPopover`, `SearchBar`, `Scratchpad`).
+    FloatingPanel,
+    /// Modal dialog shell (`Confirmation`, `QuickSave`, `Resume`, `Disconnect`, `PaneModal`).
+    ModalDialog,
+    /// Compact floating HUD / status pill (`PaneHoverPill`, maximized pill, corner ghost pills).
+    CompactHud,
+    /// Warning HUD pill (`BROADCAST` persistent indicator).
+    WarningHud,
+    /// Non-modal floating toast / notice (`NotificationCard`).
+    ToastNotice,
+}
+
 /// Shared application material settings. Consumers override only what differs via
 /// struct update syntax; filtering, decoration and clipping stay composed together.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -231,7 +249,91 @@ pub(crate) struct GlassAppearance {
 }
 
 impl GlassAppearance {
-    pub fn for_appearance(appearance: ResolvedAppearance, command_palette_style: bool) -> Self {
+    /// Resolves material, border, radius, and input styling for a named surface tier.
+    pub fn for_tier(tier: SurfaceTier, appearance: ResolvedAppearance) -> Self {
+        match tier {
+            SurfaceTier::DockedChrome => {
+                let tokens = ProductTokens::resolve(appearance);
+                let is_hc = appearance.preset == ResolvedAppearancePreset::HighContrast;
+                Self {
+                    glass_style: None,
+                    radius: BorderRadius::all(0.0).unwrap(),
+                    content_clip: ClipBehavior::AntiAlias,
+                    panel_fill: Paint::Solid(if appearance.opaque_surfaces() {
+                        tokens.surface_opaque_base
+                    } else {
+                        Color::TRANSPARENT
+                    }),
+                    panel_border: if appearance.opaque_surfaces() {
+                        Border::all(
+                            if is_hc {
+                                tokens.border_strong
+                            } else {
+                                tokens.border_subtle
+                            },
+                            if is_hc {
+                                design_system::BORDER_HIGH_CONTRAST
+                            } else {
+                                design_system::BORDER_HAIRLINE
+                            },
+                        )
+                        .expect("valid docked chrome border")
+                    } else {
+                        Border::all(Color::TRANSPARENT, 0.0).unwrap()
+                    },
+                    input_fill: tokens.input_fill,
+                    input_border: tokens.input_border,
+                    input_radius: BorderRadius::all(design_system::INPUT_RADIUS).unwrap(),
+                }
+            }
+            SurfaceTier::FloatingPanel | SurfaceTier::ToastNotice => {
+                Self::build_panel_recipe(appearance, false)
+            }
+            SurfaceTier::ModalDialog => Self::build_panel_recipe(appearance, true),
+            SurfaceTier::CompactHud => {
+                let mut surface = Self::build_panel_recipe(appearance, false);
+                surface.radius = BorderRadius::all(design_system::RADIUS_PILL).unwrap();
+                surface
+            }
+            SurfaceTier::WarningHud => {
+                let tokens = ProductTokens::resolve(appearance);
+                let base = Self::build_panel_recipe(appearance, false);
+                let radius = BorderRadius::all(design_system::RADIUS_PILL).unwrap();
+                if appearance.opaque_surfaces() {
+                    return Self {
+                        glass_style: None,
+                        radius,
+                        panel_fill: Paint::Solid(tokens.surface_elevated),
+                        panel_border: Border::all(
+                            tokens.warning,
+                            if appearance.preset == ResolvedAppearancePreset::HighContrast {
+                                design_system::BORDER_HIGH_CONTRAST
+                            } else {
+                                design_system::BORDER_EMPHASIS
+                            },
+                        )
+                        .expect("valid opaque broadcast pill border"),
+                        ..base
+                    };
+                }
+
+                let is_dark = appearance.preset != ResolvedAppearancePreset::Light;
+                let tint = Color {
+                    a: if is_dark { 0.16 } else { 0.24 },
+                    ..tokens.warning
+                };
+                Self {
+                    radius,
+                    glass_style: Some(GlassStyle::regular().dark(is_dark).tint(Some(tint))),
+                    panel_fill: Paint::Solid(Color::TRANSPARENT),
+                    panel_border: Border::all(Color::TRANSPARENT, 0.0).unwrap(),
+                    ..base
+                }
+            }
+        }
+    }
+
+    fn build_panel_recipe(appearance: ResolvedAppearance, command_palette_style: bool) -> Self {
         let tokens = ProductTokens::resolve(appearance);
         if appearance.opaque_surfaces() {
             let panel_border = Border::all(
@@ -241,9 +343,9 @@ impl GlassAppearance {
                     tokens.border_subtle
                 },
                 if appearance.preset == ResolvedAppearancePreset::HighContrast {
-                    2.0
+                    design_system::BORDER_HIGH_CONTRAST
                 } else {
-                    1.0
+                    design_system::BORDER_HAIRLINE
                 },
             )
             .expect("valid opaque panel border");
@@ -280,7 +382,7 @@ impl GlassAppearance {
                 tokens.input_border
             } else if is_light {
                 Some(
-                    Border::all(tokens.border_subtle, 1.0)
+                    Border::all(tokens.border_subtle, design_system::BORDER_HAIRLINE)
                         .expect("valid light search input border"),
                 )
             } else {
@@ -290,65 +392,41 @@ impl GlassAppearance {
         }
     }
 
-    pub fn broadcast_pill_for(appearance: ResolvedAppearance) -> Self {
-        let tokens = ProductTokens::resolve(appearance);
-        let base = Self::for_appearance(appearance, false);
-        let radius = BorderRadius::all(18.0).unwrap();
-        if appearance.opaque_surfaces() {
-            return Self {
-                glass_style: None,
-                radius,
-                panel_fill: Paint::Solid(tokens.surface_elevated),
-                panel_border: Border::all(
-                    tokens.warning,
-                    if appearance.preset == ResolvedAppearancePreset::HighContrast {
-                        2.0
-                    } else {
-                        1.5
-                    },
-                )
-                .expect("valid opaque broadcast pill border"),
-                ..base
-            };
-        }
-
-        let is_dark = appearance.preset != ResolvedAppearancePreset::Light;
-        let tint = Color {
-            a: if is_dark { 0.16 } else { 0.24 },
-            ..tokens.warning
+    #[cfg(test)]
+    pub fn for_appearance(appearance: ResolvedAppearance, command_palette_style: bool) -> Self {
+        let tier = if command_palette_style {
+            SurfaceTier::ModalDialog
+        } else {
+            SurfaceTier::FloatingPanel
         };
-        Self {
-            radius,
-            glass_style: Some(GlassStyle::regular().dark(is_dark).tint(Some(tint))),
-            panel_fill: Paint::Solid(Color::TRANSPARENT),
-            panel_border: Border::all(Color::TRANSPARENT, 0.0).unwrap(),
-            ..base
-        }
+        Self::for_tier(tier, appearance)
+    }
+
+    pub fn broadcast_pill_for(appearance: ResolvedAppearance) -> Self {
+        Self::for_tier(SurfaceTier::WarningHud, appearance)
     }
 
     /// Liquid-glass surface shared by floating Tab Rail overlays (`CompactFlyout`
     /// and `HiddenPopover`), or opaque solid fallback when disabled.
     pub fn floating_rail_for(appearance: ResolvedAppearance) -> Self {
-        Self::for_appearance(appearance, false)
+        Self::for_tier(SurfaceTier::FloatingPanel, appearance)
     }
 
     /// Liquid-glass surface for per-pane hover pills and the maximized status pill.
     pub fn pane_pill_for(appearance: ResolvedAppearance) -> Self {
-        let mut surface = Self::for_appearance(appearance, false);
-        surface.radius = BorderRadius::all(14.0).unwrap();
-        surface
+        Self::for_tier(SurfaceTier::CompactHud, appearance)
     }
 
     /// Subtle resting translucent top-center glass bar shown on panes in multi-pane tabs.
     pub fn pane_indicator_bar_for(appearance: ResolvedAppearance) -> Self {
-        let mut surface = Self::ghost_pill_for(appearance, 0.85);
+        let mut surface = Self::ghost_hud(appearance, 0.85);
         surface.radius = BorderRadius::all(3.5).unwrap();
         surface
     }
 
     /// Floating corner-pill surface interpolating between active glass and idle ghost.
-    pub fn ghost_pill_for(appearance: ResolvedAppearance, ghost_progress: f32) -> Self {
-        let mut surface = Self::for_appearance(appearance, false);
+    pub fn ghost_hud(appearance: ResolvedAppearance, ghost_progress: f32) -> Self {
+        let mut surface = Self::for_tier(SurfaceTier::FloatingPanel, appearance);
         let ghost = ghost_progress.clamp(0.0, 1.0);
         if appearance.opaque_surfaces() {
             if appearance.preset != ResolvedAppearancePreset::HighContrast && ghost > 0.0 {
@@ -368,6 +446,10 @@ impl GlassAppearance {
             });
         }
         surface
+    }
+
+    pub fn ghost_pill_for(appearance: ResolvedAppearance, ghost_progress: f32) -> Self {
+        Self::ghost_hud(appearance, ghost_progress)
     }
 
     /// Shared Liquid Glass / opaque fallback recipe for hover tooltips.
@@ -540,12 +622,25 @@ pub(crate) fn modal_dialog_with_appearance(
     if let Some(max_height) = max_height {
         overlay = overlay.max_height(max_height);
     }
-    let surface = GlassAppearance::for_appearance(appearance, true);
+    let surface = GlassAppearance::for_tier(SurfaceTier::ModalDialog, appearance);
     harbor_widget::view! {
         overlay.keyed(key.into())
             => surface
                 .glass_panel()
                 .padding_symmetric(design_system::PANEL_PADDING, vertical_padding)
+            => content;
+    }
+}
+
+/// Shared floating popover shell (`GlassPanel` + standard padding).
+#[cfg(test)]
+pub(crate) fn popover_shell(max_width: f32, appearance: ResolvedAppearance, content: View) -> View {
+    let surface = GlassAppearance::for_tier(SurfaceTier::FloatingPanel, appearance);
+    harbor_widget::view! {
+        ConstrainedBox::new().max_width(max_width)
+            => surface
+                .glass_panel()
+                .padding_all(design_system::FIELD_GAP)
             => content;
     }
 }
@@ -793,7 +888,7 @@ mod tests {
                 assert_eq!(
                     pill,
                     GlassAppearance {
-                        radius: BorderRadius::all(14.0).unwrap(),
+                        radius: BorderRadius::all(design_system::RADIUS_PILL).unwrap(),
                         ..base
                     }
                 );
@@ -820,14 +915,20 @@ mod tests {
     fn broadcast_pill_for_enables_blur_in_glass_and_disables_in_opaque() {
         let dark_glass = GlassAppearance::broadcast_pill_for(ResolvedAppearance::default());
         assert!(dark_glass.glass_style.is_some());
-        assert_eq!(dark_glass.radius, BorderRadius::all(18.0).unwrap());
+        assert_eq!(
+            dark_glass.radius,
+            BorderRadius::all(design_system::RADIUS_PILL).unwrap()
+        );
 
         let light_glass = GlassAppearance::broadcast_pill_for(ResolvedAppearance {
             preset: ResolvedAppearancePreset::Light,
             ..ResolvedAppearance::default()
         });
         assert!(light_glass.glass_style.is_some());
-        assert_eq!(light_glass.radius, BorderRadius::all(18.0).unwrap());
+        assert_eq!(
+            light_glass.radius,
+            BorderRadius::all(design_system::RADIUS_PILL).unwrap()
+        );
 
         let opaque = GlassAppearance::broadcast_pill_for(ResolvedAppearance {
             preset: ResolvedAppearancePreset::Dark,

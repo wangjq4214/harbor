@@ -1,7 +1,7 @@
 //! Liquid-glass confirmation overlay for persisted OSC 7577 resume records.
 
 use crate::appearance::{
-    GlassAppearance,
+    GlassAppearance, SurfaceTier,
     design_system::{self as design, ControlRole, ProductTokens, TextRole},
 };
 use harbor_app::command::{AppCommand, AppCommandRequest, ResumeCommand};
@@ -43,7 +43,7 @@ fn resume_row(
         Column::new()
             .shrink_wrap(true)
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .gap(4.0)
+            .gap(design::SPACE_1)
             .expect("valid resume row gap")
             .keyed(format!("resume-row-{row_id}")) => {
             TextLabel::new(record.escaped_command)
@@ -55,10 +55,10 @@ fn resume_row(
             if let Some(warn_text) = warning_label {
                 Row::new()
                     .cross_axis_alignment(CrossAxisAlignment::Center)
-                    .gap(6.0)
+                    .gap(design::ICON_LABEL_GAP)
                     .expect("valid warn row gap") => {
                     Icon::new(LucideIcon::TriangleAlert)
-                        .size(14.0)
+                        .size(design::ICON_SM)
                         .expect("valid warn icon size")
                         .foreground(tokens.warning)
                         .expect("valid warn icon color");
@@ -69,7 +69,7 @@ fn resume_row(
             }
             Row::new()
                 .main_axis_alignment(MainAxisAlignment::End)
-                .gap(8.0) => {
+                .gap(design::SPACE_2) => {
                 Button::text("Discard")
                     .style(row_discard_style)
                     .expect("valid discard button style")
@@ -105,7 +105,7 @@ fn panel(
 ) -> View {
     let dispatcher = ui.dispatcher();
     let tokens = ProductTokens::resolve(resolved_appearance);
-    let glass = GlassAppearance::for_appearance(resolved_appearance, true);
+    let glass = GlassAppearance::for_tier(SurfaceTier::ModalDialog, resolved_appearance);
     let cancel_style = design::control_with_tokens(cx, ControlRole::Secondary, &tokens);
     let confirm_style = design::control_with_tokens(cx, ControlRole::Primary, &tokens);
 
@@ -140,10 +140,10 @@ fn panel(
             => Column::new()
                 .shrink_wrap(true)
                 .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                .gap(10.0) => {
+                .gap(design::FIELD_GAP) => {
                 Row::new()
                     .cross_axis_alignment(CrossAxisAlignment::Center)
-                    .gap(10.0)
+                    .gap(design::FIELD_GAP)
                     .expect("valid resume header gap")
                     .keyed("resume-header") => {
                     Icon::new(LucideIcon::TriangleAlert)
@@ -160,7 +160,7 @@ fn panel(
                     => DecoratedBox::new(glass.input())
                         .clip_behavior(ClipBehavior::None)
                         .keyed("resume-list-frame")
-                    => Padding::all(6.0).expect("valid resume padding")
+                    => Padding::all(design::SPACE_2).expect("valid resume padding")
                     => ScrollView::new()
                         .controller(overlay.scroll_controller())
                         .shrink_wrap(true)
@@ -168,7 +168,7 @@ fn panel(
                     => Column::new()
                         .shrink_wrap(true)
                         .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                        .gap(8.0) => {
+                        .gap(design::SPACE_2) => {
                         for record in records {
                             resume_row(
                                 record,
@@ -182,13 +182,13 @@ fn panel(
                     }
                 Column::new()
                     .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .gap(10.0)
+                    .gap(design::FIELD_GAP)
                     .expect("valid resume footer gap")
                     .keyed("resume-footer") => {
                     Row::new()
                         .wrap(true)
                         .main_axis_alignment(MainAxisAlignment::End)
-                        .gap(10.0) => {
+                        .gap(design::SPACE_2) => {
                         Button::text("Close")
                             .style(cancel_style.clone())
                             .expect("valid close button style")
@@ -229,7 +229,7 @@ fn panel(
         format!("resume-{generation}"),
         640.0,
         Some(520.0),
-        12.0,
+        design::FIELD_GAP,
         resolved_appearance,
         content,
     )
