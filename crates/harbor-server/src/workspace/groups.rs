@@ -134,6 +134,10 @@ impl ServerWorkspace {
                 self.topology.insert_tab_at(tab, group_id, index);
                 Ok(true)
             }
+            GroupActionDto::MoveGroup { group_id, index } => {
+                let mutation = self.topology.move_group(group_id, index)?;
+                Ok(self.apply_topology_mutation(mutation))
+            }
             GroupActionDto::CreateFromTabs {
                 dragged_tab,
                 target_tab,

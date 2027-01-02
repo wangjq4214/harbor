@@ -75,6 +75,10 @@ pub enum GroupActionDto {
         group_id: Option<GroupIdDto>,
         index: Option<usize>,
     },
+    MoveGroup {
+        group_id: GroupIdDto,
+        index: usize,
+    },
     CreateFromTabs {
         dragged_tab: TabIdDto,
         target_tab: TabIdDto,

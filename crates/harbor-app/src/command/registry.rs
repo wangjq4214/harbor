@@ -126,6 +126,7 @@ pub(super) fn availability_policy(command: AppCommand) -> AvailabilityPolicy {
         AppCommand::Group(
             TabGroupCommand::OpenContextMenu { .. }
             | TabGroupCommand::MoveTab { .. }
+            | TabGroupCommand::MoveGroup { .. }
             | TabGroupCommand::CreateFromTabs { .. }
             | TabGroupCommand::CommitEditor
             | TabGroupCommand::ClosePopup

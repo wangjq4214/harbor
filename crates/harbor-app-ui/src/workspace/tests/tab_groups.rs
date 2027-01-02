@@ -1192,3 +1192,224 @@ fn color_tagged_group_header_and_member_tab_accept_clicks() {
         "clicking group member tab inheriting group color tag must activate it"
     );
 }
+
+#[test]
+fn group_drag_reorders_groups_and_preserves_header_interactions() {
+    let ui = WorkspaceUiController::new(Vec::new(), Some(bridge(1)), 1200.0);
+    let g1 = TabGroupId(1);
+    let g2 = TabGroupId(2);
+    let mut pinned = grouped_snapshot(1, None, true, false);
+    pinned.pinned = true;
+    let snapshots = vec![
+        pinned,
+        grouped_snapshot(2, Some(1), false, false),
+        grouped_snapshot(3, Some(1), false, false),
+        grouped_snapshot(4, Some(2), false, false),
+    ];
+    let groups = vec![
+        TabGroupSnapshot {
+            id: g1,
+            name: "Alpha".to_owned(),
+            collapsed: false,
+            persistent: false,
+            default_directory: None,
+            color_tag: None,
+        },
+        TabGroupSnapshot {
+            id: g2,
+            name: "Beta".to_owned(),
+            collapsed: true,
+            persistent: false,
+            default_directory: None,
+            color_tag: None,
+        },
+    ];
+    let rail_order = vec![
+        RailItem::Tab(TabId(1)),
+        RailItem::Group(g1),
+        RailItem::Group(g2),
+    ];
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots,
+        groups,
+        rail_order,
+        active_bridge: Some(bridge(1)),
+        layout: None,
+        live_sessions: &[SessionId(1), SessionId(2), SessionId(3), SessionId(4)],
+        logical_width: 1200.0,
+    });
+
+    let mut rt = mount(ui.clone(), 1200, 720);
+    let pinned_rect = find_keyed_rect(&rt, &format!("terminal-tab-{}", TabId(1)));
+    let g1_header = find_keyed_rect(&rt, &format!("tab-group-header-{g1}"));
+    let g1_tab2 = find_keyed_rect(&rt, &format!("terminal-tab-{}", TabId(2)));
+    let g1_add = find_keyed_rect(&rt, &format!("tab-group-add-{g1}"));
+    let g2_header = find_keyed_rect(&rt, &format!("tab-group-header-{g2}"));
+
+    // 1. Small movement (< 6dp) toggles collapse instead of dragging.
+    let g1_start = rect_point(g1_header, 0.35, 0.5);
+    drag_press(&mut rt, g1_start);
+    drag_move(&mut rt, Point::new(g1_start.x, g1_start.y + 3.0));
+    drag_release(&mut rt, Point::new(g1_start.x, g1_start.y + 3.0));
+    assert!(!ui.tabs().drag().is_dragging());
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].command,
+        AppCommand::Group(TabGroupCommand::ToggleCollapse(Some(g1)))
+    );
+
+    // 2. Dragging from '+' zone does not initiate drag, and clicking '+' dispatches NewInGroup.
+    let add_center = rect_point(g1_add, 0.5, 0.5);
+    drag_press(&mut rt, add_center);
+    drag_move(&mut rt, Point::new(add_center.x, add_center.y + 12.0));
+    assert!(!ui.tabs().drag().is_dragging());
+    drag_release(&mut rt, Point::new(add_center.x, add_center.y + 12.0));
+    assert!(ui.drain_actions().is_empty());
+    click(&mut rt, add_center, PointerButton::Left);
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].command,
+        AppCommand::Tab(TabCommand::NewInGroup(g1))
+    );
+
+    // 3. Right-click on group header opens group context menu.
+    click(
+        &mut rt,
+        rect_point(g2_header, 0.35, 0.5),
+        PointerButton::Right,
+    );
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert!(matches!(
+        actions[0].command,
+        AppCommand::Group(TabGroupCommand::OpenContextMenu { group_id, .. }) if group_id == g2
+    ));
+
+    // 4. Dragging g2 over g1's expanded member tab 2 (upper half of g1 block) targets index 1 with g1 top indicator.
+    drag_press(&mut rt, rect_point(g2_header, 0.35, 0.5));
+    drag_move(&mut rt, rect_point(g1_tab2, 0.35, 0.2));
+    assert!(ui.tabs().drag().is_dragging());
+    let visual = ui.tabs().drag().visual().read().expect("drag visual");
+    assert_eq!(
+        visual.dragged,
+        harbor_app::tab_rail::drag::DraggedRailItem::Group(g2)
+    );
+    assert_eq!(
+        visual.target,
+        harbor_app::tab_rail::drag::TabDropTarget::GroupReorder { index: 1 }
+    );
+    assert_eq!(visual.indicator_y, Some(g1_header.min.y));
+    drag_release(&mut rt, rect_point(g1_tab2, 0.35, 0.2));
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].command,
+        AppCommand::Group(TabGroupCommand::MoveGroup {
+            group_id: g2,
+            index: 1,
+        })
+    );
+
+    // 5. Dragging g2 above pinned ungrouped tab 1 clamps to index 1 (below pinned zone).
+    drag_press(&mut rt, rect_point(g2_header, 0.35, 0.5));
+    drag_move(&mut rt, rect_point(pinned_rect, 0.35, 0.1));
+    assert_eq!(
+        ui.tabs().drag().visual().read().map(|v| v.target),
+        Some(harbor_app::tab_rail::drag::TabDropTarget::GroupReorder { index: 1 })
+    );
+    drag_release(&mut rt, rect_point(pinned_rect, 0.35, 0.1));
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].command,
+        AppCommand::Group(TabGroupCommand::MoveGroup {
+            group_id: g2,
+            index: 1,
+        })
+    );
+
+    // 6. Subsequent click on g2 still toggles collapse cleanly.
+    click(
+        &mut rt,
+        rect_point(g2_header, 0.35, 0.5),
+        PointerButton::Left,
+    );
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].command,
+        AppCommand::Group(TabGroupCommand::ToggleCollapse(Some(g2)))
+    );
+}
+
+#[test]
+fn group_drag_works_in_compact_flyout() {
+    let ui = WorkspaceUiController::new(Vec::new(), Some(bridge(1)), 700.0);
+    let g1 = TabGroupId(1);
+    let g2 = TabGroupId(2);
+    let snapshots = vec![
+        grouped_snapshot(1, Some(1), true, false),
+        grouped_snapshot(2, Some(2), false, false),
+    ];
+    let groups = vec![
+        TabGroupSnapshot {
+            id: g1,
+            name: "Alpha".to_owned(),
+            collapsed: true,
+            persistent: false,
+            default_directory: None,
+            color_tag: None,
+        },
+        TabGroupSnapshot {
+            id: g2,
+            name: "Beta".to_owned(),
+            collapsed: true,
+            persistent: false,
+            default_directory: None,
+            color_tag: None,
+        },
+    ];
+    let rail_order = vec![RailItem::Group(g1), RailItem::Group(g2)];
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots,
+        groups,
+        rail_order,
+        active_bridge: Some(bridge(1)),
+        layout: None,
+        live_sessions: &[SessionId(1), SessionId(2)],
+        logical_width: 700.0,
+    });
+
+    let mut rt = mount(ui.clone(), 700, 600);
+    let t0 = Instant::now();
+    ui.tabs().hover().set_trigger_hovered(true, t0, false);
+    assert_eq!(
+        ui.advance_rail_hover(t0 + Duration::from_millis(150)),
+        (true, None)
+    );
+    rt.update(t0 + Duration::from_millis(150));
+    rt.update(t0 + Duration::from_millis(400));
+
+    let g1_flyout = find_keyed_rect(&rt, &format!("flyout-tab-group-header-{g1}"));
+    let g2_flyout = find_keyed_rect(&rt, &format!("flyout-tab-group-header-{g2}"));
+
+    drag_press(&mut rt, rect_point(g2_flyout, 0.35, 0.5));
+    drag_move(&mut rt, rect_point(g1_flyout, 0.35, 0.2));
+    assert!(ui.tabs().drag().is_dragging());
+    assert_eq!(
+        ui.tabs().drag().visual().read().map(|v| v.target),
+        Some(harbor_app::tab_rail::drag::TabDropTarget::GroupReorder { index: 0 })
+    );
+    drag_release(&mut rt, rect_point(g1_flyout, 0.35, 0.2));
+    let actions = ui.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].command,
+        AppCommand::Group(TabGroupCommand::MoveGroup {
+            group_id: g2,
+            index: 0,
+        })
+    );
+}

@@ -285,6 +285,42 @@ impl WorkspaceTopology {
         self.normalize_tab_order();
     }
 
+    pub(super) fn move_group(
+        &mut self,
+        group_id: GroupIdDto,
+        index: usize,
+    ) -> Result<TopologyMutation> {
+        let _ = self.require_group(group_id)?;
+        let prev_rail = self.rail_order.clone();
+        let prev_persisted_order: Vec<GroupIdDto> = self
+            .groups
+            .iter()
+            .filter(|g| g.persistent)
+            .map(|g| g.id)
+            .collect();
+        self.rail_order
+            .retain(|item| *item != RailItemDto::Group(group_id));
+        let insert_at = index.min(self.rail_order.len());
+        self.rail_order
+            .insert(insert_at, RailItemDto::Group(group_id));
+        self.normalize_tab_order();
+        if self.rail_order == prev_rail {
+            return Ok(TopologyMutation::unchanged());
+        }
+        let next_persisted_order: Vec<GroupIdDto> = self
+            .groups
+            .iter()
+            .filter(|g| g.persistent)
+            .map(|g| g.id)
+            .collect();
+        Ok(TopologyMutation {
+            changed: true,
+            dirty_workspace_state: true,
+            sync_persisted_groups: next_persisted_order != prev_persisted_order,
+            newly_focused_session: None,
+        })
+    }
+
     pub(super) fn set_tab_pinned(&mut self, tab_id: TabIdDto, pinned: bool) -> bool {
         let Some(pos) = self.tabs.iter().position(|t| t.id == tab_id) else {
             return false;

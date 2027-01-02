@@ -19,7 +19,14 @@ pub const TAB_DRAG_THRESHOLD_DP: f32 = 6.0;
 /// Dwell duration over another ungrouped tab's merge zone before switching from reorder to group-merge.
 pub const HOVER_MERGE_DWELL: Duration = Duration::from_millis(350);
 
-/// Resolved drop target for an active vertical rail tab drag.
+/// Identity of the rail item currently being dragged.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DraggedRailItem {
+    Tab(TabId),
+    Group(TabGroupId),
+}
+
+/// Resolved drop target for an active vertical rail tab or group drag.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TabDropTarget {
     UngroupedInsert {
@@ -32,12 +39,15 @@ pub enum TabDropTarget {
     MergeWithTab {
         target_tab: TabId,
     },
+    GroupReorder {
+        index: usize,
+    },
 }
 
 /// Read-only drag overlay state subscribed to by `tab_rail`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TabDragVisual {
-    pub dragged_tab: TabId,
+    pub dragged: DraggedRailItem,
     pub target: TabDropTarget,
     pub indicator_y: Option<f32>,
 }
@@ -52,7 +62,7 @@ struct HoverMergeCandidate {
 #[derive(Clone, Copy, Debug)]
 struct DragSession {
     pointer_id: u64,
-    dragged_tab: TabId,
+    dragged: DraggedRailItem,
     dragged_is_ungrouped: bool,
     origin: Point,
     active: bool,
@@ -120,9 +130,11 @@ impl TabDragController {
             inner
                 .group_header_rects
                 .retain(|id, _| groups.iter().any(|g| g.id == *id));
-            if let Some(session) = inner.session
-                && !snapshots.iter().any(|s| s.id == session.dragged_tab)
-            {
+            let missing_dragged = inner.session.is_some_and(|session| match session.dragged {
+                DraggedRailItem::Tab(tab_id) => !snapshots.iter().any(|s| s.id == tab_id),
+                DraggedRailItem::Group(group_id) => !groups.iter().any(|g| g.id == group_id),
+            });
+            if missing_dragged {
                 inner.session = None;
                 drop(inner);
                 self.set_visual_if_changed(None);
@@ -143,6 +155,23 @@ impl TabDragController {
         None
     }
 
+    /// Returns `(group_id, rect)` for a mounted group header row containing `pos`.
+    pub fn group_header_at_point(
+        &self,
+        pos: Point,
+        state: &TabUiState,
+    ) -> Option<(TabGroupId, Rect)> {
+        let inner = self.inner.lock().ok()?;
+        for group in &state.groups {
+            if let Some(&rect) = inner.group_header_rects.get(&group.id)
+                && rect.contains(pos)
+            {
+                return Some((group.id, rect));
+            }
+        }
+        None
+    }
+
     pub fn begin_press(
         &self,
         pointer_id: u64,
@@ -153,8 +182,23 @@ impl TabDragController {
         if let Ok(mut inner) = self.inner.lock() {
             inner.session = Some(DragSession {
                 pointer_id,
-                dragged_tab: tab_id,
+                dragged: DraggedRailItem::Tab(tab_id),
                 dragged_is_ungrouped: tab_is_ungrouped,
+                origin,
+                active: false,
+                hover_merge: None,
+                visual: None,
+            });
+        }
+        self.set_visual_if_changed(None);
+    }
+
+    pub fn begin_group_press(&self, pointer_id: u64, group_id: TabGroupId, origin: Point) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.session = Some(DragSession {
+                pointer_id,
+                dragged: DraggedRailItem::Group(group_id),
+                dragged_is_ungrouped: false,
                 origin,
                 active: false,
                 hover_merge: None,
@@ -219,7 +263,7 @@ impl TabDragController {
             );
             deadline = eval.dwell_deadline;
             let visual = TabDragVisual {
-                dragged_tab: session.dragged_tab,
+                dragged: session.dragged,
                 target: eval.target,
                 indicator_y: eval.indicator_y,
             };
@@ -247,7 +291,7 @@ impl TabDragController {
             let Some(mut session) = inner.session else {
                 return (false, None);
             };
-            if !session.active {
+            if !session.active || !matches!(session.dragged, DraggedRailItem::Tab(_)) {
                 return (false, None);
             }
             let Some(mut candidate) = session.hover_merge else {
@@ -258,7 +302,7 @@ impl TabDragController {
                 candidate.promoted = true;
                 session.hover_merge = Some(candidate);
                 let visual = TabDragVisual {
-                    dragged_tab: session.dragged_tab,
+                    dragged: session.dragged,
                     target: TabDropTarget::MergeWithTab {
                         target_tab: candidate.target_tab,
                     },
@@ -308,22 +352,37 @@ impl TabDragController {
                     pos,
                     now,
                 );
-                Some(match eval.target {
-                    TabDropTarget::MergeWithTab { target_tab } => TabGroupCommand::CreateFromTabs {
-                        dragged_tab: session.dragged_tab,
-                        target_tab,
+                match session.dragged {
+                    DraggedRailItem::Tab(dragged_tab) => Some(match eval.target {
+                        TabDropTarget::MergeWithTab { target_tab } => {
+                            TabGroupCommand::CreateFromTabs {
+                                dragged_tab,
+                                target_tab,
+                            }
+                        }
+                        TabDropTarget::GroupInsert { group_id, index } => {
+                            TabGroupCommand::MoveTab {
+                                tab_id: dragged_tab,
+                                group_id: Some(group_id),
+                                index,
+                            }
+                        }
+                        TabDropTarget::UngroupedInsert { index } => TabGroupCommand::MoveTab {
+                            tab_id: dragged_tab,
+                            group_id: None,
+                            index: Some(index),
+                        },
+                        TabDropTarget::GroupReorder { .. } => {
+                            unreachable!("tab drag never resolves to GroupReorder")
+                        }
+                    }),
+                    DraggedRailItem::Group(group_id) => match eval.target {
+                        TabDropTarget::GroupReorder { index } => {
+                            Some(TabGroupCommand::MoveGroup { group_id, index })
+                        }
+                        _ => unreachable!("group drag only resolves to GroupReorder"),
                     },
-                    TabDropTarget::GroupInsert { group_id, index } => TabGroupCommand::MoveTab {
-                        tab_id: session.dragged_tab,
-                        group_id: Some(group_id),
-                        index,
-                    },
-                    TabDropTarget::UngroupedInsert { index } => TabGroupCommand::MoveTab {
-                        tab_id: session.dragged_tab,
-                        group_id: None,
-                        index: Some(index),
-                    },
-                })
+                }
             }
         };
         self.set_visual_if_changed(None);
@@ -473,6 +532,104 @@ pub(crate) fn resolve_rail_gap_slot(
     (None, rail_len, bottom_y)
 }
 
+fn evaluate_group_drop_target(
+    tab_rects: &HashMap<TabId, Rect>,
+    group_header_rects: &HashMap<TabGroupId, Rect>,
+    state: &TabUiState,
+    dragged_group: TabGroupId,
+    pos: Point,
+) -> DropEvaluation {
+    let mut rail_index = 0usize;
+    let mut pinned_prefix_len = 0usize;
+    let mut in_pinned_prefix = true;
+    let mut blocks: Vec<(usize, Rect)> = Vec::new();
+
+    for &item in &state.rail_order {
+        if item == RailItem::Group(dragged_group) {
+            continue;
+        }
+        let idx = rail_index;
+        rail_index += 1;
+
+        let is_pinned_ungrouped = match item {
+            RailItem::Tab(tab_id) => state.snapshots.iter().any(|s| s.id == tab_id && s.pinned),
+            RailItem::Group(_) => false,
+        };
+        if in_pinned_prefix && is_pinned_ungrouped {
+            pinned_prefix_len += 1;
+        } else {
+            in_pinned_prefix = false;
+        }
+
+        let block_rect = match item {
+            RailItem::Tab(tab_id) => tab_rects.get(&tab_id).copied(),
+            RailItem::Group(group_id) => {
+                let mut rect = group_header_rects.get(&group_id).copied();
+                let is_collapsed = state
+                    .groups
+                    .iter()
+                    .find(|g| g.id == group_id)
+                    .is_some_and(|g| g.collapsed);
+                if !is_collapsed {
+                    for snap in &state.snapshots {
+                        if snap.group_id != Some(group_id) {
+                            continue;
+                        }
+                        if let Some(&member_rect) = tab_rects.get(&snap.id) {
+                            rect = Some(match rect {
+                                Some(existing) => Rect {
+                                    min: Point::new(
+                                        existing.min.x.min(member_rect.min.x),
+                                        existing.min.y.min(member_rect.min.y),
+                                    ),
+                                    max: Point::new(
+                                        existing.max.x.max(member_rect.max.x),
+                                        existing.max.y.max(member_rect.max.y),
+                                    ),
+                                },
+                                None => member_rect,
+                            });
+                        }
+                    }
+                }
+                rect
+            }
+        };
+
+        if let Some(rect) = block_rect {
+            blocks.push((idx, rect));
+        }
+    }
+
+    let filtered_rail_len = rail_index;
+    let mut last_pinned_max_y = None;
+    let mut last_unpinned_max_y = None;
+
+    for &(idx, rect) in &blocks {
+        if idx < pinned_prefix_len {
+            last_pinned_max_y = Some(rect.max.y);
+            continue;
+        }
+        last_unpinned_max_y = Some(rect.max.y);
+        let mid = (rect.min.y + rect.max.y) * 0.5;
+        if pos.y < mid {
+            return DropEvaluation {
+                target: TabDropTarget::GroupReorder { index: idx },
+                indicator_y: Some(rect.min.y),
+                dwell_deadline: None,
+            };
+        }
+    }
+
+    DropEvaluation {
+        target: TabDropTarget::GroupReorder {
+            index: filtered_rail_len,
+        },
+        indicator_y: last_unpinned_max_y.or(last_pinned_max_y),
+        dwell_deadline: None,
+    }
+}
+
 fn evaluate_drop_target(
     tab_rects: &HashMap<TabId, Rect>,
     group_header_rects: &HashMap<TabGroupId, Rect>,
@@ -481,7 +638,13 @@ fn evaluate_drop_target(
     pos: Point,
     now: Instant,
 ) -> DropEvaluation {
-    let dragged_tab = session.dragged_tab;
+    let dragged_tab = match session.dragged {
+        DraggedRailItem::Tab(tab_id) => tab_id,
+        DraggedRailItem::Group(group_id) => {
+            session.hover_merge = None;
+            return evaluate_group_drop_target(tab_rects, group_header_rects, state, group_id, pos);
+        }
+    };
     let (rows, filtered_rail_len) =
         collect_rail_hit_rows(state, tab_rects, group_header_rects, Some(dragged_tab));
 
@@ -702,6 +865,167 @@ mod tests {
                 target_tab: TabId(2),
             }
         );
+        assert!(drag.visual().read().is_none());
+    }
+
+    fn rect_y(min_y: f32, max_y: f32) -> Rect {
+        Rect {
+            min: Point::new(0.0, min_y),
+            max: Point::new(180.0, max_y),
+        }
+    }
+
+    fn group(id: u64, collapsed: bool) -> TabGroupSnapshot {
+        TabGroupSnapshot {
+            id: TabGroupId(id),
+            name: format!("G{id}"),
+            collapsed,
+            persistent: false,
+            default_directory: None,
+            color_tag: None,
+        }
+    }
+
+    #[test]
+    fn group_drag_threshold_indivisible_block_midpoint_and_pinned_clamping() {
+        let drag = TabDragController::new();
+        let g1 = TabGroupId(1);
+        let g2 = TabGroupId(2);
+        let g3 = TabGroupId(3);
+
+        // Layout:
+        // [0] Pinned ungrouped tab 1:      0..34
+        // [1] Expanded group g1: header   38..68, members tab 2 (72..106), tab 3 (110..144) -> block 38..144, mid=91
+        // [2] Collapsed group g2: header 148..178
+        // [3] Dragged group g3: header   182..212
+        drag.set_tab_rect(TabId(1), rect_y(0.0, 34.0));
+        drag.set_group_header_rect(g1, rect_y(38.0, 68.0));
+        drag.set_tab_rect(TabId(2), rect_y(72.0, 106.0));
+        drag.set_tab_rect(TabId(3), rect_y(110.0, 144.0));
+        drag.set_group_header_rect(g2, rect_y(148.0, 178.0));
+        drag.set_group_header_rect(g3, rect_y(182.0, 212.0));
+
+        let mut pinned_tab = snap(1, None);
+        pinned_tab.pinned = true;
+        let state = TabUiState {
+            snapshots: vec![pinned_tab, snap(2, Some(1)), snap(3, Some(1))],
+            groups: vec![group(1, false), group(2, true), group(3, false)],
+            rail_order: vec![
+                RailItem::Tab(TabId(1)),
+                RailItem::Group(g1),
+                RailItem::Group(g2),
+                RailItem::Group(g3),
+            ],
+            active_bridge: None,
+            layout: None,
+            presentation: RailPresentation::Expanded,
+        };
+
+        let t0 = Instant::now();
+        drag.begin_group_press(1, g3, Point::new(50.0, 197.0));
+        // Below 6 dp threshold does not start drag.
+        assert!(
+            drag.update_move(1, Point::new(50.0, 193.0), &state, t0)
+                .is_none()
+        );
+        assert!(!drag.is_dragging());
+
+        // Drag above pinned tab 1 clamps to pinned_prefix_len (1) and g1's top edge (38.0).
+        assert!(
+            drag.update_move(1, Point::new(50.0, 5.0), &state, t0)
+                .is_none()
+        );
+        assert!(drag.is_dragging());
+        assert_eq!(
+            *drag.visual().read(),
+            Some(TabDragVisual {
+                dragged: DraggedRailItem::Group(g3),
+                target: TabDropTarget::GroupReorder { index: 1 },
+                indicator_y: Some(38.0),
+            })
+        );
+
+        // Hover over upper half of g1's member tab 2 (y=80 < block mid 91) still snaps BEFORE g1.
+        assert!(
+            drag.update_move(1, Point::new(50.0, 80.0), &state, t0)
+                .is_none()
+        );
+        assert_eq!(
+            *drag.visual().read(),
+            Some(TabDragVisual {
+                dragged: DraggedRailItem::Group(g3),
+                target: TabDropTarget::GroupReorder { index: 1 },
+                indicator_y: Some(38.0),
+            })
+        );
+
+        // Hover over lower half of g1's block (y=120 >= mid 91) snaps to index 2 (before g2 at 148.0).
+        assert!(
+            drag.update_move(1, Point::new(50.0, 120.0), &state, t0)
+                .is_none()
+        );
+        assert_eq!(
+            *drag.visual().read(),
+            Some(TabDragVisual {
+                dragged: DraggedRailItem::Group(g3),
+                target: TabDropTarget::GroupReorder { index: 2 },
+                indicator_y: Some(148.0),
+            })
+        );
+
+        // Dwell timer is a no-op during group drags.
+        assert_eq!(
+            drag.advance_dwell(t0 + Duration::from_secs(1)),
+            (false, None)
+        );
+
+        // Release below collapsed g2's midpoint (y=170 >= 163) emits MoveGroup index 3.
+        let cmd = drag
+            .finish_release(1, Point::new(50.0, 170.0), &state, t0)
+            .expect("group move command");
+        assert_eq!(
+            cmd,
+            TabGroupCommand::MoveGroup {
+                group_id: g3,
+                index: 3,
+            }
+        );
+        assert!(drag.visual().read().is_none());
+    }
+
+    #[test]
+    fn group_drag_clamps_after_only_pinned_tabs_and_prunes_when_group_removed() {
+        let drag = TabDragController::new();
+        let g1 = TabGroupId(1);
+        drag.set_tab_rect(TabId(1), rect_y(0.0, 34.0));
+        drag.set_group_header_rect(g1, rect_y(38.0, 68.0));
+
+        let mut pinned_tab = snap(1, None);
+        pinned_tab.pinned = true;
+        let state = TabUiState {
+            snapshots: vec![pinned_tab],
+            groups: vec![group(1, false)],
+            rail_order: vec![RailItem::Tab(TabId(1)), RailItem::Group(g1)],
+            active_bridge: None,
+            layout: None,
+            presentation: RailPresentation::Expanded,
+        };
+
+        let t0 = Instant::now();
+        drag.begin_group_press(1, g1, Point::new(50.0, 50.0));
+        drag.update_move(1, Point::new(50.0, 4.0), &state, t0);
+        assert_eq!(
+            *drag.visual().read(),
+            Some(TabDragVisual {
+                dragged: DraggedRailItem::Group(g1),
+                target: TabDropTarget::GroupReorder { index: 1 },
+                indicator_y: Some(34.0),
+            })
+        );
+
+        // Removing the dragged group cancels the active drag and clears visual state.
+        drag.prune_rects(&state.snapshots, &[]);
+        assert!(!drag.is_dragging());
         assert!(drag.visual().read().is_none());
     }
 }

@@ -36,6 +36,15 @@ pub(super) fn rail_drag_listener(
                     drag.begin_press(0, tab_id, is_ungrouped, origin);
                     return true;
                 }
+                return false;
+            }
+            if let Some((group_id, header_rect)) = drag.group_header_at_point(origin, &state) {
+                let in_add_zone = presentation == RailPresentation::Expanded
+                    && origin.x >= header_rect.max.x - 28.0;
+                if !in_add_zone {
+                    drag.begin_group_press(0, group_id, origin);
+                    return true;
+                }
             }
             false
         })

@@ -255,6 +255,10 @@ pub enum TabGroupCommand {
         group_id: Option<TabGroupId>,
         index: Option<usize>,
     },
+    MoveGroup {
+        group_id: TabGroupId,
+        index: usize,
+    },
     CreateFromTabs {
         dragged_tab: TabId,
         target_tab: TabId,

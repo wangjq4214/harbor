@@ -427,6 +427,10 @@ fn client_and_server_messages_round_trip_all_variants() {
             group_id: None,
             index: None,
         }),
+        ClientMessage::GroupAction(GroupActionDto::MoveGroup {
+            group_id: GroupIdDto(2),
+            index: 0,
+        }),
         ClientMessage::GroupAction(GroupActionDto::CreateFromTabs {
             dragged_tab: TabIdDto(1),
             target_tab: TabIdDto(2),
@@ -587,7 +591,7 @@ fn client_and_server_messages_round_trip_all_variants() {
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::input::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 34);
+    assert_eq!(crate::PROTOCOL_VERSION, 35);
 
     for progress in [
         ProgressState::Hidden,

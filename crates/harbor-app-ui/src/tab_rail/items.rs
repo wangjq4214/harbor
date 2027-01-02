@@ -11,7 +11,7 @@ use harbor_app::{
         CommandStatus, ProgramStatusKind, ProgressState, TabGroupId, TabGroupSnapshot, TabSnapshot,
         format_command_duration,
     },
-    tab_rail::drag::TabDropTarget,
+    tab_rail::drag::{DraggedRailItem, TabDropTarget},
     tab_rail::view::{RailPresentation, TabCommand, TabFocusPolicy},
     workspace::{ResolvedAppearance, ResolvedAppearancePreset},
 };
@@ -76,7 +76,12 @@ pub(super) fn tab_row(
             v.target
                 == Some(harbor_app::pane::drag::PaneDropTarget::MergeIntoTab { target_tab: id })
         });
-    let is_dragged = drag_visual.is_some_and(|v| v.dragged_tab == id);
+    let is_dragged = drag_visual.is_some_and(|v| {
+        v.dragged == DraggedRailItem::Tab(id)
+            || snapshot
+                .group_id
+                .is_some_and(|gid| v.dragged == DraggedRailItem::Group(gid))
+    });
     let mut style = super::rail_style(cx, compact, tokens);
     style.selected.background = Color::TRANSPARENT;
     style.selected.border = Color::TRANSPARENT;
@@ -389,6 +394,7 @@ fn group_header_row(
             }) if group_id == gid
         )
     });
+    let is_dragged = drag_visual.is_some_and(|v| v.dragged == DraggedRailItem::Group(gid));
     let mut style = group_header_style(cx, compact, tokens);
     style.selected.background = Color::TRANSPARENT;
     style.selected.border = Color::TRANSPARENT;
@@ -396,6 +402,9 @@ fn group_header_row(
         style.border_width = design::BORDER_EMPHASIS;
         style.normal.background = design::with_alpha(tokens.accent, 0.16);
         style.normal.border = tokens.accent;
+    } else if is_dragged {
+        style.normal.foreground.a *= 0.55;
+        style.selected.foreground.a *= 0.55;
     }
     let tokens_copy = *tokens;
     let drag_for_obs = controller.drag().clone();
@@ -439,8 +448,12 @@ fn group_header_row(
         } else {
             LucideIcon::ChevronDown
         };
-        let fg = tokens_copy.foreground;
-        let muted = tokens_copy.secondary;
+        let mut fg = tokens_copy.foreground;
+        let mut muted = tokens_copy.secondary;
+        if is_dragged && !is_drop_target {
+            fg.a *= 0.55;
+            muted.a *= 0.55;
+        }
         if compact {
             let initial = compact_group_initial(&name);
             return harbor_widget::view! {

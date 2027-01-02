@@ -7648,3 +7648,142 @@ fn control_ls_and_control_tab_metadata_targeting_normalization_and_group_guard()
     assert_eq!(tab3.color_tag, None);
     assert!(!tab3.pinned);
 }
+
+#[test]
+fn move_group_reorders_groups_clamps_pinned_zone_and_persists() {
+    let (dir, mut ws, _state) = test_workspace_for_persistence(true);
+    let group_state_path = harbor_config::tab_groups_path_in_dir(dir.path(), None);
+
+    let g1 = GroupIdDto(1);
+    let g2 = GroupIdDto(2);
+    let g3 = GroupIdDto(3);
+    ws.topology.groups = vec![
+        ServerTabGroup {
+            id: g1,
+            name: "Alpha".to_owned(),
+            default_directory: None,
+            color_tag: None,
+            collapsed: false,
+            persistent: true,
+        },
+        ServerTabGroup {
+            id: g2,
+            name: "Temp".to_owned(),
+            default_directory: None,
+            color_tag: None,
+            collapsed: true,
+            persistent: false,
+        },
+        ServerTabGroup {
+            id: g3,
+            name: "Beta".to_owned(),
+            default_directory: None,
+            color_tag: None,
+            collapsed: false,
+            persistent: true,
+        },
+    ];
+    for (tid, sid, group, pinned) in [
+        (1u64, 301u64, None, true),
+        (2, 302, None, false),
+        (3, 303, Some(g1), false),
+        (4, 304, Some(g1), false),
+        (5, 305, Some(g2), false),
+        (6, 306, Some(g3), false),
+    ] {
+        let s = SessionIdDto(sid);
+        insert_host_driven_headless_session(&mut ws, s, 12, 40);
+        let mut tab = ServerTab::single(TabIdDto(tid), group, PaneIdDto(tid), s);
+        tab.pinned = pinned;
+        ws.topology.tabs.push(tab);
+    }
+    ws.topology.rail_order = vec![
+        RailItemDto::Tab(TabIdDto(1)),
+        RailItemDto::Tab(TabIdDto(2)),
+        RailItemDto::Group(g1),
+        RailItemDto::Group(g2),
+        RailItemDto::Group(g3),
+    ];
+    ws.topology.active_tab = Some(TabIdDto(1));
+    ws.topology.normalize_tab_order();
+    ws.flush_workspace_state_if_enabled();
+
+    // Moving unknown group fails.
+    assert!(
+        ws.execute_group_action(GroupActionDto::MoveGroup {
+            group_id: GroupIdDto(99),
+            index: 0,
+        })
+        .is_err()
+    );
+
+    // Moving g1 to its current position (index 2) is a no-op and does not dirty workspace state.
+    let changed = ws
+        .execute_group_action(GroupActionDto::MoveGroup {
+            group_id: g1,
+            index: 2,
+        })
+        .unwrap();
+    assert!(!changed);
+    assert!(ws.persistence.deadline().is_none());
+
+    // Moving g3 to index 0 clamps behind pinned ungrouped tab 1 and preserves g1's member order.
+    let changed = ws
+        .execute_group_action(GroupActionDto::MoveGroup {
+            group_id: g3,
+            index: 0,
+        })
+        .unwrap();
+    assert!(changed);
+    assert!(ws.persistence.deadline().is_some());
+    assert_eq!(
+        ws.topology.rail_order,
+        vec![
+            RailItemDto::Tab(TabIdDto(1)),
+            RailItemDto::Group(g3),
+            RailItemDto::Tab(TabIdDto(2)),
+            RailItemDto::Group(g1),
+            RailItemDto::Group(g2),
+        ]
+    );
+    let g1_members: Vec<u64> = ws
+        .topology
+        .tabs
+        .iter()
+        .filter(|t| t.group_id == Some(g1))
+        .map(|t| t.id.0)
+        .collect();
+    assert_eq!(g1_members, vec![3, 4]);
+
+    // Persistent group order in tab-groups.json updates to [g3, g1].
+    let persisted = crate::group_state::load_persisted_groups(&group_state_path);
+    assert_eq!(
+        persisted.iter().map(|g| g.id).collect::<Vec<_>>(),
+        vec![g3, g1]
+    );
+
+    // Moving transient group g2 past ungrouped tab 2 succeeds and preserves persisted order.
+    ws.flush_workspace_state_if_enabled();
+    let changed = ws
+        .execute_group_action(GroupActionDto::MoveGroup {
+            group_id: g2,
+            index: 1,
+        })
+        .unwrap();
+    assert!(changed);
+    assert_eq!(
+        ws.topology.rail_order,
+        vec![
+            RailItemDto::Tab(TabIdDto(1)),
+            RailItemDto::Group(g2),
+            RailItemDto::Group(g3),
+            RailItemDto::Tab(TabIdDto(2)),
+            RailItemDto::Group(g1),
+        ]
+    );
+    let persisted_after = crate::group_state::load_persisted_groups(&group_state_path);
+    assert_eq!(
+        persisted_after.iter().map(|g| g.id).collect::<Vec<_>>(),
+        vec![g3, g1]
+    );
+}

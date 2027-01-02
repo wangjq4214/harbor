@@ -892,6 +892,14 @@ impl RemoteSessionCoordinator {
                     }));
                 CommandEffect::frame()
             }
+            TabGroupCommand::MoveGroup { group_id, index } => {
+                self.ipc
+                    .send(&ClientMessage::GroupAction(GroupActionDto::MoveGroup {
+                        group_id: GroupIdDto(group_id.0),
+                        index,
+                    }));
+                CommandEffect::frame()
+            }
             TabGroupCommand::CreateFromTabs {
                 dragged_tab,
                 target_tab,
