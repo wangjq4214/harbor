@@ -142,6 +142,10 @@ pub(crate) fn render_context_menu(
                 }),
         );
 
+    let tooltip_appearance = crate::appearance::terminal_overlay_appearance(
+        appearance,
+        ui.terminal_palette().background,
+    );
     let swatch_row = crate::tab_popup::render_color_swatch_row(
         cx,
         group.color_tag,
@@ -156,6 +160,7 @@ pub(crate) fn render_context_menu(
         },
         "group-menu-color",
         &tokens,
+        tooltip_appearance,
     );
 
     harbor_widget::view! {

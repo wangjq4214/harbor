@@ -63,7 +63,11 @@ pub(crate) fn terminal_overlay_appearance(
 }
 
 /// Transparent overlay controls share the search panel's hover/press feedback.
-pub(crate) fn glass_icon_button_style(cx: &BuildCx) -> ControlStyle {
+pub(crate) fn glass_icon_button_style(
+    cx: &BuildCx,
+    appearance: ResolvedAppearance,
+) -> ControlStyle {
+    let tokens = ProductTokens::resolve(appearance);
     let mut style = cx.theme().icon_button.clone();
     style.min_height = 32.0;
     style.icon_size = 18.0;
@@ -78,9 +82,15 @@ pub(crate) fn glass_icon_button_style(cx: &BuildCx) -> ControlStyle {
     ] {
         colors.background = Color::TRANSPARENT;
     }
+    style.normal.foreground = tokens.foreground;
     style.normal.foreground.a *= 0.78;
+    style.hovered.foreground = tokens.foreground;
     style.hovered.foreground.a = style.hovered.foreground.a.max(0.92);
+    style.pressed.foreground = tokens.foreground;
     style.pressed.foreground.a *= 0.5;
+    style.selected.foreground = tokens.foreground;
+    style.disabled.foreground = tokens.muted;
+    style.focus_ring = tokens.focus_ring;
     style
 }
 

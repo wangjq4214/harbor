@@ -51,7 +51,7 @@ pub(crate) fn configuration_notification_with_appearance(
                 ..Default::default()
             })
             .expect("valid notification style")
-            .close_button_style(glass_icon_button_style(cx))
+            .close_button_style(glass_icon_button_style(cx, resolved_appearance))
             .expect("valid close style");
         harbor_widget::view! {
             Portal::new()
@@ -245,6 +245,80 @@ mod tests {
                 runtime.input().focused().is_none(),
                 "close never steals focus"
             );
+        }
+    }
+
+    #[test]
+    fn close_button_tracks_resolved_appearance_over_mismatched_ambient_theme() {
+        use harbor_app::workspace::ResolvedAppearancePreset;
+        use harbor_widget::{
+            ext::{Primitive, Viewport},
+            runtime::Runtime,
+        };
+
+        for (ambient_preset, card_preset, expect_dark_ink) in [
+            (
+                ResolvedAppearancePreset::Dark,
+                ResolvedAppearancePreset::Light,
+                true,
+            ),
+            (
+                ResolvedAppearancePreset::Light,
+                ResolvedAppearancePreset::Dark,
+                false,
+            ),
+            (
+                ResolvedAppearancePreset::Light,
+                ResolvedAppearancePreset::HighContrast,
+                false,
+            ),
+        ] {
+            let ambient = design_system::theme_for(
+                &Theme::default(),
+                ResolvedAppearance {
+                    preset: ambient_preset,
+                    ..ResolvedAppearance::default()
+                },
+            );
+            let card_appearance = ResolvedAppearance {
+                preset: card_preset,
+                ..ResolvedAppearance::default()
+            };
+            let mut runtime = Runtime::new();
+            runtime.set_viewport(Viewport::new(800, 400, 1.0));
+            runtime.set_root(
+                ThemeProvider::new(ambient)
+                    .expect("valid ambient theme")
+                    .child(configuration_notification_with_appearance(
+                        "Notice",
+                        "Color check".into(),
+                        0.0,
+                        card_appearance,
+                        || {},
+                    )),
+            );
+            runtime.update(Instant::now());
+            let delta = runtime.pending_delta().unwrap();
+            let close_color = delta
+                .added
+                .iter()
+                .find_map(|item| match item.primitive {
+                    Primitive::Icon {
+                        icon: LucideIcon::X,
+                        color,
+                        ..
+                    } => Some(color),
+                    _ => None,
+                })
+                .expect("notification close icon");
+            let expected_fg = ProductTokens::resolve(card_appearance).foreground;
+            assert!(
+                (close_color.r - expected_fg.r).abs() < 1e-4
+                    && (close_color.g - expected_fg.g).abs() < 1e-4
+                    && (close_color.b - expected_fg.b).abs() < 1e-4,
+                "close icon color {close_color:?} should match card preset {card_preset:?} foreground {expected_fg:?} despite ambient {ambient_preset:?}"
+            );
+            assert_eq!(close_color.r < 0.2, expect_dark_ink);
         }
     }
 }

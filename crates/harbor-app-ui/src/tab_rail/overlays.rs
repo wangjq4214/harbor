@@ -148,6 +148,8 @@ impl Component for CompactFlyoutOverlayView {
         let drag_visual = *controller.drag().visual().read();
         let pane_drag_visual = *self.ui.pane_drag().visual().read();
         let tokens = ProductTokens::resolve(self.appearance);
+        let tooltip_appearance =
+            terminal_overlay_appearance(self.appearance, self.ui.terminal_palette().background);
         let flyout_contents = rail_contents(
             cx,
             &state,
@@ -161,6 +163,7 @@ impl Component for CompactFlyoutOverlayView {
                 pane_drag: self.ui.pane_drag().clone(),
                 dispatcher: self.dispatcher.clone(),
                 tokens: &tokens,
+                tooltip_appearance,
                 highlight,
             },
             overlay_scroll,
@@ -298,6 +301,7 @@ impl Component for HiddenRailView {
                     pane_drag: ui.pane_drag().clone(),
                     dispatcher,
                     tokens: &tokens,
+                    tooltip_appearance: appearance,
                     highlight,
                 },
                 overlay_scroll,
