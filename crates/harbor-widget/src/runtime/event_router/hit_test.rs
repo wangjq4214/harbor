@@ -9,20 +9,42 @@ use crate::layout::{Point, Rect};
 
 impl EventRouter {
     pub(crate) fn tree_has_modal(arena: &FiberArena, fiber: FiberId) -> bool {
-        let Some(fiber) = arena.get(fiber) else {
-            return false;
-        };
-        if fiber
+        Self::active_modal_scope(arena, fiber).is_some()
+    }
+
+    /// Returns the topmost active modal `FocusScope` in paint/hit-test order.
+    ///
+    /// Portals are inspected from topmost (last declared) back to earliest,
+    /// matching `hit_test_walk` and paint order; if no portal contains a modal
+    /// scope, falls back to the ordinary tree rooted at `root`.
+    pub(crate) fn active_modal_scope(arena: &FiberArena, root: FiberId) -> Option<FiberId> {
+        for portal in crate::fiber::portal_roots(arena, root).into_iter().rev() {
+            if let Some(modal) = Self::find_topmost_modal_in_subtree(arena, portal, true) {
+                return Some(modal);
+            }
+        }
+        Self::find_topmost_modal_in_subtree(arena, root, true)
+    }
+
+    fn find_topmost_modal_in_subtree(
+        arena: &FiberArena,
+        fiber: FiberId,
+        is_subtree_root: bool,
+    ) -> Option<FiberId> {
+        let entry = arena.get(fiber)?;
+        if !is_subtree_root && entry.view.as_ref().is_some_and(|view| view.is_portal()) {
+            return None;
+        }
+        for child in entry.children.iter().rev() {
+            if let Some(modal) = Self::find_topmost_modal_in_subtree(arena, *child, false) {
+                return Some(modal);
+            }
+        }
+        entry
             .view
             .as_ref()
             .is_some_and(|view| view.is_modal_scope())
-        {
-            return true;
-        }
-        fiber
-            .children
-            .iter()
-            .any(|child| Self::tree_has_modal(arena, *child))
+            .then_some(fiber)
     }
 
     pub(crate) fn hit_test_walk(
@@ -115,18 +137,6 @@ impl EventRouter {
         }
         path.reverse();
         path
-    }
-
-    pub(super) fn is_modal_block(
-        arena: &FiberArena,
-        ancestor: FiberId,
-        target: Option<FiberId>,
-    ) -> bool {
-        let is_modal = arena
-            .get(ancestor)
-            .and_then(|fiber| fiber.view.as_ref())
-            .is_some_and(|view| view.is_modal_scope());
-        is_modal && !Self::is_descendant_of(arena, target, ancestor)
     }
 
     pub(crate) fn is_descendant_of(

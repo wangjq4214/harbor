@@ -241,12 +241,30 @@ impl EventRouter {
         root: FiberId,
         forward: bool,
     ) -> EventInvalidation {
-        let scope = self
-            .input
-            .focused
-            .and_then(|focused| Self::focus_scope_for(arena, focused))
-            .unwrap_or(root);
-        let next = Self::find_next_focusable(arena, scope, self.input.focused, forward);
+        let active_modal = Self::active_modal_scope(arena, root);
+        let (scope, current) = match active_modal {
+            Some(modal) => {
+                if Self::is_descendant_of(arena, self.input.focused, modal) {
+                    (
+                        self.input
+                            .focused
+                            .and_then(|focused| Self::focus_scope_for(arena, focused))
+                            .unwrap_or(modal),
+                        self.input.focused,
+                    )
+                } else {
+                    (modal, None)
+                }
+            }
+            None => (
+                self.input
+                    .focused
+                    .and_then(|focused| Self::focus_scope_for(arena, focused))
+                    .unwrap_or(root),
+                self.input.focused,
+            ),
+        };
+        let next = Self::find_next_focusable(arena, scope, current, forward);
         self.transition_focus_with_visibility(arena, next, true)
     }
 

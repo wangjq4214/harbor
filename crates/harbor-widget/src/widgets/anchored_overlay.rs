@@ -130,6 +130,7 @@ impl Component for AnchoredOverlay {
             None,
         );
         super::overlay_shell::portal_overlay_shell(
+            false,
             self.barrier,
             self.barrier_color,
             true,

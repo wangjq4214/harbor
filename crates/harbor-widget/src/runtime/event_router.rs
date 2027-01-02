@@ -359,6 +359,7 @@ impl EventRouter {
         let Some(root_id) = root_id else {
             return EventInvalidation::NONE;
         };
+        let active_modal = Self::active_modal_scope(arena, root_id);
 
         let mut hover_inv = EventInvalidation::NONE;
         match event {
@@ -385,15 +386,18 @@ impl EventRouter {
                 modifiers,
                 ..
             }) if !modifiers.ctrl && !modifiers.alt && !modifiers.meta => {
-                let focused_excludes_tab_traversal = self
-                    .input
-                    .focused
-                    .and_then(|focused| arena.get(focused))
-                    .and_then(|fiber| fiber.view.as_ref())
-                    .and_then(|view| view.focus_metadata())
-                    .is_some_and(|metadata| {
-                        metadata.enabled && !metadata.participates_in_tab_traversal
-                    });
+                let focus_inside_modal = active_modal
+                    .is_none_or(|modal| Self::is_descendant_of(arena, self.input.focused, modal));
+                let focused_excludes_tab_traversal = focus_inside_modal
+                    && self
+                        .input
+                        .focused
+                        .and_then(|focused| arena.get(focused))
+                        .and_then(|fiber| fiber.view.as_ref())
+                        .and_then(|view| view.focus_metadata())
+                        .is_some_and(|metadata| {
+                            metadata.enabled && !metadata.participates_in_tab_traversal
+                        });
                 if !focused_excludes_tab_traversal {
                     return self.navigate_focus(arena, root_id, !modifiers.shift);
                 }
@@ -403,48 +407,56 @@ impl EventRouter {
                 modifiers,
                 metadata,
             }) => {
-                let fallback_key = metadata.unshifted_key.map(|unshifted| match *key {
-                    Key::NumpadCharacter(_) => Key::NumpadCharacter(unshifted),
-                    _ => Key::Character(unshifted),
-                });
-                let locally_owned = self
-                    .focused_event_target(arena)
-                    .and_then(|target| arena.get(target))
-                    .and_then(|fiber| fiber.view.as_ref())
-                    .is_some_and(|view| view.owns_editing_key(*key, *modifiers));
-                if !locally_owned
-                    && let Some((source, action)) = self
-                        .find_shortcut(arena, root_id, *key, *modifiers)
-                        .or_else(|| {
-                            if !modifiers.shift {
-                                return None;
-                            }
-                            self.find_shortcut(arena, root_id, fallback_key?, *modifiers)
-                        })
-                {
-                    let outcome = self.invoke_action(arena, source, action.as_ref());
-                    if outcome == Some(crate::widgets::action_handler::ActionOutcome::Consumed) {
-                        let normalized_key = KeyChord::new(*key, Default::default()).key();
-                        let alt_key = fallback_key
-                            .map(|fk| KeyChord::new(fk, Default::default()).key())
-                            .filter(|k| *k != normalized_key);
-                        self.consumed_shortcuts.push(ConsumedShortcut {
-                            key: normalized_key,
-                            alt_key,
-                            action: Some((source, action)),
-                            editor: None,
-                        });
-                        let focus_inv = if self.input.focused.is_some()
-                            && !self.input.focus_visible()
+                let focus_inside_modal = active_modal
+                    .is_none_or(|modal| Self::is_descendant_of(arena, self.input.focused, modal));
+                if focus_inside_modal {
+                    let fallback_key = metadata.unshifted_key.map(|unshifted| match *key {
+                        Key::NumpadCharacter(_) => Key::NumpadCharacter(unshifted),
+                        _ => Key::Character(unshifted),
+                    });
+                    let locally_owned = self
+                        .focused_event_target(arena)
+                        .and_then(|target| arena.get(target))
+                        .and_then(|fiber| fiber.view.as_ref())
+                        .is_some_and(|view| view.owns_editing_key(*key, *modifiers));
+                    if !locally_owned
+                        && let Some((source, action)) = self
+                            .find_shortcut(arena, root_id, *key, *modifiers)
+                            .or_else(|| {
+                                if !modifiers.shift {
+                                    return None;
+                                }
+                                self.find_shortcut(arena, root_id, fallback_key?, *modifiers)
+                            })
+                    {
+                        let outcome = self.invoke_action(arena, source, action.as_ref());
+                        if outcome == Some(crate::widgets::action_handler::ActionOutcome::Consumed)
                         {
-                            self.transition_focus_with_visibility(arena, self.input.focused, true)
-                        } else {
-                            EventInvalidation::NONE
-                        };
-                        let commands_inv = self.finish_event(arena, EventCtx::new());
-                        return EventInvalidation::PAINT
-                            .merged(focus_inv)
-                            .merged(commands_inv);
+                            let normalized_key = KeyChord::new(*key, Default::default()).key();
+                            let alt_key = fallback_key
+                                .map(|fk| KeyChord::new(fk, Default::default()).key())
+                                .filter(|k| *k != normalized_key);
+                            self.consumed_shortcuts.push(ConsumedShortcut {
+                                key: normalized_key,
+                                alt_key,
+                                action: Some((source, action)),
+                                editor: None,
+                            });
+                            let focus_inv =
+                                if self.input.focused.is_some() && !self.input.focus_visible() {
+                                    self.transition_focus_with_visibility(
+                                        arena,
+                                        self.input.focused,
+                                        true,
+                                    )
+                                } else {
+                                    EventInvalidation::NONE
+                                };
+                            let commands_inv = self.finish_event(arena, EventCtx::new());
+                            return EventInvalidation::PAINT
+                                .merged(focus_inv)
+                                .merged(commands_inv);
+                        }
                     }
                 }
             }
@@ -489,30 +501,33 @@ impl EventRouter {
         let ancestors = &path[..path.len().saturating_sub(1)];
         let mut ctx = EventCtx::new();
 
-        'walk: {
-            ctx.set_phase(EventPhase::Capture);
-            for &ancestor_id in ancestors {
-                if Self::is_modal_block(arena, ancestor_id, target)
-                    || Self::invoke_handler(arena, ancestor_id, event, &mut ctx)
+        let blocked_by_modal =
+            active_modal.is_some_and(|modal| !Self::is_descendant_of(arena, target, modal));
+        if !blocked_by_modal {
+            'walk: {
+                ctx.set_phase(EventPhase::Capture);
+                for &ancestor_id in ancestors {
+                    if Self::invoke_handler(arena, ancestor_id, event, &mut ctx)
                         == EventHandled::Handled
+                    {
+                        break 'walk;
+                    }
+                }
+
+                ctx.set_phase(EventPhase::Target);
+                if let Some(target) = target
+                    && Self::invoke_handler(arena, target, event, &mut ctx) == EventHandled::Handled
                 {
                     break 'walk;
                 }
-            }
 
-            ctx.set_phase(EventPhase::Target);
-            if let Some(target) = target
-                && Self::invoke_handler(arena, target, event, &mut ctx) == EventHandled::Handled
-            {
-                break 'walk;
-            }
-
-            ctx.set_phase(EventPhase::Bubble);
-            for &ancestor_id in ancestors.iter().rev() {
-                if Self::invoke_handler(arena, ancestor_id, event, &mut ctx)
-                    == EventHandled::Handled
-                {
-                    break 'walk;
+                ctx.set_phase(EventPhase::Bubble);
+                for &ancestor_id in ancestors.iter().rev() {
+                    if Self::invoke_handler(arena, ancestor_id, event, &mut ctx)
+                        == EventHandled::Handled
+                    {
+                        break 'walk;
+                    }
                 }
             }
         }
@@ -657,8 +672,12 @@ impl EventRouter {
         pointer_id: u64,
         position: Option<Point>,
     ) -> EventInvalidation {
+        let active_modal = Self::active_modal_scope(arena, root);
         let next_path = position
             .and_then(|point| Self::hit_test_walk(arena, root, point))
+            .filter(|target| {
+                active_modal.is_none_or(|modal| Self::is_descendant_of(arena, Some(*target), modal))
+            })
             .map(|target| Self::build_ancestor_path(arena, Some(target)))
             .unwrap_or_default();
         let common = self

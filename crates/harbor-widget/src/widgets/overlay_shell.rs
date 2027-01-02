@@ -2,7 +2,7 @@ use crate::input::event::{Key, Modifiers};
 use crate::scene::primitive::Color;
 use crate::view::View;
 use crate::widgets::{
-    ActionHandler, ActionOutcome, KeyChord, ModalBarrier, Portal, ShortcutMap, Stack,
+    ActionHandler, ActionOutcome, FocusScope, KeyChord, ModalBarrier, Portal, ShortcutMap, Stack,
 };
 use std::rc::Rc;
 
@@ -33,6 +33,7 @@ pub(super) fn wrap_escape_dismiss(
 }
 
 pub(super) fn portal_overlay_shell(
+    modal: bool,
     barrier: bool,
     barrier_color: Color,
     block_scroll: bool,
@@ -49,14 +50,26 @@ pub(super) fn portal_overlay_shell(
         }
         b
     });
+    let body = crate::view! {
+        Stack::new() => {
+            if let Some(barrier) = barrier_view {
+                barrier;
+            }
+            content;
+        }
+    };
+    let body = if modal {
+        crate::view! {
+            FocusScope::new().modal(true) => {
+                body;
+            }
+        }
+    } else {
+        body
+    };
     crate::view! {
         Portal::new() => {
-            Stack::new() => {
-                if let Some(barrier) = barrier_view {
-                    barrier;
-                }
-                content;
-            }
+            body;
         }
     }
 }
