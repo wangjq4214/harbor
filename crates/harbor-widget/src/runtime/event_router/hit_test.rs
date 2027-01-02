@@ -6,6 +6,7 @@ use crate::fiber::{FiberArena, FiberId};
 use crate::input::event::UiEvent;
 use crate::input::event_ctx::{EventCtx, EventHandled};
 use crate::layout::{Point, Rect};
+use crate::scene::VisualTransform;
 
 impl EventRouter {
     pub(crate) fn tree_has_modal(arena: &FiberArena, fiber: FiberId) -> bool {
@@ -87,20 +88,36 @@ impl EventRouter {
     }
 
     fn hit_test_ordinary(arena: &FiberArena, fiber: FiberId, point: Point) -> Option<FiberId> {
+        Self::hit_test_ordinary_with_transform(arena, fiber, point, VisualTransform::IDENTITY)
+    }
+
+    fn hit_test_ordinary_with_transform(
+        arena: &FiberArena,
+        fiber: FiberId,
+        screen_point: Point,
+        current_transform: VisualTransform,
+    ) -> Option<FiberId> {
         let entry = arena.get(fiber)?;
         let rect = entry.layout_rect?;
-        if entry
-            .view
-            .as_ref()
-            .is_some_and(|view| view.ignores_pointer())
-        {
+        let view = entry.view.as_ref();
+        if view.is_some_and(|view| view.ignores_pointer()) {
             return None;
         }
-        if entry
-            .view
-            .as_ref()
+        let next_transform = match view.and_then(|view| view.visual_transform(rect)) {
+            Some(local) if !local.is_identity() => current_transform.compose(local),
+            _ => current_transform,
+        };
+        let local_space_point = if next_transform.is_identity() {
+            Some(screen_point)
+        } else {
+            next_transform.inverse_transform_point(screen_point)
+        };
+        if view
             .and_then(|view| view.descendant_clip(rect))
-            .is_some_and(|clip| clip.behavior() != ClipBehavior::None && !clip.contains(point))
+            .is_some_and(|clip| {
+                clip.behavior() != ClipBehavior::None
+                    && local_space_point.is_none_or(|pt| !clip.contains(pt))
+            })
         {
             return None;
         }
@@ -112,20 +129,47 @@ impl EventRouter {
             {
                 continue;
             }
-            if let Some(hit) = Self::hit_test_ordinary(arena, *child, point) {
+            if let Some(hit) =
+                Self::hit_test_ordinary_with_transform(arena, *child, screen_point, next_transform)
+            {
                 return Some(hit);
             }
         }
-        if !rect.contains(point) {
+        // Invariant: ExternalSurface primitives bypass visual transforms during paint.
+        let is_external = view.is_some_and(|view| view.external_draw_id().is_some());
+        let hit_point = if is_external {
+            screen_point
+        } else {
+            local_space_point?
+        };
+        if !rect.contains(hit_point) {
             return None;
         }
-        let local_point = Point::new(point.x - rect.min.x, point.y - rect.min.y);
+        let local_point = Point::new(hit_point.x - rect.min.x, hit_point.y - rect.min.y);
         let local_rect = Rect::from_min_size(Point::ZERO, rect.size());
-        entry
-            .view
-            .as_ref()
-            .filter(|view| view.hit_test(local_point, local_rect))
+        view.filter(|view| view.hit_test(local_point, local_rect))
             .map(|_| fiber)
+    }
+
+    fn accumulated_visual_transform(arena: &FiberArena, fiber: FiberId) -> VisualTransform {
+        let mut transform = VisualTransform::IDENTITY;
+        let mut current = Some(fiber);
+        while let Some(id) = current {
+            let Some(entry) = arena.get(id) else {
+                break;
+            };
+            if let (Some(view), Some(rect)) = (entry.view.as_ref(), entry.layout_rect)
+                && let Some(local) = view.visual_transform(rect)
+                && !local.is_identity()
+            {
+                transform = local.compose(transform);
+            }
+            if entry.view.as_ref().is_some_and(|view| view.is_portal()) {
+                break;
+            }
+            current = entry.parent;
+        }
+        transform
     }
 
     pub(crate) fn build_ancestor_path(arena: &FiberArena, target: Option<FiberId>) -> Vec<FiberId> {
@@ -171,7 +215,38 @@ impl EventRouter {
         let view = arena.get(fiber).and_then(|fiber| fiber.view.clone());
         if let (Some(view), Some(rect)) = (view, rect) {
             ctx.set_current_fiber(fiber);
-            view.handle_event(event, ctx, rect)
+            if !matches!(event, UiEvent::Pointer(_) | UiEvent::PointerBoundary(_))
+                || view.external_draw_id().is_some()
+            {
+                return view.handle_event(event, ctx, rect);
+            }
+            let transform = Self::accumulated_visual_transform(arena, fiber);
+            if transform.is_identity() {
+                return view.handle_event(event, ctx, rect);
+            }
+            match event {
+                UiEvent::Pointer(pointer) => {
+                    if let Some(inv_pos) = transform.inverse_transform_point(pointer.position) {
+                        let mut transformed = pointer.clone();
+                        transformed.position = inv_pos;
+                        view.handle_event(&UiEvent::Pointer(transformed), ctx, rect)
+                    } else {
+                        view.handle_event(event, ctx, rect)
+                    }
+                }
+                UiEvent::PointerBoundary(boundary) => {
+                    if let Some(pos) = boundary.position
+                        && let Some(inv_pos) = transform.inverse_transform_point(pos)
+                    {
+                        let mut transformed = boundary.clone();
+                        transformed.position = Some(inv_pos);
+                        view.handle_event(&UiEvent::PointerBoundary(transformed), ctx, rect)
+                    } else {
+                        view.handle_event(event, ctx, rect)
+                    }
+                }
+                _ => unreachable!("non-pointer events returned early"),
+            }
         } else {
             EventHandled::Ignored
         }

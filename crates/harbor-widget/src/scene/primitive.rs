@@ -108,6 +108,24 @@ impl VisualTransform {
         )
     }
 
+    /// Applies the inverse visual transform to a logical point.
+    ///
+    /// Returns `Some(p)` unchanged on the identity fast path, and `None` if the
+    /// transform is non-invertible (non-finite components, non-positive scales,
+    /// or non-finite result).
+    #[inline]
+    pub(crate) fn inverse_transform_point(&self, p: Point) -> Option<Point> {
+        if self.is_identity() {
+            return Some(p);
+        }
+        if self.validate().is_err() || !p.x.is_finite() || !p.y.is_finite() {
+            return None;
+        }
+        let x = self.origin.x + (p.x - self.origin.x - self.translate_x) / self.scale_x;
+        let y = self.origin.y + (p.y - self.origin.y - self.translate_y) / self.scale_y;
+        (x.is_finite() && y.is_finite()).then_some(Point::new(x, y))
+    }
+
     /// Transforms a logical rectangle. Returns `rect` unchanged on the identity fast path.
     #[inline]
     pub fn transform_rect(&self, rect: Rect) -> Rect {

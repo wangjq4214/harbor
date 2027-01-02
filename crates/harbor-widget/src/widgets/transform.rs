@@ -10,7 +10,8 @@ use crate::{
 ///
 /// `Transform` deforms descendant primitives (`Quad`, `Border`, `Icon`, `Text`,
 /// `BackdropFilter::glass`, `GlassGroup`, `ProgressiveBlur`) together during GPU
-/// encoding without altering layout geometry or hit-testing bounds.
+/// encoding without altering layout geometry. Hit-testing and pointer event delivery
+/// apply the inverse transform so interactive children match their rendered bounds.
 ///
 /// When `scale == (1.0, 1.0)` and `translate == (0.0, 0.0)` ([`VisualTransform::is_identity`]),
 /// renderers execute a zero-resampling fast path so resting UI text and icons stay pixel-exact.
@@ -525,5 +526,295 @@ mod tests {
             }
         }
         assert!(saw_external && saw_content && saw_lens);
+    }
+
+    #[test]
+    fn visual_transform_inverse_round_trip_and_non_invertible() {
+        let p = Point::new(37.5, -12.25);
+        assert_eq!(
+            VisualTransform::IDENTITY.inverse_transform_point(p),
+            Some(p)
+        );
+
+        let single = VisualTransform::new(Point::new(40.0, 20.0), 1.5, 0.8, 10.0, -5.0).unwrap();
+        let round_trip = single
+            .inverse_transform_point(single.transform_point(p))
+            .unwrap();
+        assert!((round_trip.x - p.x).abs() < 1e-4);
+        assert!((round_trip.y - p.y).abs() < 1e-4);
+
+        let inner = VisualTransform::new(Point::new(12.0, 8.0), 1.2, 1.4, -3.0, 6.0).unwrap();
+        let composed = single.compose(inner);
+        let composed_rt = composed
+            .inverse_transform_point(composed.transform_point(p))
+            .unwrap();
+        assert!((composed_rt.x - p.x).abs() < 1e-4);
+        assert!((composed_rt.y - p.y).abs() < 1e-4);
+
+        // Non-invertible transforms and non-finite inputs return None.
+        let invalid_cases = [
+            VisualTransform {
+                origin: Point::ZERO,
+                scale_x: 0.0,
+                scale_y: 1.0,
+                translate_x: 0.0,
+                translate_y: 0.0,
+            },
+            VisualTransform {
+                origin: Point::ZERO,
+                scale_x: 1.0,
+                scale_y: -1.0,
+                translate_x: 0.0,
+                translate_y: 0.0,
+            },
+            VisualTransform {
+                origin: Point::new(f32::NAN, 0.0),
+                scale_x: 2.0,
+                scale_y: 2.0,
+                translate_x: 0.0,
+                translate_y: 0.0,
+            },
+            VisualTransform {
+                origin: Point::ZERO,
+                scale_x: f32::INFINITY,
+                scale_y: 1.0,
+                translate_x: 0.0,
+                translate_y: 0.0,
+            },
+        ];
+        for tf in invalid_cases {
+            assert_eq!(tf.inverse_transform_point(p), None);
+        }
+        assert_eq!(
+            single.inverse_transform_point(Point::new(f32::NAN, 0.0)),
+            None
+        );
+        assert_eq!(
+            single.inverse_transform_point(Point::new(0.0, f32::INFINITY)),
+            None
+        );
+    }
+
+    fn dispatch_click(rt: &mut Runtime, position: Point) {
+        use crate::input::event::{PointerButton, PointerEvent, PointerPhase, UiEvent};
+        let _ = rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            position,
+            PointerPhase::Down,
+            PointerButton::Left,
+            1,
+        )));
+        let _ = rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            position,
+            PointerPhase::Up,
+            PointerButton::Left,
+            1,
+        )));
+    }
+
+    #[test]
+    fn translated_transform_hit_tests_and_delivers_inverse_coordinates() {
+        use crate::input::event::{PointerButton, PointerEvent, PointerPhase, UiEvent};
+        use crate::input::event_ctx::EventHandled;
+        use crate::widgets::pointer_listener::PointerListener;
+        use std::cell::Cell;
+
+        let clicks = Rc::new(Cell::new(0u32));
+        let received: Rc<RefCell<Vec<(Point, Rect)>>> = Rc::new(RefCell::new(Vec::new()));
+        let clicks_cb = Rc::clone(&clicks);
+        let received_cb = Rc::clone(&received);
+
+        let root = Padding::trbl(10.0, 0.0, 0.0, 20.0).unwrap().child(
+            Transform::translate(100.0, 50.0).unwrap().child(
+                PointerListener::new()
+                    .on_pointer(move |event, _ctx, rect| {
+                        received_cb.borrow_mut().push((event.position, rect));
+                        if event.phase == PointerPhase::Down {
+                            clicks_cb.set(clicks_cb.get() + 1);
+                            EventHandled::Handled
+                        } else {
+                            EventHandled::Ignored
+                        }
+                    })
+                    .child(SizedBox::new(Size::new(60.0, 30.0)).unwrap()),
+            ),
+        );
+
+        let mut rt = Runtime::new();
+        rt.set_viewport(crate::renderer::Viewport::new(400, 200, 1.0));
+        rt.set_root(root);
+        rt.update(Instant::now());
+
+        // Layout rect is [20..80, 10..40]; rendered rect is [120..180, 60..90].
+        dispatch_click(&mut rt, Point::new(50.0, 25.0));
+        assert_eq!(clicks.get(), 0, "untransformed bounds must miss");
+        assert!(received.borrow().is_empty());
+
+        let _ = rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            Point::new(140.0, 75.0),
+            PointerPhase::Down,
+            PointerButton::Left,
+            1,
+        )));
+        assert_eq!(clicks.get(), 1, "translated visual bounds must hit");
+        let calls = received.borrow();
+        assert_eq!(calls.len(), 1);
+        let (pos, rect) = calls[0];
+        assert_eq!(
+            rect,
+            Rect::from_min_size(Point::new(20.0, 10.0), Size::new(60.0, 30.0))
+        );
+        assert!((pos.x - 40.0).abs() < 1e-4);
+        assert!((pos.y - 25.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn scaled_transform_hit_tests_match_visual_bounds() {
+        use crate::input::event::PointerPhase;
+        use crate::input::event_ctx::EventHandled;
+        use crate::widgets::pointer_listener::PointerListener;
+        use std::cell::Cell;
+
+        let make_rt = |scale_x: f32, scale_y: f32, clicks: Rc<Cell<u32>>| {
+            let root = Padding::trbl(20.0, 0.0, 0.0, 20.0).unwrap().child(
+                Transform::scale_xy(scale_x, scale_y).unwrap().child(
+                    PointerListener::new()
+                        .on_pointer(move |event, _ctx, _rect| {
+                            if event.phase == PointerPhase::Down {
+                                clicks.set(clicks.get() + 1);
+                                EventHandled::Handled
+                            } else {
+                                EventHandled::Ignored
+                            }
+                        })
+                        .child(SizedBox::new(Size::new(100.0, 40.0)).unwrap()),
+                ),
+            );
+            let mut rt = Runtime::new();
+            rt.set_viewport(crate::renderer::Viewport::new(400, 200, 1.0));
+            rt.set_root(root);
+            rt.update(Instant::now());
+            rt
+        };
+
+        // Shrunk 0.5x around center (70, 40): layout [20..120, 20..60] -> visual [45..95, 30..50].
+        let shrunk_clicks = Rc::new(Cell::new(0u32));
+        let mut shrunk_rt = make_rt(0.5, 0.5, Rc::clone(&shrunk_clicks));
+        dispatch_click(&mut shrunk_rt, Point::new(25.0, 25.0));
+        assert_eq!(
+            shrunk_clicks.get(),
+            0,
+            "point outside shrunk bounds must miss"
+        );
+        dispatch_click(&mut shrunk_rt, Point::new(70.0, 40.0));
+        assert_eq!(shrunk_clicks.get(), 1, "center of shrunk bounds must hit");
+
+        // Enlarged (2.0x, 1.5x) around center (70, 40): layout [20..120, 20..60] -> visual [-30..170, 10..70].
+        let enlarged_clicks = Rc::new(Cell::new(0u32));
+        let mut enlarged_rt = make_rt(2.0, 1.5, Rc::clone(&enlarged_clicks));
+        dispatch_click(&mut enlarged_rt, Point::new(150.0, 65.0));
+        assert_eq!(
+            enlarged_clicks.get(),
+            1,
+            "point outside layout rect but inside enlarged visual bounds must hit"
+        );
+        dispatch_click(&mut enlarged_rt, Point::new(180.0, 65.0));
+        assert_eq!(
+            enlarged_clicks.get(),
+            1,
+            "point outside enlarged bounds must miss"
+        );
+    }
+
+    #[test]
+    fn nested_transforms_compose_inverse_hit_testing() {
+        use crate::input::event::PointerPhase;
+        use crate::input::event_ctx::EventHandled;
+        use crate::widgets::pointer_listener::PointerListener;
+        use std::cell::Cell;
+
+        let clicks = Rc::new(Cell::new(0u32));
+        let clicks_cb = Rc::clone(&clicks);
+
+        // Layout rect of child: [0..40, 0..20], center (20, 10).
+        // Inner scale (2.0, 2.0) around (20, 10) -> [-20..60, -10..30].
+        // Outer translate (100.0, 50.0) -> [80..160, 40..80].
+        let root = Padding::trbl(0.0, 0.0, 0.0, 0.0).unwrap().child(
+            Transform::translate(100.0, 50.0).unwrap().child(
+                Transform::scale_xy(2.0, 2.0).unwrap().child(
+                    PointerListener::new()
+                        .on_pointer(move |event, _ctx, _rect| {
+                            if event.phase == PointerPhase::Down {
+                                clicks_cb.set(clicks_cb.get() + 1);
+                                EventHandled::Handled
+                            } else {
+                                EventHandled::Ignored
+                            }
+                        })
+                        .child(SizedBox::new(Size::new(40.0, 20.0)).unwrap()),
+                ),
+            ),
+        );
+
+        let mut rt = Runtime::new();
+        rt.set_viewport(crate::renderer::Viewport::new(400, 200, 1.0));
+        rt.set_root(root);
+        rt.update(Instant::now());
+
+        // Untransformed position misses.
+        dispatch_click(&mut rt, Point::new(20.0, 10.0));
+        assert_eq!(clicks.get(), 0);
+
+        // Translate-only hits [100..140, 50..70]; check point that requires both scale and translate.
+        dispatch_click(&mut rt, Point::new(150.0, 75.0));
+        assert_eq!(clicks.get(), 1, "composed visual bounds must hit");
+
+        // Outside composed bounds misses.
+        dispatch_click(&mut rt, Point::new(165.0, 75.0));
+        assert_eq!(clicks.get(), 1);
+    }
+
+    #[test]
+    fn external_surface_bypasses_ancestor_transform_during_hit_test_and_delivery() {
+        use crate::input::event::UiEvent;
+        use crate::input::event_ctx::EventHandled;
+        use std::sync::Arc;
+
+        let received: Rc<RefCell<Vec<Point>>> = Rc::new(RefCell::new(Vec::new()));
+        let received_cb = Rc::clone(&received);
+
+        #[allow(clippy::arc_with_non_send_sync)]
+        let root = Padding::trbl(10.0, 0.0, 0.0, 20.0).unwrap().child(
+            SizedBox::new(Size::new(60.0, 30.0)).unwrap().child(
+                Transform::translate(120.0, 60.0).unwrap().child(
+                    ExternalSurface::new(77).on_input(Arc::new(move |event, _ctx| {
+                        if let UiEvent::Pointer(p) = event {
+                            received_cb.borrow_mut().push(p.position);
+                        }
+                        EventHandled::Handled
+                    })),
+                ),
+            ),
+        );
+
+        let mut rt = Runtime::new();
+        rt.set_viewport(crate::renderer::Viewport::new(400, 200, 1.0));
+        rt.set_root(root);
+        rt.update(Instant::now());
+
+        // Translated visual bounds [140..200, 70..100] must miss ExternalSurface.
+        dispatch_click(&mut rt, Point::new(160.0, 85.0));
+        assert!(
+            received.borrow().is_empty(),
+            "ExternalSurface must bypass ancestor transform during hit-testing"
+        );
+
+        // Untransformed layout rect [20..80, 10..40] must hit and receive raw screen coordinates.
+        dispatch_click(&mut rt, Point::new(45.0, 25.0));
+        let pts = received.borrow();
+        assert!(
+            !pts.is_empty(),
+            "untransformed ExternalSurface rect must hit"
+        );
+        assert_eq!(pts[0], Point::new(45.0, 25.0));
     }
 }
