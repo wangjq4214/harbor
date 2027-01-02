@@ -1633,7 +1633,7 @@ fn compact_hover_expand_flyout_respects_dwell_zero_reflow_and_dismissal() {
     controller.tabs().hover().set_overlay_hovered(
         false,
         t3,
-        controller.is_group_context_menu_open(),
+        controller.should_hold_rail_overlay_open(),
     );
     assert_eq!(
         controller.advance_rail_hover(t3 + Duration::from_secs(1)),
