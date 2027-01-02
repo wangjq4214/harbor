@@ -381,8 +381,12 @@ impl ServerState {
             }
             ClientMessage::SetWindowFocused(focused) => {
                 self.client_window_focused = focused;
-                if focused && self.workspace.clear_active_pane_attention() {
-                    self.broadcast_topology_or_close(true, false);
+                if focused {
+                    let mut changed = self.workspace.clear_active_pane_attention();
+                    changed |= self.workspace.clear_active_tab_pending_status();
+                    if changed {
+                        self.broadcast_topology_or_close(true, false);
+                    }
                 }
             }
             ClientMessage::NextAttentionPane => {

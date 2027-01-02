@@ -170,6 +170,8 @@ pub struct TabSnapshot {
     pub command_duration_ms: Option<u64>,
     pub progress: ProgressState,
     pub program_status: Option<ProgramStatusKind>,
+    pub pending_command_status: Option<CommandStatus>,
+    pub pending_program_status: Option<ProgramStatusKind>,
     pub needs_attention: bool,
     pub unread: bool,
     pub draw_id: ExternalDrawId,

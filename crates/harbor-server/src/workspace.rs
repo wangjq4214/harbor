@@ -306,6 +306,8 @@ struct ServerSession {
     command_duration_ms: Option<u64>,
     progress: ProgressState,
     program_status: Option<ProgramStatusKind>,
+    pending_command_status: Option<CommandStatus>,
+    pending_program_status: Option<ProgramStatusKind>,
     needs_attention: bool,
     unread: bool,
     size: TerminalSize,
@@ -334,9 +336,21 @@ impl ServerSession {
         self.exit_state = Some(PaneExitStateDto { exit_code });
         self.progress = ProgressState::Hidden;
         self.program_status = None;
+        self.pending_program_status = None;
         self.pending_resize_retry = None;
         self.resize_retry_attempts = 0;
         self.terminal.retire_session();
+    }
+
+    pub(super) fn clear_pending_status(&mut self) -> bool {
+        let mut changed = false;
+        if self.pending_command_status.take().is_some() {
+            changed = true;
+        }
+        if self.pending_program_status.take().is_some() {
+            changed = true;
+        }
+        changed
     }
 
     pub(super) fn clear_attention(&mut self) -> bool {
@@ -377,6 +391,7 @@ impl ServerSession {
         if self.program_status.take().is_some() {
             changed = true;
         }
+        changed |= self.clear_pending_status();
         if self.needs_attention {
             self.needs_attention = false;
             changed = true;
@@ -474,6 +489,11 @@ impl ServerWorkspace {
             && let Some(session) = self.sessions.get_mut(&sid)
         {
             session.clear_attention();
+        }
+        if mutation.newly_focused_session.is_some()
+            && let Some(active_tab) = self.topology.active_tab
+        {
+            self.clear_tab_pending_status(active_tab);
         }
         if mutation.sync_persisted_groups {
             self.sync_persisted_groups();

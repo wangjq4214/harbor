@@ -233,6 +233,8 @@ fn client_and_server_messages_round_trip_all_variants() {
             command_duration_ms: Some(1_250),
             progress: ProgressState::Paused(Some(60)),
             program_status: Some(ProgramStatusKind::Error),
+            pending_command_status: Some(CommandStatus::Finished(Some(0))),
+            pending_program_status: Some(ProgramStatusKind::Error),
             needs_attention: true,
             broadcast_input: true,
             tree: PaneNodeDto::Split {
@@ -591,7 +593,7 @@ fn client_and_server_messages_round_trip_all_variants() {
 fn protocol_v5_round_trips_rich_keyboard_kitty_image_sync_and_shell_workflows() {
     use harbor_terminal::input::{TerminalKeyLocation, TerminalKeyMetadata};
 
-    assert_eq!(crate::PROTOCOL_VERSION, 35);
+    assert_eq!(crate::PROTOCOL_VERSION, 36);
 
     for progress in [
         ProgressState::Hidden,

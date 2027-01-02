@@ -133,6 +133,10 @@ fn named_pipe_full_duplex_roundtrip_for_all_protocol_categories() {
                 command_duration_ms: None,
                 progress: harbor_terminal::events::ProgressState::Normal(Some(42)),
                 program_status: Some(harbor_terminal::events::ProgramStatusKind::WaitingInput),
+                pending_command_status: None,
+                pending_program_status: Some(
+                    harbor_terminal::events::ProgramStatusKind::WaitingInput,
+                ),
                 needs_attention: true,
                 broadcast_input: false,
                 tree: PaneNodeDto::Leaf {

@@ -463,6 +463,8 @@ mod tests {
             command_duration_ms: None,
             progress: crate::tab_model::ProgressState::Hidden,
             program_status: None,
+            pending_command_status: None,
+            pending_program_status: None,
             needs_attention: false,
             unread: false,
             draw_id: ExternalDrawId::new(id),

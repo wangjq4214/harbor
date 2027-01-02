@@ -40,6 +40,8 @@ pub(super) struct TabStatusSummary {
     pub(super) command_duration_ms: Option<u64>,
     pub(super) progress: ProgressState,
     pub(super) program_status: Option<ProgramStatusKind>,
+    pub(super) pending_command_status: Option<harbor_terminal::events::CommandStatus>,
+    pub(super) pending_program_status: Option<ProgramStatusKind>,
 }
 
 impl ServerWorkspace {
@@ -121,12 +123,22 @@ impl ServerWorkspace {
             .map(|s| s.progress)
             .unwrap_or(ProgressState::Hidden);
         let mut program_status = None;
+        let mut pending_command_status = None;
+        let mut pending_program_status = None;
         let mut needs_attention = false;
         let mut unread = false;
         for pane in &tab.panes {
             if let Some(session) = self.sessions.get(&pane.session_id) {
                 program_status =
                     ProgramStatusKind::merge_active(program_status, session.program_status);
+                pending_command_status = harbor_terminal::events::CommandStatus::merge_active(
+                    pending_command_status,
+                    session.pending_command_status,
+                );
+                pending_program_status = ProgramStatusKind::merge_active(
+                    pending_program_status,
+                    session.pending_program_status,
+                );
                 needs_attention |= session.needs_attention;
                 unread |= session.unread;
             }
@@ -139,6 +151,8 @@ impl ServerWorkspace {
             command_duration_ms,
             progress,
             program_status,
+            pending_command_status,
+            pending_program_status,
         }
     }
 
@@ -219,6 +233,7 @@ impl ServerWorkspace {
                         session.unread = false;
                         changed = true;
                     }
+                    changed |= session.clear_pending_status();
                     if pane.id == focused_pane {
                         changed |= session.clear_attention();
                     }
@@ -226,6 +241,25 @@ impl ServerWorkspace {
             }
         }
         changed
+    }
+
+    pub(super) fn clear_tab_pending_status(&mut self, tab_id: TabIdDto) -> bool {
+        let mut changed = false;
+        if let Some(tab) = self.topology.tabs.iter().find(|t| t.id == tab_id) {
+            for pane in &tab.panes {
+                if let Some(session) = self.sessions.get_mut(&pane.session_id) {
+                    changed |= session.clear_pending_status();
+                }
+            }
+        }
+        changed
+    }
+
+    pub fn clear_active_tab_pending_status(&mut self) -> bool {
+        let Some(active_tab) = self.topology.active_tab else {
+            return false;
+        };
+        self.clear_tab_pending_status(active_tab)
     }
 
     pub fn clear_active_pane_attention(&mut self) -> bool {
@@ -452,6 +486,8 @@ impl ServerWorkspace {
                     command_duration_ms: summary.command_duration_ms,
                     progress: summary.progress,
                     program_status: summary.program_status,
+                    pending_command_status: summary.pending_command_status,
+                    pending_program_status: summary.pending_program_status,
                     needs_attention: summary.needs_attention,
                     broadcast_input: tab.broadcast_input,
                     tree: tab.tree.to_dto(

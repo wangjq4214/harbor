@@ -25,6 +25,21 @@ struct GroupRollup {
     rolled_program_status: Option<ProgramStatusKind>,
 }
 
+fn badge_program_status(snapshot: &TabSnapshot) -> Option<ProgramStatusKind> {
+    snapshot.pending_program_status.filter(|k| {
+        matches!(
+            k,
+            ProgramStatusKind::WaitingInput | ProgramStatusKind::Error
+        )
+    })
+}
+
+fn badge_command_status(snapshot: &TabSnapshot) -> Option<CommandStatus> {
+    snapshot
+        .pending_command_status
+        .filter(|s| matches!(s, CommandStatus::Finished(_)))
+}
+
 fn status_dot(size: f32, color: Color) -> Icon {
     Icon::new(LucideIcon::Dot)
         .size(size)
@@ -62,6 +77,8 @@ pub(super) fn tab_row(
     let program_status = snapshot
         .program_status
         .filter(|k| *k != ProgramStatusKind::Idle);
+    let pending_command_status = badge_command_status(snapshot);
+    let pending_program_status = badge_program_status(snapshot);
     let progress = snapshot.progress;
     let icon = if unread {
         LucideIcon::Dot
@@ -164,11 +181,11 @@ pub(super) fn tab_row(
                                     => status_dot(12.0, tokens_copy.accent)
                                         .keyed(format!("{key_prefix}tab-attention-{id}"));
                             }
-                            if let Some(kind) = program_status {
+                            if let Some(kind) = pending_program_status {
                                 Padding::trbl(12.0, 0.0, 0.0, 12.0)
                                     => status_dot(10.0, program_status_color(kind, &tokens_copy))
                                         .keyed(format!("{key_prefix}tab-program-status-{id}"));
-                            } else if let Some(status) = command_status {
+                            } else if let Some(status) = pending_command_status {
                                 Padding::trbl(12.0, 0.0, 0.0, 12.0)
                                     => status_dot(10.0, command_status_color(status, color, &tokens_copy));
                             }
@@ -222,10 +239,10 @@ pub(super) fn tab_row(
                                     maximized_tab_badge(&tokens_copy)
                                         .keyed(format!("{key_prefix}tab-maximized-indicator-{id}"));
                                 }
-                                if let Some(kind) = program_status {
+                                if let Some(kind) = pending_program_status {
                                     program_status_badge(kind, &tokens_copy)
                                         .keyed(format!("{key_prefix}tab-program-status-{id}"));
-                                } else if let Some(status) = command_status {
+                                } else if let Some(status) = pending_command_status {
                                     command_status_badge(status, color, &tokens_copy);
                                 }
                             }
@@ -628,14 +645,14 @@ fn compact_group_initial(name: &str) -> String {
 fn roll_up_program_status(members: &[&TabSnapshot]) -> Option<ProgramStatusKind> {
     let mut rolled = None;
     for member in members {
-        rolled = ProgramStatusKind::merge_active(rolled, member.program_status);
+        rolled = ProgramStatusKind::merge_active(rolled, badge_program_status(member));
     }
     rolled
 }
 
 fn roll_up_command_status(members: &[&TabSnapshot]) -> Option<CommandStatus> {
     members.iter().fold(None, |acc, m| {
-        CommandStatus::merge_active(acc, m.command_status)
+        CommandStatus::merge_active(acc, badge_command_status(m))
     })
 }
 

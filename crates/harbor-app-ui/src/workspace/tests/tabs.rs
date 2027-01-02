@@ -1313,29 +1313,47 @@ fn shell_workflow_shortcuts_gate_on_alt_screen_and_confirmation_overlay() {
 }
 
 #[test]
-fn tab_rail_exit_status_badge_is_hidden_without_osc133_and_shows_running_zero_and_nonzero() {
-    use harbor_app::tab_model::CommandStatus;
+fn tab_rail_status_badge_is_silent_for_running_and_cleared_tabs_and_shows_pending_outcomes() {
+    use harbor_app::tab_model::{CommandStatus, ProgramStatusKind};
 
     let mut none_snap = snapshot(1, true, false);
     none_snap.title = "T1".into();
     none_snap.command_status = None;
+    none_snap.pending_command_status = None;
 
     let mut running_snap = snapshot(2, false, false);
     running_snap.title = "T2".into();
     running_snap.command_status = Some(CommandStatus::Running);
+    running_snap.program_status = Some(ProgramStatusKind::Running);
+    running_snap.pending_command_status = Some(CommandStatus::Running);
+    running_snap.pending_program_status = Some(ProgramStatusKind::Running);
 
     let mut ok_snap = snapshot(3, false, false);
     ok_snap.title = "T3".into();
     ok_snap.command_status = Some(CommandStatus::Finished(Some(0)));
+    ok_snap.pending_command_status = Some(CommandStatus::Finished(Some(0)));
 
     let mut fail_snap = snapshot(4, false, false);
     fail_snap.title = "T4".into();
     fail_snap.command_status = Some(CommandStatus::Finished(Some(2)));
+    fail_snap.pending_command_status = Some(CommandStatus::Finished(Some(2)));
 
-    let ui = controller(1000.0, vec![none_snap, running_snap, ok_snap, fail_snap], 1);
+    // Cleared tab retains raw command_status/program_status (for tooltips) with pending_* = None.
+    let mut cleared_snap = snapshot(5, false, false);
+    cleared_snap.title = "T5".into();
+    cleared_snap.command_status = Some(CommandStatus::Finished(Some(2)));
+    cleared_snap.program_status = Some(ProgramStatusKind::Error);
+    cleared_snap.pending_command_status = None;
+    cleared_snap.pending_program_status = None;
+
+    let ui = controller(
+        1000.0,
+        vec![none_snap, running_snap, ok_snap, fail_snap, cleared_snap],
+        1,
+    );
     let mut rt = mount(ui, 1000, 500);
     let rows = tab_rows(&rt);
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.len(), 5);
 
     let delta = rt.pending_delta().unwrap();
     let items: Vec<_> = delta.added.iter().chain(&delta.modified).collect();
@@ -1375,17 +1393,69 @@ fn tab_rail_exit_status_badge_is_hidden_without_osc133_and_shows_running_zero_an
     assert!(!row_has_badge_icon(rows[0], LucideIcon::Check));
     assert!(!row_has_badge_icon(rows[0], LucideIcon::X));
 
-    // Row 1 (Running): shows Ellipsis icon, no badge text.
+    // Row 1 (Running): silent — no Ellipsis or running badge even if raw/pending Running is set.
     assert_eq!(row_texts(rows[1]), vec!["T2".to_owned()]);
-    assert!(row_has_badge_icon(rows[1], LucideIcon::Ellipsis));
+    assert!(!row_has_badge_icon(rows[1], LucideIcon::Ellipsis));
+    assert!(!row_has_badge_icon(rows[1], LucideIcon::Check));
+    assert!(!row_has_badge_icon(rows[1], LucideIcon::X));
 
-    // Row 2 (Finished(Some(0))): shows Check icon, no badge text.
+    // Row 2 (pending Finished(Some(0))): shows Check icon, no badge text.
     assert_eq!(row_texts(rows[2]), vec!["T3".to_owned()]);
     assert!(row_has_badge_icon(rows[2], LucideIcon::Check));
 
-    // Row 3 (Finished(Some(2))): shows X icon, no exit-code text.
+    // Row 3 (pending Finished(Some(2))): shows X icon, no exit-code text.
     assert_eq!(row_texts(rows[3]), vec!["T4".to_owned()]);
     assert!(row_has_badge_icon(rows[3], LucideIcon::X));
+
+    // Row 4 (cleared raw Finished(2) + Error): no badge icon once pending_* is cleared.
+    assert_eq!(row_texts(rows[4]), vec!["T5".to_owned()]);
+    assert!(!row_has_badge_icon(rows[4], LucideIcon::Check));
+    assert!(!row_has_badge_icon(rows[4], LucideIcon::X));
+    assert!(!row_has_badge_icon(rows[4], LucideIcon::TriangleAlert));
+
+    // Compact mode: running & cleared rows emit no status dot; pending alert/outcome rows do.
+    let mut c_run = snapshot(11, false, false);
+    c_run.command_status = Some(CommandStatus::Running);
+    c_run.program_status = Some(ProgramStatusKind::Running);
+    let mut c_cleared = snapshot(12, false, false);
+    c_cleared.command_status = Some(CommandStatus::Finished(Some(2)));
+    c_cleared.program_status = Some(ProgramStatusKind::Error);
+    let mut c_pending = snapshot(13, false, false);
+    c_pending.pending_program_status = Some(ProgramStatusKind::WaitingInput);
+    let compact_ui = controller(899.0, vec![c_run, c_cleared, c_pending], 11);
+    let compact_rt = mount(compact_ui, 899, 500);
+    let has_keyed = |runtime: &Runtime, key: &str| -> bool {
+        fiber_ids(runtime).into_iter().any(|id| {
+            runtime
+                .arena()
+                .get(id)
+                .and_then(|f| f.key())
+                .is_some_and(|k| k.text() == key)
+        })
+    };
+    assert!(!has_keyed(&compact_rt, "tab-program-status-11"));
+    assert!(!has_keyed(&compact_rt, "tab-program-status-12"));
+    assert!(has_keyed(&compact_rt, "tab-program-status-13"));
+    let c_rows = tab_rows(&compact_rt);
+    let c_delta = compact_rt.pending_delta().unwrap();
+    let c_items: Vec<_> = c_delta.added.iter().chain(&c_delta.modified).collect();
+    let row_has_10dp_dot = |row: FiberId| -> bool {
+        let rect = compact_rt.arena().get(row).unwrap().layout_rect().unwrap();
+        c_items.iter().any(|item| match &item.primitive {
+            Primitive::Icon {
+                icon: LucideIcon::Dot,
+                rect: icon_rect,
+                ..
+            } => {
+                icon_rect.size() == harbor_widget::layout::Size::new(10.0, 10.0)
+                    && rect.contains(icon_rect.min)
+            }
+            _ => false,
+        })
+    };
+    assert!(!row_has_10dp_dot(c_rows[0]));
+    assert!(!row_has_10dp_dot(c_rows[1]));
+    assert!(row_has_10dp_dot(c_rows[2]));
 
     // Confirm no terminal-row wgpu render changes were introduced; only UI primitives painted.
     let _ = &mut rt;

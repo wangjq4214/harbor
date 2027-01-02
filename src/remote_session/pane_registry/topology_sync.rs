@@ -324,6 +324,8 @@ impl RemotePaneRegistry {
                 command_duration_ms: tab.command_duration_ms,
                 progress: tab.progress,
                 program_status: tab.program_status,
+                pending_command_status: tab.pending_command_status,
+                pending_program_status: tab.pending_program_status,
                 needs_attention: tab.needs_attention,
                 unread: tab.unread,
                 draw_id,

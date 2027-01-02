@@ -186,6 +186,8 @@ pub struct TabSummaryDto {
     pub command_duration_ms: Option<u64>,
     pub progress: ProgressState,
     pub program_status: Option<ProgramStatusKind>,
+    pub pending_command_status: Option<CommandStatus>,
+    pub pending_program_status: Option<ProgramStatusKind>,
     pub needs_attention: bool,
     /// Whether input is broadcast across all panes in this tab.
     pub broadcast_input: bool,

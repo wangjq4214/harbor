@@ -1011,12 +1011,16 @@ fn tab_rail_osc7501_precedence_osc133_fallback_progress_and_non_focus_stealing_n
     let mut t1 = grouped_snapshot(1, Some(1), true, false);
     t1.command_status = Some(CommandStatus::Finished(Some(0)));
     t1.program_status = Some(ProgramStatusKind::WaitingInput);
+    t1.pending_command_status = Some(CommandStatus::Finished(Some(0)));
+    t1.pending_program_status = Some(ProgramStatusKind::WaitingInput);
     t1.progress = ProgressState::Normal(Some(50));
     t1.needs_attention = true;
 
     let mut t2 = grouped_snapshot(2, Some(1), false, false);
     t2.command_status = Some(CommandStatus::Finished(Some(1)));
     t2.program_status = Some(ProgramStatusKind::Error);
+    t2.pending_command_status = Some(CommandStatus::Finished(Some(1)));
+    t2.pending_program_status = Some(ProgramStatusKind::Error);
     t2.progress = ProgressState::Hidden;
 
     let groups = vec![TabGroupSnapshot {
@@ -1094,11 +1098,51 @@ fn tab_rail_osc7501_precedence_osc133_fallback_progress_and_non_focus_stealing_n
     assert!(has_keyed(&rt, "tab-group-program-status-1"));
     assert!(has_keyed(&rt, "tab-group-attention-1"));
 
-    // Returning OSC 7501 to Idle/None and progress to Hidden clears them so OSC 133 fallback remains.
+    // Returning OSC 7501 to Idle/None and clearing pending badges stops them from bubbling up to
+    // the collapsed group header while raw command_status stays intact for tooltips.
     t1.program_status = Some(ProgramStatusKind::Idle);
+    t1.pending_program_status = None;
+    t1.pending_command_status = None;
     t1.progress = ProgressState::Hidden;
     t1.needs_attention = false;
     t2.program_status = None;
+    t2.pending_program_status = None;
+    t2.pending_command_status = None;
+    let collapsed_after_clear = vec![TabGroupSnapshot {
+        id: TabGroupId(1),
+        name: "Agents".to_owned(),
+        default_directory: None,
+        color_tag: None,
+        collapsed: true,
+        persistent: false,
+    }];
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![t1.clone(), t2.clone()],
+        groups: collapsed_after_clear,
+        rail_order: rail_order.clone(),
+        active_bridge: Some(bridge(1)),
+        layout: None,
+        live_sessions: &[SessionId(1), SessionId(2)],
+        logical_width: 1200.0,
+    });
+    rt.update(Instant::now());
+    assert!(!has_keyed(&rt, "tab-group-program-status-1"));
+    assert!(!has_keyed(&rt, "tab-group-attention-1"));
+    let cleared_group_delta = rt.pending_delta().unwrap();
+    let cleared_group_items: Vec<_> = cleared_group_delta
+        .added
+        .iter()
+        .chain(&cleared_group_delta.modified)
+        .collect();
+    assert!(!cleared_group_items.iter().any(|item| matches!(
+        item.primitive,
+        Primitive::Icon {
+            icon: LucideIcon::X | LucideIcon::Check | LucideIcon::Ellipsis,
+            rect,
+            ..
+        } if rect.size() == harbor_widget::layout::Size::new(12.0, 12.0)
+    )));
+
     ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
         snapshots: vec![t1, t2],
         groups,

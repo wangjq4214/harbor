@@ -62,6 +62,8 @@ fn snapshot(id: u64, active: bool, unread: bool) -> TabSnapshot {
         command_duration_ms: None,
         progress: harbor_app::tab_model::ProgressState::Hidden,
         program_status: None,
+        pending_command_status: None,
+        pending_program_status: None,
         needs_attention: false,
         active,
         pane_count: 1,

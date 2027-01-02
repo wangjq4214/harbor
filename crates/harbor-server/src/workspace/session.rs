@@ -268,6 +268,8 @@ impl ServerWorkspace {
                 command_duration_ms: None,
                 progress: ProgressState::Hidden,
                 program_status: None,
+                pending_command_status: None,
+                pending_program_status: None,
                 needs_attention: false,
                 unread: false,
                 size,
@@ -415,6 +417,7 @@ impl ServerWorkspace {
                 .is_some_and(|tab| tab.panes.iter().any(|p| p.session_id == session_id));
         let is_focused_pane =
             !is_scratchpad && self.topology.active_session_id() == Some(session_id);
+        let tab_actively_viewed = client_attached && client_window_focused && is_active_tab;
         let pane_actively_viewed = client_attached && client_window_focused && is_focused_pane;
         let osc52_policy = self.settings.clipboard.osc52_write;
 
@@ -528,6 +531,18 @@ impl ServerWorkspace {
                         session.program_status = next;
                         topology_changed = true;
                     }
+                    let next_pending = match status.kind {
+                        ProgramStatusKind::WaitingInput | ProgramStatusKind::Error
+                            if !tab_actively_viewed =>
+                        {
+                            Some(status.kind)
+                        }
+                        _ => None,
+                    };
+                    if session.pending_program_status != next_pending {
+                        session.pending_program_status = next_pending;
+                        topology_changed = true;
+                    }
                     if matches!(
                         status.kind,
                         ProgramStatusKind::WaitingInput | ProgramStatusKind::Error
@@ -554,6 +569,9 @@ impl ServerWorkspace {
                 }
                 TerminalOutputEvent::ProgramStatusReset => {
                     if session.program_status.take().is_some() {
+                        topology_changed = true;
+                    }
+                    if session.pending_program_status.take().is_some() {
                         topology_changed = true;
                     }
                 }
@@ -592,9 +610,34 @@ impl ServerWorkspace {
                         self.resume.remove_pid(session_id, pid);
                     }
                 },
-                TerminalOutputEvent::ShellIntegration(_) => {}
+                TerminalOutputEvent::ShellIntegration(marker) => {
+                    if !session.terminal.is_alt_screen() {
+                        match marker {
+                            harbor_terminal::events::ShellIntegrationMarker::CommandFinished(
+                                code,
+                            ) => {
+                                let next_pending =
+                                    (!tab_actively_viewed).then_some(CommandStatus::Finished(code));
+                                if session.pending_command_status != next_pending {
+                                    session.pending_command_status = next_pending;
+                                    topology_changed = true;
+                                }
+                            }
+                            harbor_terminal::events::ShellIntegrationMarker::CommandExecuted => {
+                                if session.pending_command_status.take().is_some() {
+                                    topology_changed = true;
+                                }
+                            }
+                            harbor_terminal::events::ShellIntegrationMarker::PromptStart
+                            | harbor_terminal::events::ShellIntegrationMarker::PromptEnd => {}
+                        }
+                    }
+                }
                 TerminalOutputEvent::ShellIntegrationReset => {
                     session.project_recognition = Default::default();
+                    if session.pending_command_status.take().is_some() {
+                        topology_changed = true;
+                    }
                 }
                 TerminalOutputEvent::Osc777Extension(payload) => {
                     if payload.starts_with(b"harbor;") {

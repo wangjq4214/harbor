@@ -42,6 +42,8 @@ fn test_workspace_with_headless_session() -> (ServerWorkspace, SessionIdDto) {
             command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
+            pending_command_status: None,
+            pending_program_status: None,
             needs_attention: false,
             unread: false,
             size: TerminalSize { rows: 8, cols: 20 },
@@ -893,6 +895,8 @@ fn add_headless_tab(
             command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
+            pending_command_status: None,
+            pending_program_status: None,
             needs_attention: false,
             unread: false,
             size: TerminalSize { rows: 8, cols: 20 },
@@ -1981,6 +1985,8 @@ fn workspace_with_tree(tree: PaneTree, focused: PaneIdDto) -> ServerWorkspace {
                 command_duration_ms: None,
                 progress: harbor_terminal::events::ProgressState::Hidden,
                 program_status: None,
+                pending_command_status: None,
+                pending_program_status: None,
                 needs_attention: false,
                 unread: false,
                 size: TerminalSize { rows: 8, cols: 20 },
@@ -2566,6 +2572,8 @@ fn insert_io_session(ws: &mut ServerWorkspace, sid: SessionIdDto, writer: Shared
             command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
+            pending_command_status: None,
+            pending_program_status: None,
             needs_attention: false,
             unread: false,
             size: TerminalSize { rows: 8, cols: 20 },
@@ -2838,6 +2846,8 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
                 command_duration_ms: None,
                 progress: harbor_terminal::events::ProgressState::Hidden,
                 program_status: None,
+                pending_command_status: None,
+                pending_program_status: None,
                 needs_attention: false,
                 unread: false,
                 size: TerminalSize { rows: 8, cols: 20 },
@@ -3291,6 +3301,8 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
             command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
+            pending_command_status: None,
+            pending_program_status: None,
             needs_attention: false,
             unread: false,
             size: TerminalSize { rows: 8, cols: 20 },
@@ -3331,6 +3343,8 @@ fn pane_drag_swap_dock_detach_and_merge_preserve_sessions_ratios_and_safety() {
             command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
+            pending_command_status: None,
+            pending_program_status: None,
             needs_attention: false,
             unread: false,
             size: TerminalSize { rows: 8, cols: 20 },
@@ -3524,6 +3538,8 @@ fn multi_pane_severity_rollup_and_next_attention_pane_expands_collapsed_groups()
             command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: Some(ProgramStatusKind::Error),
+            pending_command_status: None,
+            pending_program_status: Some(ProgramStatusKind::Error),
             needs_attention: true,
             unread: false,
             size: TerminalSize { rows: 8, cols: 20 },
@@ -3630,6 +3646,8 @@ fn cooperative_multi_pane_search_orders_wraps_scrolls_and_expands_collapsed_grou
             command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
+            pending_command_status: None,
+            pending_program_status: None,
             needs_attention: false,
             unread: false,
             size: TerminalSize { rows: 4, cols: 24 },
@@ -5267,6 +5285,8 @@ fn control_ls_excludes_scratchpad_and_reports_preorder_panes_and_focus_expands_g
             command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
+            pending_command_status: None,
+            pending_program_status: None,
             needs_attention: true,
             unread: true,
             size: TerminalSize { rows: 8, cols: 20 },
@@ -5313,6 +5333,8 @@ fn control_ls_excludes_scratchpad_and_reports_preorder_panes_and_focus_expands_g
             command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
+            pending_command_status: None,
+            pending_program_status: None,
             needs_attention: false,
             unread: false,
             size: TerminalSize { rows: 8, cols: 20 },
@@ -5431,6 +5453,8 @@ fn project_metadata_tracks_osc777_extensions_per_session_and_respects_reset_sema
             command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
+            pending_command_status: None,
+            pending_program_status: None,
             needs_attention: false,
             unread: false,
             size: TerminalSize { rows: 8, cols: 20 },
@@ -5541,6 +5565,8 @@ fn insert_host_driven_headless_session(
             command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
+            pending_command_status: None,
+            pending_program_status: None,
             needs_attention: false,
             unread: false,
             size: TerminalSize { rows, cols },
@@ -6071,6 +6097,8 @@ fn apply_layout_preset_topology_invariants_and_gating() {
                 command_duration_ms: None,
                 progress: harbor_terminal::events::ProgressState::Hidden,
                 program_status: None,
+                pending_command_status: None,
+                pending_program_status: None,
                 needs_attention: false,
                 unread: false,
                 size: TerminalSize { rows: 8, cols: 20 },
@@ -6236,6 +6264,8 @@ fn apply_settings_propagates_cursor_baseline_while_preserving_decscusr_override(
             command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
+            pending_command_status: None,
+            pending_program_status: None,
             needs_attention: false,
             unread: false,
             size: TerminalSize { rows: 8, cols: 20 },
@@ -6485,6 +6515,8 @@ fn broadcast_input_isolates_backpressured_pane_and_keeps_session_alive() {
             command_duration_ms: None,
             progress: harbor_terminal::events::ProgressState::Hidden,
             program_status: None,
+            pending_command_status: None,
+            pending_program_status: None,
             needs_attention: false,
             unread: false,
             size: TerminalSize { rows: 8, cols: 20 },
@@ -7786,4 +7818,209 @@ fn move_group_reorders_groups_clamps_pinned_zone_and_persists() {
         persisted_after.iter().map(|g| g.id).collect::<Vec<_>>(),
         vec![g3, g1]
     );
+}
+
+#[test]
+fn pending_tab_status_badges_arm_in_background_or_unfocused_and_clear_on_view() {
+    let mut ws = test_workspace();
+    let (tab1, s1) = add_headless_tab(&mut ws, None);
+    let (tab2, s2) = add_headless_tab(&mut ws, None);
+    ws.topology.active_tab = Some(tab1);
+    let now = Instant::now();
+
+    // 1. Running states never arm pending badges, and CommandExecuted clears stale pending completion.
+    ws.sessions
+        .get_mut(&s2)
+        .unwrap()
+        .terminal
+        .put_bytes(b"\x1b]133;C\x07\x1b]7501;running\x07");
+    ws.drain_session_output(s2, true, true, now);
+    assert_eq!(ws.sessions[&s2].pending_command_status, None);
+    assert_eq!(ws.sessions[&s2].pending_program_status, None);
+    assert_eq!(
+        ws.sessions[&s2].command_status,
+        Some(CommandStatus::Running)
+    );
+    assert_eq!(
+        ws.sessions[&s2].program_status,
+        Some(ProgramStatusKind::Running)
+    );
+
+    // 2. Background tab completion (0, nonzero, None) and alerts (WaitingInput, Error) arm pending_*.
+    ws.sessions
+        .get_mut(&s2)
+        .unwrap()
+        .terminal
+        .put_bytes(b"\x1b]133;D;0\x07\x1b]7501;waiting_input\x07");
+    let out = ws.drain_session_output(s2, true, true, now);
+    assert!(out.topology_changed);
+    assert_eq!(
+        ws.sessions[&s2].pending_command_status,
+        Some(CommandStatus::Finished(Some(0)))
+    );
+    assert_eq!(
+        ws.sessions[&s2].pending_program_status,
+        Some(ProgramStatusKind::WaitingInput)
+    );
+
+    // New command execution clears pending_command_status; Running clears pending_program_status.
+    ws.sessions
+        .get_mut(&s2)
+        .unwrap()
+        .terminal
+        .put_bytes(b"\x1b]133;C\x07\x1b]7501;running\x07");
+    let out = ws.drain_session_output(s2, true, true, now);
+    assert!(out.topology_changed);
+    assert_eq!(ws.sessions[&s2].pending_command_status, None);
+    assert_eq!(ws.sessions[&s2].pending_program_status, None);
+
+    // Nonzero completion and Error alert arm again.
+    ws.sessions
+        .get_mut(&s2)
+        .unwrap()
+        .terminal
+        .put_bytes(b"\x1b]133;D;2\x07\x1b]7501;error\x07");
+    ws.drain_session_output(s2, true, true, now);
+    assert_eq!(
+        ws.sessions[&s2].pending_command_status,
+        Some(CommandStatus::Finished(Some(2)))
+    );
+    assert_eq!(
+        ws.sessions[&s2].pending_program_status,
+        Some(ProgramStatusKind::Error)
+    );
+
+    // 3. Activating tab2 clears pending badges while keeping raw status for tooltips & harbor ctl ls.
+    assert!(ws.activate_tab(tab2));
+    assert_eq!(ws.sessions[&s2].pending_command_status, None);
+    assert_eq!(ws.sessions[&s2].pending_program_status, None);
+    assert_eq!(
+        ws.sessions[&s2].command_status,
+        Some(CommandStatus::Finished(Some(2)))
+    );
+    assert_eq!(
+        ws.sessions[&s2].program_status,
+        Some(ProgramStatusKind::Error)
+    );
+    let ctl = ws.control_ls();
+    let ctl_tab2 = ctl.tabs.iter().find(|t| t.id == tab2).unwrap();
+    assert_eq!(
+        ctl_tab2.panes[0].command_status,
+        Some(CommandStatus::Finished(Some(2)))
+    );
+    assert_eq!(
+        ctl_tab2.panes[0].program_status,
+        Some(ProgramStatusKind::Error)
+    );
+
+    // Switching away does not re-arm already acknowledged badges.
+    assert!(ws.activate_tab(tab1));
+    assert_eq!(ws.sessions[&s2].pending_command_status, None);
+    assert_eq!(ws.sessions[&s2].pending_program_status, None);
+
+    // 4. Consecutive identical completion in background re-arms pending_command_status.
+    ws.sessions
+        .get_mut(&s2)
+        .unwrap()
+        .terminal
+        .put_bytes(b"\x1b]133;D;0\x07");
+    ws.drain_session_output(s2, true, true, now);
+    assert_eq!(
+        ws.sessions[&s2].pending_command_status,
+        Some(CommandStatus::Finished(Some(0)))
+    );
+    assert!(ws.activate_tab(tab2));
+    assert_eq!(ws.sessions[&s2].pending_command_status, None);
+    assert!(ws.activate_tab(tab1));
+    ws.sessions
+        .get_mut(&s2)
+        .unwrap()
+        .terminal
+        .put_bytes(b"\x1b]133;D;0\x07");
+    let out = ws.drain_session_output(s2, true, true, now);
+    assert!(out.topology_changed);
+    assert_eq!(
+        ws.sessions[&s2].pending_command_status,
+        Some(CommandStatus::Finished(Some(0)))
+    );
+
+    // 5. Active tab while window is focused stays silent; raw status still updates.
+    ws.sessions
+        .get_mut(&s1)
+        .unwrap()
+        .terminal
+        .put_bytes(b"\x1b]133;D;0\x07\x1b]7501;waiting_input\x07");
+    ws.drain_session_output(s1, true, true, now);
+    assert_eq!(ws.sessions[&s1].pending_command_status, None);
+    assert_eq!(ws.sessions[&s1].pending_program_status, None);
+    assert_eq!(
+        ws.sessions[&s1].command_status,
+        Some(CommandStatus::Finished(Some(0)))
+    );
+    assert_eq!(
+        ws.sessions[&s1].program_status,
+        Some(ProgramStatusKind::WaitingInput)
+    );
+
+    // 6. Active tab while window is unfocused or detached DOES arm pending badges,
+    // and clear_active_tab_pending_status() clears them on focus gain.
+    ws.sessions
+        .get_mut(&s1)
+        .unwrap()
+        .terminal
+        .put_bytes(b"\x1b]133;D\x07\x1b]7501;error\x07");
+    let out = ws.drain_session_output(s1, true, false, now);
+    assert!(out.topology_changed);
+    assert_eq!(
+        ws.sessions[&s1].pending_command_status,
+        Some(CommandStatus::Finished(None))
+    );
+    assert_eq!(
+        ws.sessions[&s1].pending_program_status,
+        Some(ProgramStatusKind::Error)
+    );
+    assert!(ws.clear_active_tab_pending_status());
+    assert_eq!(ws.sessions[&s1].pending_command_status, None);
+    assert_eq!(ws.sessions[&s1].pending_program_status, None);
+    assert!(!ws.clear_active_tab_pending_status());
+
+    // Detached client also arms active tab.
+    ws.sessions
+        .get_mut(&s1)
+        .unwrap()
+        .terminal
+        .put_bytes(b"\x1b]133;D;3\x07");
+    ws.drain_session_output(s1, false, false, now);
+    assert_eq!(
+        ws.sessions[&s1].pending_command_status,
+        Some(CommandStatus::Finished(Some(3)))
+    );
+
+    // 7. Closing active tab clears pending badges on the fallback tab.
+    assert!(!ws.close_tab(tab1));
+    assert_eq!(ws.topology.active_tab, Some(tab2));
+    assert_eq!(ws.sessions[&s2].pending_command_status, None);
+    assert_eq!(ws.sessions[&s2].pending_program_status, None);
+
+    // 8. Alt-screen OSC 133;D does not arm pending_command_status.
+    ws.sessions
+        .get_mut(&s2)
+        .unwrap()
+        .terminal
+        .put_bytes(b"\x1b[?1049h\x1b]133;D;1\x07");
+    ws.drain_session_output(s2, true, false, now);
+    assert_eq!(ws.sessions[&s2].pending_command_status, None);
+
+    // 9. RIS / reset_metadata clears pending status badges.
+    ws.sessions
+        .get_mut(&s2)
+        .unwrap()
+        .terminal
+        .put_bytes(b"\x1b[?1049l\x1b]133;D;1\x07\x1b]7501;error\x07");
+    ws.drain_session_output(s2, true, false, now);
+    assert!(ws.sessions[&s2].pending_command_status.is_some());
+    assert!(ws.sessions[&s2].pending_program_status.is_some());
+    assert!(ws.sessions.get_mut(&s2).unwrap().reset_metadata());
+    assert_eq!(ws.sessions[&s2].pending_command_status, None);
+    assert_eq!(ws.sessions[&s2].pending_program_status, None);
 }

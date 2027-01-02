@@ -47,6 +47,8 @@ fn startup_terminal_focus_routes_the_first_key_without_a_native_focus_event() {
         command_duration_ms: None,
         progress: ProgressState::Hidden,
         program_status: None,
+        pending_command_status: None,
+        pending_program_status: None,
         needs_attention: false,
         unread: false,
         draw_id,

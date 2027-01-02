@@ -184,6 +184,8 @@ impl RemoteLayoutFixture {
             command_duration_ms: None,
             progress: ProgressState::Hidden,
             program_status: None,
+            pending_command_status: None,
+            pending_program_status: None,
             needs_attention: false,
             active: true,
             pane_count: live_sessions.len(),
