@@ -3331,7 +3331,9 @@ fn floating_tab_rail_overlays_adapt_tone_to_terminal_background_while_docked_rai
     };
 
     // 1. Light app + dark terminal in Compact mode:
-    //    Docked rail stays Light; CompactFlyout inverts to Dark and reacts live to palette changes.
+    //    CompactFlyout straddles the Light host-Acrylic compact strip and dark terminal,
+    //    so both docked rail and CompactFlyout stay Light using shader-native GlassStyle::tint
+    //    with no external DecoratedBox scrim or Border obstructing glass optics.
     let ctrl = controller(
         800.0,
         vec![snapshot(1, true, false), snapshot(2, false, false)],
@@ -3381,8 +3383,7 @@ fn floating_tab_rail_overlays_adapt_tone_to_terminal_background_while_docked_rai
         "docked compact icon in Light mode must keep dark ink, got {docked_icon_color:?}"
     );
 
-    // Open CompactFlyout: outer Regular glass adapts to Dark, flyout text uses light ink,
-    // while docked compact icon stays dark ink.
+    // Open CompactFlyout: keeps Light Regular glass with native tint, dark ink, and 0 external scrim/border.
     ctrl.tabs().hover().set_trigger_hovered(true, t0, false);
     ctrl.advance_rail_hover(t0 + RAIL_HOVER_DWELL);
     rt.update(t0 + RAIL_HOVER_DWELL + Duration::from_millis(16));
@@ -3394,14 +3395,47 @@ fn floating_tab_rail_overlays_adapt_tone_to_terminal_background_while_docked_rai
         .iter()
         .chain(&delta_flyout_dark.modified)
         .filter_map(|item| match item.primitive {
-            Primitive::Glass { spec, .. } => Some((spec.variant(), spec.is_dark())),
+            Primitive::Glass { spec, .. } => Some((spec.variant(), spec.is_dark(), spec.tint())),
             _ => None,
         })
         .collect();
     assert_eq!(
-        flyout_glass,
-        vec![(harbor_widget::GlassVariant::Regular, true)],
-        "CompactFlyout over dark terminal must invert to Dark Regular glass with 0 nested glass"
+        flyout_glass.len(),
+        1,
+        "CompactFlyout in Light app over dark terminal must emit 1 outer Regular glass with 0 nested glass"
+    );
+    assert_eq!(flyout_glass[0].0, harbor_widget::GlassVariant::Regular);
+    assert!(!flyout_glass[0].1);
+    assert!(
+        matches!(flyout_glass[0].2, Some(c) if (c.a - 0.50).abs() < 1e-4),
+        "Light CompactFlyout over dark terminal must apply native tint (~0.50), got {:?}",
+        flyout_glass[0].2
+    );
+    assert!(
+        !delta_flyout_dark
+            .added
+            .iter()
+            .chain(&delta_flyout_dark.modified)
+            .any(|item| matches!(
+                item.primitive,
+                Primitive::Quad {
+                    rect,
+                    paint: harbor_widget::Paint::Solid(c),
+                    ..
+                } if rect == flyout_rect && c.a > 0.0
+            )),
+        "Light CompactFlyout must not paint an external scrim Quad over the glass"
+    );
+    assert!(
+        !delta_flyout_dark
+            .added
+            .iter()
+            .chain(&delta_flyout_dark.modified)
+            .any(|item| matches!(
+                item.primitive,
+                Primitive::Border { rect, .. } if rect == flyout_rect
+            )),
+        "Light CompactFlyout must not paint an external Border over the glass"
     );
     let flyout_label_color = delta_flyout_dark
         .added
@@ -3418,8 +3452,8 @@ fn floating_tab_rail_overlays_adapt_tone_to_terminal_background_while_docked_rai
         })
         .expect("flyout tab label");
     assert!(
-        flyout_label_color.r > 0.9,
-        "adapted dark CompactFlyout text must use light ink, got {flyout_label_color:?}"
+        flyout_label_color.r < 0.2,
+        "Light CompactFlyout text over dark terminal must use dark ink, got {flyout_label_color:?}"
     );
     let docked_icon_while_flyout_open = delta_flyout_dark
         .added
@@ -3436,10 +3470,10 @@ fn floating_tab_rail_overlays_adapt_tone_to_terminal_background_while_docked_rai
         .expect("docked compact tab icon while flyout open");
     assert!(
         docked_icon_while_flyout_open.r < 0.2,
-        "docked compact icon must stay dark ink even when flyout adapts, got {docked_icon_while_flyout_open:?}"
+        "docked compact icon must stay dark ink when flyout is open, got {docked_icon_while_flyout_open:?}"
     );
 
-    // Live terminal palette update to light background flips open CompactFlyout back to Light.
+    // Live terminal palette update to light background keeps CompactFlyout Light and clears tint.
     ctrl.publish_terminal_palette(light_terminal);
     rt.update(t0 + RAIL_HOVER_DWELL + Duration::from_millis(32));
     let delta_flyout_light = rt.pending_delta().unwrap();
@@ -3448,13 +3482,13 @@ fn floating_tab_rail_overlays_adapt_tone_to_terminal_background_while_docked_rai
         .iter()
         .chain(&delta_flyout_light.modified)
         .filter_map(|item| match item.primitive {
-            Primitive::Glass { spec, .. } => Some((spec.variant(), spec.is_dark())),
+            Primitive::Glass { spec, .. } => Some((spec.variant(), spec.is_dark(), spec.tint())),
             _ => None,
         })
         .collect();
     assert_eq!(
         flyout_glass_light,
-        vec![(harbor_widget::GlassVariant::Regular, false)]
+        vec![(harbor_widget::GlassVariant::Regular, false, None)]
     );
     let flyout_label_light = delta_flyout_light
         .added
@@ -3473,6 +3507,99 @@ fn floating_tab_rail_overlays_adapt_tone_to_terminal_background_while_docked_rai
     assert!(
         flyout_label_light.r < 0.2,
         "CompactFlyout over light terminal must use dark ink, got {flyout_label_light:?}"
+    );
+
+    // 1b. Dark app + light terminal in Compact mode:
+    //     CompactFlyout stays Dark with native tint, light ink, and 0 external scrim/border.
+    let ctrl_dark_compact = controller(
+        800.0,
+        vec![snapshot(1, true, false), snapshot(2, false, false)],
+        1,
+    );
+    ctrl_dark_compact.publish_appearance_config(AppearanceSettings {
+        mode: AppearanceMode::Dark,
+        reduced_transparency: AccessibilityOverride::Disabled,
+        reduced_motion: AccessibilityOverride::Enabled,
+    });
+    ctrl_dark_compact.publish_terminal_palette(light_terminal);
+    let mut rt_dark_compact = mount(ctrl_dark_compact.clone(), 800, 480);
+    let d0 = Instant::now();
+    rt_dark_compact.update(d0);
+    ctrl_dark_compact
+        .tabs()
+        .hover()
+        .set_trigger_hovered(true, d0, false);
+    ctrl_dark_compact.advance_rail_hover(d0 + RAIL_HOVER_DWELL);
+    rt_dark_compact.update(d0 + RAIL_HOVER_DWELL + Duration::from_millis(16));
+
+    let dark_flyout_rect = keyed_rect(&rt_dark_compact, "compact-rail-flyout");
+    let delta_dark_flyout = rt_dark_compact.pending_delta().unwrap();
+    let dark_flyout_glass: Vec<_> = delta_dark_flyout
+        .added
+        .iter()
+        .chain(&delta_dark_flyout.modified)
+        .filter_map(|item| match item.primitive {
+            Primitive::Glass { spec, .. } => Some((spec.variant(), spec.is_dark(), spec.tint())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        dark_flyout_glass.len(),
+        1,
+        "CompactFlyout in Dark app over light terminal must emit 1 outer Regular glass with 0 nested glass"
+    );
+    assert_eq!(dark_flyout_glass[0].0, harbor_widget::GlassVariant::Regular);
+    assert!(dark_flyout_glass[0].1);
+    assert!(
+        matches!(dark_flyout_glass[0].2, Some(c) if (c.a - 0.50).abs() < 1e-4),
+        "Dark CompactFlyout over light terminal must apply native tint (~0.50), got {:?}",
+        dark_flyout_glass[0].2
+    );
+    assert!(
+        !delta_dark_flyout
+            .added
+            .iter()
+            .chain(&delta_dark_flyout.modified)
+            .any(|item| matches!(
+                item.primitive,
+                Primitive::Quad {
+                    rect,
+                    paint: harbor_widget::Paint::Solid(c),
+                    ..
+                } if rect == dark_flyout_rect && c.a > 0.0
+            )),
+        "Dark CompactFlyout must not paint an external scrim Quad over the glass"
+    );
+    assert!(
+        !delta_dark_flyout
+            .added
+            .iter()
+            .chain(&delta_dark_flyout.modified)
+            .any(|item| matches!(
+                item.primitive,
+                Primitive::Border { rect, .. } if rect == dark_flyout_rect
+            )),
+        "Dark CompactFlyout must not paint an external Border over the glass"
+    );
+    let dark_flyout_label = delta_dark_flyout
+        .added
+        .iter()
+        .chain(&delta_dark_flyout.modified)
+        .find_map(|item| match &item.primitive {
+            Primitive::Text {
+                text,
+                origin,
+                color,
+                ..
+            } if text.as_ref() == "Terminal 1" && dark_flyout_rect.contains(*origin) => {
+                Some(*color)
+            }
+            _ => None,
+        })
+        .expect("dark flyout tab label");
+    assert!(
+        dark_flyout_label.r > 0.9,
+        "Dark CompactFlyout text over light terminal must use light ink, got {dark_flyout_label:?}"
     );
 
     // 2. Dark app + light terminal in Hidden mode:

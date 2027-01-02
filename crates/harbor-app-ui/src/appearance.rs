@@ -412,6 +412,43 @@ impl GlassAppearance {
         Self::for_tier(SurfaceTier::FloatingPanel, appearance)
     }
 
+    /// Liquid-glass surface dedicated to `CompactFlyout`, which straddles both
+    /// the transparent host-Acrylic docked compact rail strip and the opaque
+    /// terminal area. Keeps `panel_fill` transparent and `panel_border` zero so
+    /// specular rim, inner ring, hairline, and refraction remain unobstructed,
+    /// applying a shader-native `GlassStyle::tint` only when the terminal
+    /// background luminance opposes the application preset.
+    pub fn compact_flyout_for(
+        appearance: ResolvedAppearance,
+        terminal_bg: harbor_config::Rgba,
+    ) -> Self {
+        let mut surface = Self::floating_rail_for(appearance);
+        if appearance.opaque_surfaces() {
+            return surface;
+        }
+        let [r, g, b, _] = terminal_bg.components();
+        let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let opposing_terminal = match appearance.preset {
+            ResolvedAppearancePreset::Light => luma < 0.35,
+            ResolvedAppearancePreset::Dark => luma > 0.65,
+            ResolvedAppearancePreset::HighContrast => false,
+        };
+        let is_dark = appearance.preset != ResolvedAppearancePreset::Light;
+        let tint = if opposing_terminal {
+            let tokens = ProductTokens::resolve(appearance);
+            let tint_base = if is_dark {
+                tokens.surface_opaque_base
+            } else {
+                tokens.surface_elevated
+            };
+            Some(design_system::with_alpha(tint_base, 0.50))
+        } else {
+            None
+        };
+        surface.glass_style = Some(GlassStyle::regular().dark(is_dark).tint(tint));
+        surface
+    }
+
     /// Liquid-glass surface for per-pane hover pills and the maximized status pill.
     pub fn pane_pill_for(appearance: ResolvedAppearance) -> Self {
         Self::for_tier(SurfaceTier::CompactHud, appearance)
@@ -979,6 +1016,74 @@ mod tests {
                     );
                     assert_eq!(rail.panel_fill, Paint::Solid(Color::TRANSPARENT));
                     assert_eq!(rail.panel_border.width(), 0.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compact_flyout_recipe_applies_native_glass_tint_only_on_opposing_terminal_and_degrades_when_opaque()
+     {
+        let dark_bg = harbor_config::Rgba::from_rgb8(0x1e, 0x1e, 0x2e);
+        let light_bg = harbor_config::Rgba::from_rgb8(0xef, 0xf1, 0xf5);
+
+        for preset in [
+            ResolvedAppearancePreset::Dark,
+            ResolvedAppearancePreset::Light,
+            ResolvedAppearancePreset::HighContrast,
+        ] {
+            for (reduced_transparency, software_renderer) in
+                [(false, false), (true, false), (false, true)]
+            {
+                let appearance = ResolvedAppearance {
+                    preset,
+                    reduced_transparency,
+                    software_renderer,
+                    ..ResolvedAppearance::default()
+                };
+                let floating = GlassAppearance::floating_rail_for(appearance);
+                let flyout_dark = GlassAppearance::compact_flyout_for(appearance, dark_bg);
+                let flyout_light = GlassAppearance::compact_flyout_for(appearance, light_bg);
+
+                for flyout in [flyout_dark, flyout_light] {
+                    assert_eq!(
+                        flyout.radius,
+                        BorderRadius::all(design_system::PANEL_RADIUS).unwrap()
+                    );
+                }
+
+                if appearance.opaque_surfaces() {
+                    assert!(flyout_dark.glass_style.is_none());
+                    assert!(flyout_light.glass_style.is_none());
+                    assert_eq!(flyout_dark, floating);
+                    assert_eq!(flyout_light, floating);
+                    assert!(matches!(flyout_dark.panel_fill, Paint::Solid(c) if c.a == 1.0));
+                } else {
+                    let expected_dark = preset != ResolvedAppearancePreset::Light;
+                    let (matching, opposing) = if expected_dark {
+                        (flyout_dark, flyout_light)
+                    } else {
+                        (flyout_light, flyout_dark)
+                    };
+
+                    assert_eq!(matching.panel_fill, Paint::Solid(Color::TRANSPARENT));
+                    assert_eq!(matching.panel_border.width(), 0.0);
+                    assert_eq!(
+                        matching.glass_style,
+                        Some(GlassStyle::regular().dark(expected_dark))
+                    );
+
+                    assert_eq!(opposing.panel_fill, Paint::Solid(Color::TRANSPARENT));
+                    assert_eq!(opposing.panel_border.width(), 0.0);
+                    let style = opposing.glass_style.expect("opposing glass style");
+                    assert_eq!(style.variant, GlassVariant::Regular);
+                    assert_eq!(style.is_dark(), expected_dark);
+                    let tint = style.tint.expect("opposing terminal tint");
+                    assert!(
+                        (tint.a - 0.50).abs() < 1e-4,
+                        "expected ~0.50 tint alpha, got {}",
+                        tint.a
+                    );
                 }
             }
         }
