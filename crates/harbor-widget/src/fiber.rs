@@ -5,12 +5,14 @@
 //! [`crate::state`], [`crate::widgets`], or [`crate::ext`] instead.
 
 mod arena;
+mod diagnostics;
 mod layout;
 mod paint;
 mod reconcile;
 
 pub(crate) use arena::propagate_dirty;
 pub use arena::{DirtyFlags, Fiber, FiberArena, FiberId};
+pub use diagnostics::{FiberDiagnostic, collect_diagnostics, with_diagnostic_hook};
 pub use reconcile::{ReconcileDiagnostic, ReconcileSiblingList};
 
 #[cfg(test)]

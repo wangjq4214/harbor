@@ -507,6 +507,16 @@ pub(crate) fn reconcile_children_with_externals(
             unmount_fiber_tracked(arena, old_id, changes);
         }
     }
+    #[cfg(debug_assertions)]
+    if !diagnostics.is_empty() {
+        let parent_widget = arena
+            .get(parent_id)
+            .and_then(|fiber| fiber.view.as_ref())
+            .map_or("<unknown>", |view| view.widget_type_name());
+        for diagnostic in &diagnostics {
+            super::diagnostics::report_reconcile_diagnostic(diagnostic, parent_widget);
+        }
+    }
     if let Some(parent) = arena.get_mut(parent_id) {
         parent.reconcile_diagnostics = diagnostics;
     }

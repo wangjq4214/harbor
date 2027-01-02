@@ -545,6 +545,19 @@ pub(crate) fn layout_fiber_with_scratch(
                 }
                 fiber.layout_rect = Some(rect);
                 fiber.layout_diagnostics.clone_from(&layout.diagnostics);
+                #[cfg(debug_assertions)]
+                if !layout.diagnostics.is_empty() {
+                    let widget = fiber
+                        .view
+                        .as_ref()
+                        .map_or("<unknown>", |view| view.widget_type_name());
+                    let is_root = fiber.parent.is_none();
+                    for &diagnostic in &layout.diagnostics {
+                        super::diagnostics::report_layout_diagnostic(
+                            node_id, widget, is_root, diagnostic,
+                        );
+                    }
+                }
                 fiber.layout_error = None;
                 fiber.cached_layout = Some(CachedLayout {
                     constraints: layout.constraints,
