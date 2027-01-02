@@ -37,6 +37,7 @@ pub struct AnchoredOverlay {
     anchor: OverlayAnchor,
     margin: f32,
     rect_gap: f32,
+    modal: bool,
     barrier: bool,
     barrier_color: Color,
     dismiss_on_escape: bool,
@@ -50,6 +51,7 @@ impl AnchoredOverlay {
             anchor: anchor.into(),
             margin: 8.0,
             rect_gap: 4.0,
+            modal: false,
             barrier: true,
             barrier_color: Color::TRANSPARENT,
             dismiss_on_escape: true,
@@ -76,6 +78,11 @@ impl AnchoredOverlay {
         crate::layout::configuration::validate_scalar("AnchoredOverlay.rect_gap", gap)?;
         self.rect_gap = gap;
         Ok(self)
+    }
+
+    pub fn modal(mut self, enabled: bool) -> Self {
+        self.modal = enabled;
+        self
     }
 
     pub fn barrier(mut self, enabled: bool) -> Self {
@@ -130,7 +137,7 @@ impl Component for AnchoredOverlay {
             None,
         );
         super::overlay_shell::portal_overlay_shell(
-            false,
+            self.modal,
             self.barrier,
             self.barrier_color,
             true,
@@ -317,5 +324,80 @@ mod tests {
         assert!(rect.min.y >= 8.0 && rect.max.y <= 292.0);
         assert_eq!(rect.max.x, 380.0);
         assert_eq!(rect.max.y, 280.0);
+    }
+
+    #[test]
+    fn modal_anchored_overlay_in_column_preserves_expanded_sibling_and_dismisses_outside() {
+        use crate::input::event::{PointerButton, PointerEvent, PointerPhase, UiEvent};
+        use crate::layout::CrossAxisAlignment;
+        use crate::widgets::{Button, Column, Expanded};
+        use std::cell::Cell;
+
+        let behind_clicks = Rc::new(Cell::new(0));
+        let dismissed = Rc::new(Cell::new(0));
+        let bg = behind_clicks.clone();
+        let dm = dismissed.clone();
+        let mut runtime = Runtime::new();
+        runtime.set_viewport(Viewport::new(400, 300, 1.0));
+        runtime.set_root(move |_cx: &mut BuildCx| {
+            let bg = bg.clone();
+            let dm = dm.clone();
+            crate::view! {
+                Column::new().cross_axis_alignment(CrossAxisAlignment::Stretch) => {
+                    Expanded::new().keyed("main-content") => {
+                        Button::text("Behind").on_click(move |_| bg.set(bg.get() + 1));
+                    }
+                    AnchoredOverlay::point(Point::new(40.0, 40.0))
+                        .modal(true)
+                        .on_dismiss(move || dm.set(dm.get() + 1)) => {
+                        SizedBox::new(Size::new(120.0, 80.0))
+                            .unwrap()
+                            .keyed("menu-body");
+                    }
+                }
+            }
+        });
+        runtime.update(Instant::now());
+
+        let mut pending = vec![runtime.root_id().unwrap()];
+        let mut main_rect = None;
+        let mut menu_rect = None;
+        while let Some(id) = pending.pop() {
+            let fiber = runtime.arena().get(id).unwrap();
+            pending.extend_from_slice(fiber.children());
+            match fiber.key().map(|k| k.text()) {
+                Some("main-content") => main_rect = fiber.layout_rect(),
+                Some("menu-body") => menu_rect = fiber.layout_rect(),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            main_rect,
+            Some(Rect::from_min_size(Point::ZERO, Size::new(400.0, 300.0))),
+            "modal AnchoredOverlay must stay portal-mounted and not shrink Expanded siblings"
+        );
+        assert_eq!(
+            menu_rect,
+            Some(Rect::from_min_size(
+                Point::new(40.0, 40.0),
+                Size::new(120.0, 80.0)
+            ))
+        );
+
+        let outside = Point::new(300.0, 220.0);
+        runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+            outside,
+            PointerPhase::Down,
+            PointerButton::Left,
+            1,
+        )));
+        runtime.dispatch(UiEvent::Pointer(PointerEvent::new(
+            outside,
+            PointerPhase::Up,
+            PointerButton::Left,
+            1,
+        )));
+        assert_eq!(dismissed.get(), 1);
+        assert_eq!(behind_clicks.get(), 0);
     }
 }

@@ -498,12 +498,15 @@ fn panel(
         (header, body, footer)
     });
     harbor_widget::view! {
-        Portal::new().keyed(format!("quick-save-{generation}"))
-            => Align::new(Alignment2D::TOP_CENTER).insets(Insets::all(design::SPACE_3))
-            => ConstrainedBox::new()
-                .max_width(if reviewing { 600.0 } else { 620.0 })
-                .max_height(720.0)
-            => FocusScope::new().modal(true)
+        ModalOverlay::new()
+            .alignment(Alignment2D::TOP_CENTER)
+            .insets(Insets::all(design::SPACE_3))
+            .expect("valid quick-save insets")
+            .max_width(if reviewing { 600.0 } else { 620.0 })
+            .max_height(720.0)
+            .barrier(false)
+            .dismiss_on_escape(false)
+            .keyed(format!("quick-save-{generation}"))
             => actions
             => shortcuts
             => appearance.glass_panel() => {

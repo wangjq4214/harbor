@@ -159,18 +159,18 @@ pub(crate) fn render_context_menu(
     );
 
     harbor_widget::view! {
-        FocusScope::new().modal(true)
+        AnchoredOverlay::point(anchor)
+            .modal(true)
+            .margin(8.0)
+            .expect("valid menu margin")
+            .dismiss_on_escape(false)
+            .on_dismiss(move || {
+                dismiss_dispatch.dispatch(AppCommandRequest::popup(
+                    AppCommand::Group(TabGroupCommand::ClosePopup),
+                    generation,
+                ));
+            })
             .keyed(format!("group-context-menu-{generation}"))
-            => AnchoredOverlay::point(anchor)
-                .margin(8.0)
-                .expect("valid menu margin")
-                .dismiss_on_escape(false)
-                .on_dismiss(move || {
-                    dismiss_dispatch.dispatch(AppCommandRequest::popup(
-                        AppCommand::Group(TabGroupCommand::ClosePopup),
-                        generation,
-                    ));
-                })
             => SizedBox::width(248.0)
             => glass.glass_panel().padding_all(6.0)
             => Column::new()

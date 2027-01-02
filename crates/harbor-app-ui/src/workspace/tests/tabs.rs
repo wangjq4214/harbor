@@ -3856,3 +3856,132 @@ fn color_tagged_expanded_tab_accepts_primary_and_secondary_clicks() {
         "right-click on color-tagged tab must open context menu, got {actions:?}"
     );
 }
+
+#[test]
+fn tab_and_group_context_menus_keep_terminal_geometry_and_bounded_glass() {
+    use harbor_app::command::TabGroupCommand;
+    use harbor_app::tab_model::{RailItem, TabGroupId, TabGroupSnapshot};
+    use harbor_app::workspace::RemotePanesSync;
+
+    let g1 = TabGroupId(1);
+    let mut tab1 = snapshot(1, true, false);
+    tab1.group_id = Some(g1);
+    let ctrl = controller(1200.0, vec![tab1.clone()], 1);
+    ctrl.sync_remote_panes(RemotePanesSync {
+        snapshots: vec![tab1],
+        groups: vec![TabGroupSnapshot {
+            id: g1,
+            name: "Work".to_owned(),
+            default_directory: None,
+            color_tag: None,
+            collapsed: false,
+            persistent: false,
+        }],
+        rail_order: vec![RailItem::Group(g1)],
+        active_bridge: Some(bridge(1)),
+        layout: None,
+        live_sessions: &[SessionId(1)],
+        logical_width: 1200.0,
+    });
+    let mut rt = mount(ctrl.clone(), 1200, 720);
+    rt.update(Instant::now());
+
+    let baseline_terminal =
+        terminal_surface_rect(&rt).expect("baseline terminal surface must exist");
+    assert!(baseline_terminal.size().width > 0.0 && baseline_terminal.size().height > 0.0);
+
+    // 1. Tab context menu.
+    let tab_menu_focus = ctrl.open_tab_context_menu(TabId(1), (120.0, 64.0));
+    rt.request_focus(&tab_menu_focus);
+    rt.update(Instant::now());
+    assert_eq!(
+        terminal_surface_rect(&rt),
+        Some(baseline_terminal),
+        "opening tab context menu must not collapse or resize the terminal surface"
+    );
+    let delta = rt.pending_delta().expect("tab context menu delta");
+    let tab_glass_rects: Vec<Rect> = delta
+        .added
+        .iter()
+        .chain(&delta.modified)
+        .filter_map(|item| match item.primitive {
+            Primitive::Glass { rect, .. } => Some(rect),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !tab_glass_rects.is_empty(),
+        "tab context menu must emit its own bounded glass surface"
+    );
+    for rect in tab_glass_rects {
+        assert!(
+            rect.size().width <= 260.0 && rect.size().height < 720.0,
+            "tab context menu glass rect must stay bounded to the menu, got {rect:?}"
+        );
+    }
+    let outside = Point::new(900.0, 500.0);
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            outside,
+            phase,
+            PointerButton::Left,
+            10,
+        )));
+    }
+    let actions = ctrl.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].command, AppCommand::Tab(TabCommand::ClosePopup));
+    let CommandSource::Popup { generation } = actions[0].source else {
+        panic!("expected popup source, got {:?}", actions[0].source);
+    };
+    assert!(ctrl.close_tab_popup(generation));
+    rt.update(Instant::now());
+
+    // 2. Group context menu.
+    let group_menu_focus = ctrl.open_group_context_menu(g1, (120.0, 96.0));
+    rt.request_focus(&group_menu_focus);
+    rt.update(Instant::now());
+    assert_eq!(
+        terminal_surface_rect(&rt),
+        Some(baseline_terminal),
+        "opening group context menu must not collapse or resize the terminal surface"
+    );
+    let delta = rt.pending_delta().expect("group context menu delta");
+    let group_glass_rects: Vec<Rect> = delta
+        .added
+        .iter()
+        .chain(&delta.modified)
+        .filter_map(|item| match item.primitive {
+            Primitive::Glass { rect, .. } => Some(rect),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !group_glass_rects.is_empty(),
+        "group context menu must emit its own bounded glass surface"
+    );
+    for rect in group_glass_rects {
+        assert!(
+            rect.size().width <= 260.0 && rect.size().height < 720.0,
+            "group context menu glass rect must stay bounded to the menu, got {rect:?}"
+        );
+    }
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            outside,
+            phase,
+            PointerButton::Left,
+            11,
+        )));
+    }
+    let actions = ctrl.drain_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        actions[0].command,
+        AppCommand::Group(TabGroupCommand::ClosePopup)
+    );
+    let CommandSource::Popup { generation } = actions[0].source else {
+        panic!("expected popup source, got {:?}", actions[0].source);
+    };
+    assert!(ctrl.close_group_popup(generation));
+}
