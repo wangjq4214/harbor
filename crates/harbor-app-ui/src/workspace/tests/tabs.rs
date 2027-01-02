@@ -1833,6 +1833,60 @@ fn compact_flyout_and_docked_rail_emit_zero_backdrop_primitives_when_opaque() {
     }
 }
 
+#[test]
+fn compact_flyout_suppresses_docked_capsule_and_uses_concentric_row_radius() {
+    use std::time::Duration;
+
+    let ctrl = controller(800.0, vec![snapshot(1, true, false)], 1);
+    let mut rt = mount(ctrl.clone(), 800, 480);
+    let t0 = Instant::now();
+    rt.update(t0);
+
+    ctrl.tabs().hover().set_trigger_hovered(true, t0, false);
+    assert_eq!(
+        ctrl.advance_rail_hover(t0 + Duration::from_millis(150)),
+        (true, None)
+    );
+    let (settled_t, _) = settle_rail_motion(&mut rt, t0 + Duration::from_millis(150));
+    let _ = settled_t;
+    assert!(find_keyed_fiber(&rt, "compact-rail-flyout").is_some());
+
+    let delta = rt.pending_delta().unwrap();
+    let glass: Vec<_> = delta
+        .added
+        .iter()
+        .chain(&delta.modified)
+        .filter_map(|item| match item.primitive {
+            Primitive::Glass {
+                corner_radii, spec, ..
+            } => Some((corner_radii, spec.variant())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        glass,
+        vec![([12.0; 4], harbor_widget::GlassVariant::Regular)],
+        "CompactFlyout must suppress the docked 12dp Clear capsule and emit only 1 outer 12dp Regular panel glass"
+    );
+
+    let tab1_rect = keyed_rect(&rt, "flyout-tab-region-1");
+    assert!(
+        delta
+            .added
+            .iter()
+            .chain(&delta.modified)
+            .any(|item| matches!(
+                item.primitive,
+                Primitive::Quad {
+                    rect,
+                    corner_radii,
+                    paint: harbor_widget::Paint::Solid(c),
+                } if rect == tab1_rect && corner_radii == [6.0; 4] && c.a > 0.0
+            )),
+        "CompactFlyout active row capsule must use concentric 6dp radius inside the 12dp panel"
+    );
+}
+
 fn settle_rail_motion(
     rt: &mut Runtime,
     mut now: Instant,

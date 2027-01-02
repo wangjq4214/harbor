@@ -1,7 +1,10 @@
 //! Tab rows, collapsible group sections, status rollups, badges, and progress indicators.
 
 use super::{RailCtx, RailSurface};
-use crate::appearance::{GlassAppearance, design_system::ProductTokens};
+use crate::appearance::{
+    GlassAppearance,
+    design_system::{self as design, ProductTokens},
+};
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource, TabGroupCommand},
     tab_model::{
@@ -78,11 +81,8 @@ pub(super) fn tab_row(
     style.selected.background = Color::TRANSPARENT;
     style.selected.border = Color::TRANSPARENT;
     if is_merge_target {
-        style.border_width = 2.0;
-        style.normal.background = Color {
-            a: 0.18,
-            ..tokens.accent
-        };
+        style.border_width = design::BORDER_HIGH_CONTRAST;
+        style.normal.background = design::with_alpha(tokens.accent, 0.18);
         style.normal.border = tokens.accent;
         style.hovered = style.normal;
         style.pressed = style.normal;
@@ -176,7 +176,7 @@ pub(super) fn tab_row(
                         => SizedBox::new(Size::new(20.0, 20.0))
                         => Stack::new() => {
                             Icon::new(LucideIcon::Pin)
-                                .size(16.0)
+                                .size(design::ICON_MD)
                                 .expect("valid pin icon size")
                                 .foreground(color)
                                 .expect("valid pin icon color")
@@ -194,16 +194,16 @@ pub(super) fn tab_row(
             };
             harbor_widget::view! {
                 Stack::new() => {
-                    Row::with_options(FlexOptions { gap: 8.0, cross_axis_alignment: CrossAxisAlignment::Center, ..Default::default() }) => {
+                    Row::with_options(FlexOptions { gap: design::ICON_LABEL_GAP, cross_axis_alignment: CrossAxisAlignment::Center, ..Default::default() }) => {
                         SizedBox::width(24.0) => leading_icon;
                         Expanded::new()
-                            => Row::with_options(FlexOptions { gap: 4.0, cross_axis_alignment: CrossAxisAlignment::Center, ..Default::default() }) => {
+                            => Row::with_options(FlexOptions { gap: design::ICON_LABEL_GAP_COMPACT, cross_axis_alignment: CrossAxisAlignment::Center, ..Default::default() }) => {
                                 Expanded::new()
                                     => DecoratedBox::new(BoxDecoration::new()).clip_behavior(ClipBehavior::HardEdge)
                                     => TextLabel::new(title.clone()).foreground(color).expect("valid color").ellipsis();
                                 if needs_attention {
                                     Icon::new(LucideIcon::Dot)
-                                        .size(12.0)
+                                        .size(design::ICON_XS)
                                         .expect("valid icon size")
                                         .foreground(tokens_copy.accent)
                                         .expect("valid color")
@@ -257,7 +257,7 @@ pub(super) fn tab_row(
                         PositionAlignment::Center,
                     ))
                     .loose()
-                    => Padding::trbl(0.0, 0.0, 0.0, 2.0).expect("valid color accent inset")
+                    => Padding::trbl(0.0, 0.0, 0.0, 2.0).expect("valid color accent inset") // design-system: allow(ADR 0155 color bar optical edge inset)
                     => SizedBox::new(Size::new(2.5, 16.0))
                         .expect("valid color accent size")
                         .keyed(format!("{key_prefix}tab-color-tag-{id}"))
@@ -266,7 +266,8 @@ pub(super) fn tab_row(
                             .try_color(tokens_copy.tab_color_tag(tag))
                             .expect("valid color tag color")
                             .border_radius(
-                                BorderRadius::all(1.25).expect("valid color tag radius"),
+                                BorderRadius::all(design::full_pill_radius(2.5))
+                                    .expect("valid color tag radius"),
                             ),
                     );
             }
@@ -304,19 +305,23 @@ pub(super) fn group_section(
         rolled_program_status: roll_up_program_status(&members),
     };
     let compact = rctx.presentation == RailPresentation::Compact;
-    let indent = if compact { 4.0 } else { 10.0 };
+    let indent = if compact {
+        design::SPACE_1
+    } else {
+        design::SPACE_3
+    };
 
     let header = group_header_row(cx, group, rollup, rctx);
     harbor_widget::view! {
         Disclosure::new("")
             .header(header)
             .open(!group.collapsed)
-            .gap(2.0)
+            .gap(design::SPACE_1)
             .expect("valid group column gap")
             .keyed(rctx.key(format!("tab-group-section-{}", group.id))) => {
             if !members.is_empty() {
                 Column::with_options(FlexOptions {
-                    gap: 2.0,
+                    gap: design::SPACE_1,
                     cross_axis_alignment: CrossAxisAlignment::Stretch,
                     ..Default::default()
                 })
@@ -388,11 +393,8 @@ fn group_header_row(
     style.selected.background = Color::TRANSPARENT;
     style.selected.border = Color::TRANSPARENT;
     if is_drop_target {
-        style.border_width = 1.5;
-        style.normal.background = Color {
-            a: 0.16,
-            ..tokens.accent
-        };
+        style.border_width = design::BORDER_EMPHASIS;
+        style.normal.background = design::with_alpha(tokens.accent, 0.16);
         style.normal.border = tokens.accent;
     }
     let tokens_copy = *tokens;
@@ -444,11 +446,11 @@ fn group_header_row(
             return harbor_widget::view! {
                 Align::new(Alignment2D::CENTER)
                     => Row::with_options(FlexOptions {
-                        gap: 2.0,
+                        gap: design::ICON_LABEL_GAP_COMPACT,
                         cross_axis_alignment: CrossAxisAlignment::Center,
                         ..Default::default()
                     }) => {
-                        Icon::new(chevron).size(12.0).expect("valid icon size").foreground(muted).expect("valid color");
+                        Icon::new(chevron).size(design::ICON_XS).expect("valid icon size").foreground(muted).expect("valid color");
                         if let Some(tag) = group_color {
                             status_dot(8.0, tokens_copy.tab_color_tag(tag))
                                 .keyed(format!("{key_prefix}tab-group-color-tag-{gid}"));
@@ -472,14 +474,14 @@ fn group_header_row(
 
         harbor_widget::view! {
             Row::with_options(FlexOptions {
-                gap: 6.0,
+                gap: design::ICON_LABEL_GAP,
                 cross_axis_alignment: CrossAxisAlignment::Center,
                 ..Default::default()
             }) => {
-                Icon::new(chevron).size(16.0).expect("valid icon size").foreground(muted).expect("valid color");
+                Icon::new(chevron).size(design::ICON_MD).expect("valid icon size").foreground(muted).expect("valid color");
                 Expanded::new()
                     => Row::with_options(FlexOptions {
-                        gap: 4.0,
+                        gap: design::ICON_LABEL_GAP_COMPACT,
                         cross_axis_alignment: CrossAxisAlignment::Center,
                         ..Default::default()
                     }) => {
@@ -495,7 +497,7 @@ fn group_header_row(
                         }
                         if collapsed && any_attention {
                             Icon::new(LucideIcon::Dot)
-                                .size(12.0)
+                                .size(design::ICON_XS)
                                 .expect("valid icon size")
                                 .foreground(tokens_copy.accent)
                                 .expect("valid color")
@@ -503,7 +505,7 @@ fn group_header_row(
                         }
                         if collapsed && any_unread {
                             Icon::new(LucideIcon::Dot)
-                                .size(12.0)
+                                .size(design::ICON_XS)
                                 .expect("valid icon size")
                                 .foreground(fg)
                                 .expect("valid color");
@@ -534,7 +536,7 @@ fn group_header_row(
                         PositionAlignment::Center,
                     ))
                     .loose()
-                    => Padding::trbl(0.0, 0.0, 0.0, 2.0).expect("valid color accent inset")
+                    => Padding::trbl(0.0, 0.0, 0.0, 2.0).expect("valid color accent inset") // design-system: allow(ADR 0155 color bar optical edge inset)
                     => SizedBox::new(Size::new(2.5, 14.0))
                         .expect("valid group color accent size")
                         .keyed(format!("{key_prefix}tab-group-color-tag-{gid}"))
@@ -543,7 +545,8 @@ fn group_header_row(
                             .try_color(tokens_copy.tab_color_tag(tag))
                             .expect("valid group color tag color")
                             .border_radius(
-                                BorderRadius::all(1.25).expect("valid group color tag radius"),
+                                BorderRadius::all(design::full_pill_radius(2.5))
+                                    .expect("valid group color tag radius"),
                             ),
                     );
             }
@@ -572,7 +575,7 @@ fn group_add_button(
     let mut style = super::rail_style(cx, true, tokens);
     style.min_height = 24.0;
     style.horizontal_padding = 0.0;
-    style.radius = 4.0;
+    style.radius = design::BADGE_RADIUS;
     ConstrainedBox::new()
         .min_width(20.0)
         .max_width(20.0)
@@ -581,7 +584,7 @@ fn group_add_button(
             IconButton::new(LucideIcon::Plus, "New tab in group")
                 .style(style)
                 .expect("valid control style")
-                .icon_size(14.0)
+                .icon_size(design::ICON_SM)
                 .expect("valid size")
                 .on_click(move |_| {
                     dispatcher.dispatch(AppCommandRequest::rail(TabCommand::NewInGroup(gid)));
@@ -593,10 +596,8 @@ fn group_header_style(cx: &BuildCx, compact: bool, tokens: &ProductTokens) -> Co
     let mut style = super::rail_style(cx, compact, tokens);
     style.min_height = 30.0;
     if tokens.appearance.preset != ResolvedAppearancePreset::HighContrast {
-        style.normal.background = Color {
-            a: tokens.rail_hover_alpha * 0.55,
-            ..tokens.foreground
-        };
+        style.normal.background =
+            design::with_alpha(tokens.foreground, tokens.rail_hover_alpha * 0.55);
     } else {
         style.normal.border = tokens.border_subtle;
     }
@@ -634,18 +635,18 @@ pub(super) fn rail_action(
     tokens: &ProductTokens,
 ) -> impl Component + use<> {
     let mut style = super::rail_style(cx, true, tokens);
-    style.min_height = 32.0;
+    style.min_height = design::BUTTON_HEIGHT;
     style.horizontal_padding = 0.0;
     Tooltip::new(label)
         .style(GlassAppearance::tooltip_for(tokens.appearance))
         .child(
-            SizedBox::new(Size::new(32.0, 32.0))
+            SizedBox::new(Size::new(design::BUTTON_HEIGHT, design::BUTTON_HEIGHT))
                 .expect("valid action size")
                 .child(
                     IconButton::new(icon, label)
                         .style(style)
                         .expect("valid control style")
-                        .icon_size(18.0)
+                        .icon_size(design::ICON_LG)
                         .expect("valid icon size")
                         .on_click(move |_| dispatcher.dispatch(request)),
                 ),
@@ -662,7 +663,7 @@ fn close_tab_button(
     let mut style = super::rail_style(cx, true, tokens);
     style.min_height = 24.0;
     style.horizontal_padding = 0.0;
-    style.radius = 4.0;
+    style.radius = design::BADGE_RADIUS;
     let foreground = style.normal.foreground;
     let visible = row_state.selected || row_state.hovered || row_state.focused;
     // Width is fixed; height remains a cap, not a second fixed dimension.
@@ -674,7 +675,7 @@ fn close_tab_button(
             IconButton::new(LucideIcon::X, "Close tab")
                 .style(style)
                 .expect("valid control style")
-                .icon_size(16.0)
+                .icon_size(design::ICON_MD)
                 .expect("valid size")
                 .foreground_with(move |state| {
                     if visible || state.focused {
@@ -696,26 +697,24 @@ fn command_status_color(
         CommandStatus::Running => tokens.status_running,
         CommandStatus::Finished(Some(0)) => tokens.status_success,
         CommandStatus::Finished(Some(_)) => tokens.status_error,
-        CommandStatus::Finished(None) => Color {
-            a: 0.72,
-            ..base_foreground
-        },
+        CommandStatus::Finished(None) => design::with_alpha(base_foreground, 0.72),
     }
 }
 
 // Square 20x20dp badge box around a 12dp icon.
 const RAIL_ICON_BADGE_PADDING: Insets = Insets {
-    top: 4.0,
-    right: 4.0,
-    bottom: 4.0,
-    left: 4.0,
+    top: design::SPACE_1,
+    right: design::SPACE_1,
+    bottom: design::SPACE_1,
+    left: design::SPACE_1,
 };
 
 fn rail_icon_badge(icon: LucideIcon, fg: Color, tokens: &ProductTokens) -> Badge {
     let border = (tokens.appearance.preset == ResolvedAppearancePreset::HighContrast).then_some(fg);
-    let decoration = Badge::tinted_decoration(fg, border, 4.0).expect("valid rail badge style");
+    let decoration =
+        Badge::tinted_decoration(fg, border, design::BADGE_RADIUS).expect("valid rail badge style");
     Badge::icon(icon)
-        .icon_size(12.0)
+        .icon_size(design::ICON_XS)
         .expect("valid rail badge icon size")
         .padding(RAIL_ICON_BADGE_PADDING)
         .expect("valid rail badge padding")
@@ -801,14 +800,14 @@ fn progress_bar(progress: ProgressState, tokens: &ProductTokens) -> View {
         ProgressState::Indeterminate => (tokens.accent, 45u8, true),
         ProgressState::Paused(pct) => (tokens.warning, pct.unwrap_or(100).min(100), false),
     };
-    let track_color = Color {
-        a: if tokens.appearance.preset == ResolvedAppearancePreset::HighContrast {
+    let track_color = design::with_alpha(
+        color,
+        if tokens.appearance.preset == ResolvedAppearancePreset::HighContrast {
             0.35
         } else {
             0.18
         },
-        ..color
-    };
+    );
     let fill_units = std::num::NonZeroU32::new(u32::from(percent.max(2))).expect("non-zero");
     let rem_units = std::num::NonZeroU32::new(u32::from(100u8.saturating_sub(percent.max(2))));
     let track = BoxDecoration::new()

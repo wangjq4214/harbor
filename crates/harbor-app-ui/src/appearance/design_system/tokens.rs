@@ -2,14 +2,13 @@ use harbor_app::workspace::{ResolvedAppearance, ResolvedAppearancePreset};
 use harbor_widget::style::{Border, Color, ControlColors};
 
 // Standard spacing scale (4, 8, 12, 16, 24, 32, 48 dp rhythm).
-#[allow(dead_code)] // Complete scale tokens consumed across T0002–T0004 migrations.
 pub(crate) const SPACE_1: f32 = 4.0;
 pub(crate) const SPACE_2: f32 = 8.0;
 pub(crate) const SPACE_3: f32 = 12.0;
 pub(crate) const SPACE_4: f32 = 16.0;
 pub(crate) const SPACE_6: f32 = 24.0;
 pub(crate) const SPACE_8: f32 = 32.0;
-#[allow(dead_code)] // Consumed by T0002–T0004 migrations.
+#[allow(dead_code)] // Consumed by T0003–T0004 migrations.
 pub(crate) const SPACE_12: f32 = 48.0;
 
 // Semantic spacing aliases.
@@ -23,18 +22,15 @@ pub(crate) const BUTTON_HEIGHT: f32 = SPACE_8;
 pub(crate) const BUTTON_HORIZONTAL_PADDING: f32 = SPACE_4;
 
 // Ordered corner radius ladder (4 / 6 / 8 / 12 dp + full-pill strictly for HUD/capsules).
-#[allow(dead_code)] // Consumed by T0002–T0004 migrations.
 pub(crate) const RADIUS_XS: f32 = 4.0;
 pub(crate) const RADIUS_SM: f32 = 6.0;
 pub(crate) const RADIUS_MD: f32 = 8.0;
 pub(crate) const RADIUS_LG: f32 = 12.0;
-#[allow(dead_code)] // Consumed by T0002–T0004 migrations.
 pub(crate) const RADIUS_PILL: f32 = 999.0;
 
 // Semantic corner radius aliases.
-#[allow(dead_code)] // Consumed by T0002–T0004 migrations.
+#[allow(dead_code)] // Consumed by T0003–T0004 migrations.
 pub(crate) const KEYCAP_RADIUS: f32 = RADIUS_XS;
-#[allow(dead_code)] // Consumed by T0002–T0004 migrations.
 pub(crate) const BADGE_RADIUS: f32 = RADIUS_XS;
 pub(crate) const TOOLTIP_RADIUS: f32 = RADIUS_SM;
 pub(crate) const RAIL_ROW_RADIUS: f32 = RADIUS_SM;
@@ -50,24 +46,24 @@ pub(crate) const BORDER_EMPHASIS: f32 = 1.5;
 pub(crate) const BORDER_HIGH_CONTRAST: f32 = 2.0;
 
 // Lucide SDF icon metrics (ADR 0057).
-#[allow(dead_code)] // Consumed by T0002–T0004 migrations.
 pub(crate) const ICON_XS: f32 = 12.0;
-#[allow(dead_code)] // Consumed by T0002–T0004 migrations.
 pub(crate) const ICON_SM: f32 = 14.0;
 pub(crate) const ICON_MD: f32 = 16.0;
 pub(crate) const ICON_LG: f32 = 18.0;
-#[allow(dead_code)] // Consumed by T0002–T0004 migrations.
+#[allow(dead_code)] // Consumed by T0003–T0004 migrations.
 pub(crate) const ICON_STROKE_DEFAULT: f32 = 1.75;
-#[allow(dead_code)] // Consumed by T0002–T0004 migrations.
 pub(crate) const ICON_LABEL_GAP: f32 = SPACE_2;
-#[allow(dead_code)] // Consumed by T0002–T0004 migrations.
 pub(crate) const ICON_LABEL_GAP_COMPACT: f32 = SPACE_1;
 
 /// Computes a concentric inner radius from an outer container radius and inset padding.
-#[allow(dead_code)] // Consumed by T0002–T0004 migrations.
 pub(crate) const fn concentric_radius(outer_radius: f32, inset: f32) -> f32 {
     let inner = outer_radius - inset;
     if inner > 0.0 { inner } else { 0.0 }
+}
+
+/// Returns `color` with its alpha channel replaced by `a`.
+pub(crate) const fn with_alpha(color: Color, a: f32) -> Color {
+    Color { a, ..color }
 }
 
 /// Computes a true capsule radius for compact HUD/status pills and selection capsules.

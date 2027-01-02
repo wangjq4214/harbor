@@ -11,14 +11,13 @@ use std::path::{Path, PathBuf};
 /// Every listed file must exist and currently contain at least one violation so
 /// exemptions cannot go stale silently.
 const TEMPORARY_MIGRATION_EXEMPTIONS: &[&str] = &[
-    // T0002: Docked chrome
-    "tab_rail/items.rs",
-    "tab_rail/overlays.rs",
     // T0003: Floating overlays & HUDs
     "palette.rs",
     "scratchpad.rs",
+    "search_bar.rs",
     "workspace/pane_overlays.rs",
     // T0004: Modals & popups
+    "confirmation.rs",
     "confirmation/preview.rs",
     "disconnect.rs",
     "group_popup.rs",
@@ -78,7 +77,8 @@ fn has_raw_color(code: &str) -> bool {
         let after = &code[pos + "Color".len()..];
         if is_ident_boundary(prev) {
             let trimmed = after.trim_start();
-            if trimmed.starts_with('{')
+            let is_return_type = code[..pos].trim_end().ends_with("->");
+            if (!is_return_type && trimmed.starts_with('{'))
                 || after.starts_with("::rgba(")
                 || after.starts_with("::rgb(")
             {
@@ -110,10 +110,75 @@ fn has_raw_spacing(code: &str) -> bool {
 
 fn scan_source(rel_path: &str, content: &str) -> Vec<Violation> {
     let mut violations = Vec::new();
+    let mut skipping_test_item = false;
+    let mut saw_test_item_brace = false;
+    let mut test_brace_depth: usize = 0;
+
     for (idx, line) in content.lines().enumerate() {
         let trimmed = line.trim_start();
+        if skipping_test_item {
+            if !saw_test_item_brace && trimmed.starts_with("#[") {
+                continue;
+            }
+            let code = line.split("//").next().unwrap_or("");
+            for ch in code.chars() {
+                match ch {
+                    '{' => {
+                        saw_test_item_brace = true;
+                        test_brace_depth += 1;
+                    }
+                    '}' if saw_test_item_brace => {
+                        test_brace_depth = test_brace_depth.saturating_sub(1);
+                        if test_brace_depth == 0 {
+                            skipping_test_item = false;
+                            saw_test_item_brace = false;
+                        }
+                    }
+                    ';' if !saw_test_item_brace => {
+                        skipping_test_item = false;
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
         if trimmed.starts_with("#[cfg(test)]") {
-            break;
+            let rest = trimmed["#[cfg(test)]".len()..].trim();
+            if rest.is_empty() {
+                skipping_test_item = true;
+                saw_test_item_brace = false;
+                test_brace_depth = 0;
+            } else {
+                // Single-line `#[cfg(test)] ...` item (e.g. `#[cfg(test)] use ...;`).
+                let mut depth: usize = 0;
+                let mut saw_brace = false;
+                let mut ended = false;
+                let code = rest.split("//").next().unwrap_or("");
+                for ch in code.chars() {
+                    match ch {
+                        '{' => {
+                            saw_brace = true;
+                            depth += 1;
+                        }
+                        '}' if saw_brace => {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 {
+                                ended = true;
+                            }
+                        }
+                        ';' if !saw_brace => {
+                            ended = true;
+                        }
+                        _ => {}
+                    }
+                }
+                if !ended {
+                    skipping_test_item = true;
+                    saw_test_item_brace = saw_brace;
+                    test_brace_depth = depth;
+                }
+            }
+            continue;
         }
         if trimmed.starts_with("//") || has_valid_allow_comment(line) {
             continue;
@@ -211,9 +276,21 @@ fn anti_drift_detects_all_violation_categories_and_validates_allow_comments() {
     let empty_allow = "BorderRadius::all(999.0) // design-system: allow(   )";
     assert_eq!(scan_source("sample.rs", empty_allow)[0].rule, "raw-radius");
 
-    // Token references and #[cfg(test)] tails are ignored.
-    let clean = "Column::new().gap(design::FIELD_GAP)\n#[cfg(test)]\nlet x = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };";
+    // Token references, return types, and #[cfg(test)] blocks are ignored.
+    let clean = "fn foo() -> Color {\n    Color::WHITE\n}\nColumn::new().gap(design::FIELD_GAP)\n#[cfg(test)]\nmod tests {\nlet x = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };\n}";
     assert!(scan_source("sample.rs", clean).is_empty());
+
+    // Violations AFTER #[cfg(test)] use ...; or #[cfg(test)] fn ... { ... } must still be detected.
+    let after_test_use =
+        "#[cfg(test)]\nuse std::time::Duration;\nlet c = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };";
+    assert_eq!(scan_source("sample.rs", after_test_use).len(), 1);
+    assert_eq!(scan_source("sample.rs", after_test_use)[0].line, 3);
+
+    let after_test_fn = "#[cfg(test)]\nfn helper() {\n    let ok = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };\n}\nlet bad = BorderRadius::all(7.0);";
+    let hits = scan_source("sample.rs", after_test_fn);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].rule, "raw-radius");
+    assert_eq!(hits[0].line, 5);
 }
 
 #[test]

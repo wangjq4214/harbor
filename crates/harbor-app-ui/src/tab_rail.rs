@@ -19,9 +19,8 @@ use harbor_app::{
 };
 use harbor_widget::prelude::*;
 
-use crate::appearance::design_system as app_design;
-
-pub(super) const EXPANDED_RAIL_SELECTION_RADIUS: f32 = app_design::PANEL_RADIUS;
+pub(super) const EXPANDED_RAIL_SELECTION_RADIUS: f32 = design::PANEL_RADIUS;
+pub(super) const RAIL_CONTENT_INSET: f32 = 6.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RailSurface {
@@ -333,7 +332,7 @@ pub(super) fn rail_contents(
         .keyed(rail_ctx.key(key))
     });
     let action_options = FlexOptions {
-        gap: 4.0,
+        gap: design::SPACE_1,
         cross_axis_alignment: CrossAxisAlignment::Center,
         ..Default::default()
     };
@@ -348,7 +347,7 @@ pub(super) fn rail_contents(
     let write_rail_rect = rail_ctx.write_drag_rects.clone();
     let rows_column = harbor_widget::view! {
         Column::with_options(FlexOptions {
-            gap: 4.0,
+            gap: design::SPACE_1,
             cross_axis_alignment: CrossAxisAlignment::Stretch,
             ..Default::default()
         }) => {
@@ -413,20 +412,20 @@ pub(super) fn rail_contents(
                     => ScrollView::new().controller(scroll)
                     => Padding::trbl(
                         if rail_ctx.surface == RailSurface::CompactFlyout {
-                            6.0
+                            RAIL_CONTENT_INSET
                         } else {
                             0.0
                         },
-                        6.0,
-                        4.0,
-                        6.0,
+                        RAIL_CONTENT_INSET,
+                        design::SPACE_1,
+                        RAIL_CONTENT_INSET,
                     )
                     => rows_content;
-                Padding::symmetric(6.0, 0.0)
+                Padding::symmetric(RAIL_CONTENT_INSET, 0.0)
                     => Separator::horizontal()
                         .color(rail_ctx.tokens.divider)
                         .expect("valid separator color");
-                Padding::all(6.0)
+                Padding::all(RAIL_CONTENT_INSET)
                     // Keep the same keyed controls mounted when only orientation changes.
                     => Flex::with_options(
                         if compact { Axis::Vertical } else { Axis::Horizontal },
@@ -448,8 +447,8 @@ pub(super) fn rail_style(cx: &BuildCx, compact: bool, tokens: &ProductTokens) ->
         InteractiveRowStyleSpec {
             foreground: tokens.foreground,
             min_height: 34.0,
-            horizontal_padding: if compact { 3.0 } else { 6.0 },
-            hc_border_width: 1.5,
+            horizontal_padding: if compact { 3.0 } else { RAIL_CONTENT_INSET },
+            hc_border_width: design::BORDER_EMPHASIS,
             hc_selected_border: true,
         },
     )
@@ -498,19 +497,17 @@ fn build_rail_glass_highlight(
     let fill = if suppressed {
         Color::TRANSPARENT
     } else {
-        Color {
-            a: rail_selected_alpha,
-            ..foreground
-        }
+        design::with_alpha(foreground, rail_selected_alpha)
     };
     // Native Liquid Glass (`GlassStyle::clear()`) uses a Squircle (n = 4.4), so r = 12.0
     // matches the corner curvature/inset of a circular (n = 2.0) r = 6.0 hover quad.
-    // Opaque fallbacks and floating overlays draw a circular DecoratedBox, so use RAIL_ROW_RADIUS.
+    // Opaque fallbacks and floating overlays draw a circular DecoratedBox, so use the
+    // concentric radius inside `PANEL_RADIUS` with `RAIL_CONTENT_INSET` (6.0 dp).
     let glass_enabled = use_native_glass && !suppressed;
     let capsule_radius = if glass_enabled {
         EXPANDED_RAIL_SELECTION_RADIUS
     } else {
-        app_design::RAIL_ROW_RADIUS
+        design::concentric_radius(design::PANEL_RADIUS, RAIL_CONTENT_INSET)
     };
     let mut glass_highlight = GlassHighlight::new()
         .controller(hl.controller())
@@ -520,8 +517,9 @@ fn build_rail_glass_highlight(
         .opaque_fill(fill)
         .expect("valid highlight fill");
     if !suppressed && appearance.preset == ResolvedAppearancePreset::HighContrast {
-        glass_highlight = glass_highlight
-            .opaque_border(Border::all(border_strong, 1.5).expect("valid hc border"));
+        glass_highlight = glass_highlight.opaque_border(
+            Border::all(border_strong, design::BORDER_EMPHASIS).expect("valid hc border"),
+        );
     }
     glass_highlight.child(child).into_child_view()
 }

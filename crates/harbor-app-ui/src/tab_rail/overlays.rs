@@ -59,10 +59,12 @@ fn hidden_button_glyphs(
             BoxDecoration::new()
                 .try_color(badge_bg)
                 .expect("valid attention badge fill")
-                .border_radius(BorderRadius::all(999.0).expect("valid badge radius")),
+                .border_radius(
+                    BorderRadius::all(app_design::RADIUS_PILL).expect("valid badge radius"),
+                ),
         )
         .child(
-            Padding::symmetric(5.0, 1.0)
+            Padding::symmetric(app_design::SPACE_1, 1.0)
                 .expect("valid badge padding")
                 .child(
                     TextLabel::new(if attention_count > 9 {
@@ -85,12 +87,12 @@ fn hidden_button_glyphs(
     harbor_widget::view! {
         Align::new(Alignment2D::CENTER).loose()
             => Row::with_options(FlexOptions {
-                gap: 5.0,
+                gap: app_design::ICON_LABEL_GAP_COMPACT,
                 cross_axis_alignment: CrossAxisAlignment::Center,
                 ..Default::default()
             }) => {
                 Icon::new(LucideIcon::Layers)
-                    .size(16.0)
+                    .size(app_design::ICON_MD)
                     .expect("valid floating rail icon size")
                     .foreground(fg)
                     .expect("valid floating rail icon color");
@@ -172,7 +174,7 @@ impl Component for CompactFlyoutOverlayView {
             Portal::new()
                 => Align::new(Alignment2D::TOP_LEFT)
                     .loose()
-                    .insets(Insets::all(4.0))
+                    .insets(Insets::all(app_design::SPACE_1))
                     .expect("valid compact flyout insets")
                 => MouseRegion::new()
                     .on_enter(move |_| ui_ov_enter.set_rail_overlay_hovered(true))
@@ -280,8 +282,8 @@ impl Component for HiddenRailView {
             let hover_for_pin = controller.hover().clone();
             let mut pin_style = super::rail_style(cx, true, &tokens);
             pin_style.min_height = 24.0;
-            pin_style.horizontal_padding = 4.0;
-            pin_style.radius = 6.0;
+            pin_style.horizontal_padding = app_design::SPACE_1;
+            pin_style.radius = app_design::RAIL_ROW_RADIUS;
             let popover_body = rail_contents(
                 cx,
                 &state,
@@ -304,9 +306,15 @@ impl Component for HiddenRailView {
                     cross_axis_alignment: CrossAxisAlignment::Stretch,
                     ..Default::default()
                 }) => {
-                    Padding::trbl(6.0, 6.0, 4.0, 10.0).expect("valid popover header padding")
+                    Padding::trbl(
+                        super::RAIL_CONTENT_INSET,
+                        super::RAIL_CONTENT_INSET,
+                        app_design::SPACE_1,
+                        app_design::SPACE_3,
+                    )
+                    .expect("valid popover header padding")
                         => Row::with_options(FlexOptions {
-                            gap: 4.0,
+                            gap: app_design::SPACE_1,
                             cross_axis_alignment: CrossAxisAlignment::Center,
                             ..Default::default()
                         }) => {
@@ -319,7 +327,7 @@ impl Component for HiddenRailView {
                                 => IconButton::new(LucideIcon::Columns2, "Pin tab rail")
                                     .style(pin_style)
                                     .expect("valid pin button style")
-                                    .icon_size(14.0)
+                                    .icon_size(app_design::ICON_SM)
                                     .expect("valid pin icon size")
                                     .on_click(move |_| {
                                         hover_for_pin.dismiss_immediately();
@@ -412,7 +420,7 @@ impl Component for HiddenRailView {
                     => crate::workspace::viewport_layout_observer(portal_viewport)
                     => Align::new(Alignment2D::TOP_LEFT)
                         .loose()
-                        .insets(Insets::all(8.0))
+                        .insets(Insets::all(app_design::SPACE_2))
                         .expect("valid hidden rail portal insets")
                     => MouseRegion::new()
                         .on_enter(move |_| ui_enter.set_rail_trigger_hovered(true))
