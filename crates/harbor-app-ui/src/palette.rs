@@ -1,7 +1,7 @@
 //! Command palette and profile chooser presentation.
 
 use crate::appearance::{
-    GlassAppearance,
+    GlassAppearance, SurfaceTier,
     design_system::{self, ProductTokens},
     popup_icon_button_style,
 };
@@ -60,8 +60,8 @@ fn transparent_row_style(theme: &Theme, foreground: Color) -> ControlStyle {
     };
     style.min_height = 0.0;
     style.horizontal_padding = 0.0;
-    style.border_width = 0.0;
-    style.radius = crate::appearance::design_system::PANEL_RADIUS;
+    style.border_width = design_system::BORDER_NONE;
+    style.radius = design_system::RAIL_ROW_RADIUS;
     style.normal = transparent;
     style.hovered = transparent;
     style.pressed = transparent;
@@ -73,16 +73,18 @@ fn transparent_row_style(theme: &Theme, foreground: Color) -> ControlStyle {
     style
 }
 
+const SHORTCUT_ROW_GAP: f32 = 2.0;
+
 fn shortcut_badges(chords: &[KeyChord], foreground: Color, tokens: &ProductTokens) -> View {
     let keycap = BoxDecoration::new()
         .try_color(tokens.keycap_fill)
         .unwrap()
-        .border(Border::all(tokens.keycap_border, 1.0).unwrap())
-        .border_radius(BorderRadius::all(4.0).unwrap());
+        .border(Border::all(tokens.keycap_border, design_system::BORDER_HAIRLINE).unwrap())
+        .border_radius(BorderRadius::all(design_system::KEYCAP_RADIUS).unwrap());
     harbor_widget::view! {
         Column::new()
             .cross_axis_alignment(CrossAxisAlignment::End)
-            .gap(2.0) => {
+            .gap(SHORTCUT_ROW_GAP) => {
             if chords.is_empty() {
                 TextLabel::new("Unbound")
                     .foreground(foreground)
@@ -118,7 +120,7 @@ pub(crate) fn render_with_appearance(
         controller.terminal_palette().background,
     );
     let tokens = ProductTokens::resolve(effective_appearance);
-    let appearance = GlassAppearance::for_appearance(effective_appearance, true);
+    let appearance = GlassAppearance::for_tier(SurfaceTier::ModalDialog, effective_appearance);
     let input = TextField::new(palette.input.clone())
         .decoration(appearance.input())
         .foreground(tokens.foreground)
@@ -195,23 +197,23 @@ pub(crate) fn render_with_appearance(
             .max_width(620.0)
             .keyed("command-palette")
             => SizedBox::width(620.0)
-            => appearance.glass_panel().padding_all(8.0)
+            => appearance.glass_panel().padding_all(design_system::SPACE_2)
             => ConstrainedBox::new().max_height_with(move |metrics| {
                 let editor = metrics.line_height + 12.0;
                 if visible == 0 {
-                    editor + 4.0 + metrics.line_height
+                    editor + design_system::SPACE_1 + metrics.line_height
                 } else {
                     editor
-                        + 8.0
-                        + metrics.line_height
+                        + design_system::SPACE_2
+                        + metrics.line_height * design_system::TextRole::Numeric.scale()
                         + visible as f32
                             * (PaletteRowHeight::height(shortcut_rows, metrics) + 12.0)
-                        + visible.saturating_sub(1) as f32 * 4.0
+                        + visible.saturating_sub(1) as f32 * design_system::SPACE_1
                 }
             })
             => Column::new()
                 .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                .gap(4.0) => {
+                .gap(design_system::SPACE_1) => {
                 if profiles_level {
                     profile_input_row(cx, &pctx, &entries, input)
                         .keyed(format!("profile-input-row-{generation}"));
@@ -223,7 +225,7 @@ pub(crate) fn render_with_appearance(
                         => ScrollView::new().controller(scroll.clone())
                         => Column::new()
                             .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                            .gap(4.0)
+                            .gap(design_system::SPACE_1)
                         => TextLabel::new(if profiles_level {
                             "No matching profiles"
                         } else {
@@ -240,12 +242,13 @@ pub(crate) fn render_with_appearance(
                         // Uniform rows let committed content geometry determine the exact row height.
                         => LayoutObserver::new(move |rect| {
                             row_height.set(
-                                (rect.size().height + 4.0) / entries_count as f32 - 4.0,
+                                (rect.size().height + design_system::SPACE_1) / entries_count as f32
+                                    - design_system::SPACE_1,
                             );
                         })
                         => Column::new()
                             .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                            .gap(4.0) => {
+                            .gap(design_system::SPACE_1) => {
                             for (index, entry) in entries.iter().enumerate() {
                                 palette_entry_row(cx, &pctx, index, entry);
                             }
@@ -320,7 +323,7 @@ fn profile_input_row<I: Component + Clone + 'static>(
             ConstrainedBox::new().max_height_with(|metrics| metrics.line_height + 12.0)
                 => Row::new()
                     .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .gap(4.0) => {
+                    .gap(design_system::SPACE_1) => {
                     back.keyed("profile-back");
                     Expanded::new() => input.clone();
                     // Retire a press if reload/navigation changes the selected recipe.
@@ -366,10 +369,10 @@ fn palette_entry_row(
     let (highlight_fg, highlight_bg) = if disabled {
         (
             disabled_fg,
-            Some(Color {
-                a: tokens.match_highlight_bg.a * 0.45,
-                ..tokens.match_highlight_bg
-            }),
+            Some(design_system::with_alpha(
+                tokens.match_highlight_bg,
+                tokens.match_highlight_bg.a * 0.45,
+            )),
         )
     } else {
         (tokens.match_highlight_fg, Some(tokens.match_highlight_bg))
@@ -406,7 +409,7 @@ fn palette_entry_row(
         Row::new().cross_axis_alignment(CrossAxisAlignment::Center) => {
             View::leaf(PaletteRowHeight { shortcut_rows });
             Expanded::new() => label;
-            Padding::trbl(0.0, 0.0, 0.0, 12.0) => {
+            Padding::trbl(0.0, 0.0, 0.0, design_system::SPACE_3) => {
                 if let Some(profile_id_label) = profile_id_label {
                     profile_id_label;
                 } else if let Some(shortcuts) = shortcuts {
@@ -428,7 +431,7 @@ fn palette_entry_row(
         .on_activate(move |_| activate.palette_submit_entry(generation, selected_entry.clone()))
         .child_with(move |_cx, state| {
             let content = harbor_widget::view! {
-                Padding::symmetric(8.0, 6.0) => row.clone();
+                Padding::symmetric(design_system::SPACE_2, 6.0) => row.clone();
             };
             match design_system::overlay_row_decoration(&row_tokens, foreground, state) {
                 Some(decoration) => harbor_widget::view! {
@@ -461,6 +464,8 @@ fn palette_footer(
         entry_count,
         if profiles_level { "back" } else { "close" }
     ))
+    .scale(design_system::TextRole::Numeric.scale())
+    .expect("valid footer scale")
     .foreground(foreground)
     .expect("valid color")
     .build(cx)

@@ -70,10 +70,12 @@ fn palette_row_height_is_uniform_across_navigation_and_filtered_result_counts() 
                 let (panel, row) = palette_geometry(&runtime);
                 assert_eq!(row.size().height, row_height, "query: {query}");
                 assert_palette_title_centered(&runtime, row, title, lines);
-                assert_eq!(
+                let expected_height =
+                    full_panel.size().height - (5 - visible) as f32 * (row_height + 4.0);
+                assert!(
+                    (panel.size().height - expected_height).abs() < 1e-3,
+                    "fewer matches use their actual row count without empty slots: {query} (got {}, expected {expected_height})",
                     panel.size().height,
-                    full_panel.size().height - (5 - visible) as f32 * (row_height + 4.0),
-                    "fewer matches use their actual row count without empty slots: {query}",
                 );
             }
             assert!(bytes.lock().unwrap().is_empty());

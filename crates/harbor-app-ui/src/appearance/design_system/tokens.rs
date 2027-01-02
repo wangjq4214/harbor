@@ -29,7 +29,6 @@ pub(crate) const RADIUS_LG: f32 = 12.0;
 pub(crate) const RADIUS_PILL: f32 = 999.0;
 
 // Semantic corner radius aliases.
-#[allow(dead_code)] // Consumed by T0003–T0004 migrations.
 pub(crate) const KEYCAP_RADIUS: f32 = RADIUS_XS;
 pub(crate) const BADGE_RADIUS: f32 = RADIUS_XS;
 pub(crate) const TOOLTIP_RADIUS: f32 = RADIUS_SM;

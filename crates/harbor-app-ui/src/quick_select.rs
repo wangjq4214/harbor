@@ -1,6 +1,9 @@
 //! In-window Quick Select / Hints modal input router and typographic status pill.
 
-use crate::appearance::{GlassAppearance, design_system::ProductTokens};
+use crate::appearance::{
+    GlassAppearance, SurfaceTier,
+    design_system::{self as design, ProductTokens},
+};
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, QuickSelectCommand},
     overlay::popups::Popup,
@@ -43,7 +46,7 @@ fn panel(
         ui.terminal_palette().background,
     );
     let tokens = ProductTokens::resolve(effective_appearance);
-    let glass = GlassAppearance::for_appearance(effective_appearance, false);
+    let glass = GlassAppearance::for_tier(SurfaceTier::CompactHud, effective_appearance);
     let accent = ui.terminal_palette().normal[3].components();
     let accent_color = Color::from_srgb(accent[0], accent[1], accent[2], 1.0);
     let dispatcher = ui.dispatcher();
@@ -131,7 +134,8 @@ fn status_pill_view(
     glass: &GlassAppearance,
     accent: Color,
 ) -> View {
-    let badge = (!prefix.is_empty()).then(|| (format!("{prefix}_"), 0.88));
+    let badge =
+        (!prefix.is_empty()).then(|| (format!("{prefix}_"), design::TextRole::Numeric.scale()));
     crate::pane_modal::typographic_status_pill(
         glass,
         tokens,

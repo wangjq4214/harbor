@@ -292,13 +292,13 @@ impl GlassAppearance {
             SurfaceTier::ModalDialog => Self::build_panel_recipe(appearance, true),
             SurfaceTier::CompactHud => {
                 let mut surface = Self::build_panel_recipe(appearance, false);
-                surface.radius = BorderRadius::all(design_system::full_pill_radius(28.0)).unwrap();
+                surface.radius = BorderRadius::all(design_system::RADIUS_PILL).unwrap();
                 surface
             }
             SurfaceTier::WarningHud => {
                 let tokens = ProductTokens::resolve(appearance);
                 let base = Self::build_panel_recipe(appearance, false);
-                let radius = BorderRadius::all(design_system::full_pill_radius(36.0)).unwrap();
+                let radius = BorderRadius::all(design_system::RADIUS_PILL).unwrap();
                 if appearance.opaque_surfaces() {
                     return Self {
                         glass_style: None,
@@ -887,7 +887,7 @@ mod tests {
                 assert_eq!(
                     pill,
                     GlassAppearance {
-                        radius: BorderRadius::all(14.0).unwrap(),
+                        radius: BorderRadius::all(design_system::RADIUS_PILL).unwrap(),
                         ..base
                     }
                 );
@@ -914,14 +914,20 @@ mod tests {
     fn broadcast_pill_for_enables_blur_in_glass_and_disables_in_opaque() {
         let dark_glass = GlassAppearance::broadcast_pill_for(ResolvedAppearance::default());
         assert!(dark_glass.glass_style.is_some());
-        assert_eq!(dark_glass.radius, BorderRadius::all(18.0).unwrap());
+        assert_eq!(
+            dark_glass.radius,
+            BorderRadius::all(design_system::RADIUS_PILL).unwrap()
+        );
 
         let light_glass = GlassAppearance::broadcast_pill_for(ResolvedAppearance {
             preset: ResolvedAppearancePreset::Light,
             ..ResolvedAppearance::default()
         });
         assert!(light_glass.glass_style.is_some());
-        assert_eq!(light_glass.radius, BorderRadius::all(18.0).unwrap());
+        assert_eq!(
+            light_glass.radius,
+            BorderRadius::all(design_system::RADIUS_PILL).unwrap()
+        );
 
         let opaque = GlassAppearance::broadcast_pill_for(ResolvedAppearance {
             preset: ResolvedAppearancePreset::Dark,

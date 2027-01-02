@@ -1,6 +1,9 @@
 //! In-window Vi / Copy mode modal input router and minimalist typographic status pill.
 
-use crate::appearance::{GlassAppearance, design_system::ProductTokens};
+use crate::appearance::{
+    GlassAppearance, SurfaceTier,
+    design_system::{self as design, ProductTokens},
+};
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CopyModeCommand},
     overlay::copy_mode::{
@@ -185,7 +188,7 @@ fn panel(
         ui.terminal_palette().background,
     );
     let tokens = ProductTokens::resolve(effective_appearance);
-    let glass = GlassAppearance::for_appearance(effective_appearance, false);
+    let glass = GlassAppearance::for_tier(SurfaceTier::CompactHud, effective_appearance);
     let palette = ui.terminal_palette();
     let accent_rgb = match overlay.projection().visual {
         Some(CopyModeVisualKind::Block) => palette.normal[5].components(),
@@ -254,7 +257,7 @@ fn status_pill_view(
         Some(CopyModePendingOperator::Y) => pending.push('y'),
         None => {}
     }
-    let badge = (!pending.is_empty()).then_some((pending, 0.86));
+    let badge = (!pending.is_empty()).then_some((pending, design::TextRole::Caption.scale()));
     let line_label = Some(format!(
         "L{}/{}",
         projection.cursor_line_1based,

@@ -287,7 +287,8 @@ fn corner_squircle_sdf(p: vec2<f32>, rect: vec4<f32>, radii: vec4<f32>, n_in: f3
         select(radii.w, radii.z, right),
         bottom,
     );
-    let r = clamp(raw_r, 0.0, min(half_size.x, half_size.y));
+    let half_min = min(half_size.x, half_size.y);
+    let r = clamp(raw_r, 0.0, half_min);
     let signs = vec2<f32>(select(-1.0, 1.0, local.x >= 0.0), select(-1.0, 1.0, local.y >= 0.0));
     let q = abs(local) - half_size + vec2<f32>(r);
 
@@ -302,7 +303,10 @@ fn corner_squircle_sdf(p: vec2<f32>, rect: vec4<f32>, radii: vec4<f32>, n_in: f3
         return vec3<f32>(distance, normal * signs);
     }
 
-    let n = clamp(n_in, 2.0, 8.0);
+    // Full-pill shapes (radius >= half_min) use true circular arcs (n = 2.0)
+    // so endcaps read as real semicircles rather than flattened squircles.
+    let is_pill = raw_r >= half_min - 0.5;
+    let n = select(clamp(n_in, 2.0, 8.0), 2.0, is_pill);
     let u = max(q, vec2<f32>(0.00001)) / r;
     let ux_n = pow(u.x, n);
     let uy_n = pow(u.y, n);

@@ -11,11 +11,6 @@ use std::path::{Path, PathBuf};
 /// Every listed file must exist and currently contain at least one violation so
 /// exemptions cannot go stale silently.
 const TEMPORARY_MIGRATION_EXEMPTIONS: &[&str] = &[
-    // T0003: Floating overlays & HUDs
-    "palette.rs",
-    "scratchpad.rs",
-    "search_bar.rs",
-    "workspace/pane_overlays.rs",
     // T0004: Modals & popups
     "confirmation.rs",
     "confirmation/preview.rs",

@@ -1,6 +1,12 @@
 //! In-window session search bar popup presentation.
 
-use crate::appearance::{GlassAppearance, design_system::ProductTokens, search_icon_button_style};
+use crate::appearance::{
+    GlassAppearance, SurfaceTier,
+    design_system::{self as design, ProductTokens},
+    search_icon_button_style,
+};
+
+const SEARCH_INPUT_VPADDING: f32 = 2.0;
 use harbor_app::{
     command::{AppCommand, AppCommandRequest, CommandSource},
     tab_rail::view::TabFocusPolicy,
@@ -125,15 +131,17 @@ pub(crate) fn search_bar_panel(
         controller.terminal_palette().background,
     );
     let tokens = ProductTokens::resolve(effective_appearance);
-    let appearance = GlassAppearance::for_appearance(effective_appearance, false);
+    let appearance = GlassAppearance::for_tier(SurfaceTier::FloatingPanel, effective_appearance);
     let is_error = matches!(
         status,
         "Invalid regex" | "Regex too large" | "Query exceeds 128 UTF-8 bytes"
     );
     let mut input_decoration = appearance.input();
     if is_error {
-        input_decoration = input_decoration
-            .border(Border::all(tokens.status_error, 1.0).expect("valid search error border"));
+        input_decoration = input_decoration.border(
+            Border::all(tokens.status_error, design::BORDER_HAIRLINE)
+                .expect("valid search error border"),
+        );
     }
     let changed_ui = controller.clone();
     let submit = controller.dispatcher();
@@ -142,7 +150,7 @@ pub(crate) fn search_bar_panel(
         .decoration(input_decoration)
         .foreground(tokens.foreground)
         .expect("valid search input foreground")
-        .padding(Insets::symmetric(5.0, 2.0))
+        .padding(Insets::symmetric(design::SPACE_1, SEARCH_INPUT_VPADDING))
         .expect("valid field padding")
         .placeholder("Find…")
         .focus_handle(focus_handle)
@@ -185,7 +193,7 @@ pub(crate) fn search_bar_panel(
     };
     let divider_color = tokens.divider;
     let divider = || {
-        SizedBox::new(Size::new(1.0, 18.0))
+        SizedBox::new(Size::new(design::BORDER_HAIRLINE, design::ICON_LG))
             .expect("valid search divider size")
             .child(DecoratedBox::new(
                 BoxDecoration::new()
@@ -254,11 +262,9 @@ pub(crate) fn search_bar_panel(
             // Status text changes frequently; reserve a right-aligned slot instead of resizing the editor.
             SizedBox::width(status_width)
                 => Align::new(Alignment2D::CENTER_RIGHT)
-                => TextLabel::new(status)
+                => design::numeric_readout_with_tokens(status, &tokens)
                     .foreground(status_foreground)
                     .expect("valid color")
-                    .scale(0.88)
-                    .expect("valid status label scale")
                     .ellipsis();
             icon_button(
                 LucideIcon::ChevronUp,

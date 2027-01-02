@@ -95,7 +95,6 @@ pub(crate) fn text_with_tokens(
 ///
 /// Note: `harbor_widget::TextLabel` does not yet expose OpenType tabular-numeral (`tnum`)
 /// or per-label font-family selection; once available in `harbor-widget`, enable it here.
-#[allow(dead_code)] // Consumed by T0003 overlay/HUD migrations.
 pub(crate) fn numeric_readout_with_tokens(
     value: impl Into<String>,
     tokens: &ProductTokens,

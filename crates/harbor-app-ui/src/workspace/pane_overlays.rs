@@ -11,8 +11,9 @@ use harbor_widget::prelude::*;
 
 use super::{shortcut_tooltip, viewport_layout_observer};
 use crate::appearance::{
-    GlassAppearance, design_system::ProductTokens, popup_icon_button_style,
-    terminal_overlay_appearance,
+    GlassAppearance, SurfaceTier,
+    design_system::{self as design, ProductTokens},
+    popup_icon_button_style, terminal_overlay_appearance,
 };
 
 fn pane_pill_transition() -> TransitionSpec {
@@ -20,10 +21,10 @@ fn pane_pill_transition() -> TransitionSpec {
 }
 const PANE_INDICATOR_REST_WIDTH: f32 = 44.0;
 const PANE_INDICATOR_REST_HEIGHT: f32 = 7.0;
-const PANE_INDICATOR_REST_RADIUS: f32 = 3.5;
+const PANE_INDICATOR_REST_RADIUS: f32 = design::full_pill_radius(PANE_INDICATOR_REST_HEIGHT);
 const PANE_PILL_EXPANDED_WIDTH: f32 = 64.0;
 const PANE_PILL_EXPANDED_HEIGHT: f32 = 28.0;
-const PANE_PILL_EXPANDED_RADIUS: f32 = 14.0;
+const PANE_PILL_EXPANDED_RADIUS: f32 = design::full_pill_radius(PANE_PILL_EXPANDED_HEIGHT);
 const PANE_PILL_LAYOUT_BUTTON_STEP: f32 = 24.0;
 const PANE_PILL_LAYOUT_DIVIDER_GAP: f32 = 7.0;
 const PANE_PILL_HORIZONTAL_MARGIN: f32 = 32.0;
@@ -96,7 +97,7 @@ pub(super) fn pane_pill_expanded_width(pane_count: usize, pane_width: Option<f32
 pub(super) const PANE_DRAG_GHOST_WIDTH: f32 = 236.0;
 pub(super) const PANE_DRAG_GHOST_HEIGHT: f32 = 128.0;
 pub(super) const PANE_DRAG_GHOST_OFFSET: f32 = 14.0;
-pub(super) const PANE_DRAG_GHOST_MARGIN: f32 = 8.0;
+pub(super) const PANE_DRAG_GHOST_MARGIN: f32 = design::SPACE_2;
 
 fn empty_overlay() -> View {
     harbor_widget::view! {
@@ -111,25 +112,25 @@ fn accent_drop_decoration(
     glass_alpha: f32,
 ) -> BoxDecoration {
     let tokens = ProductTokens::resolve(appearance);
-    let fill = Color {
-        a: if appearance.opaque_surfaces() {
+    let fill = design::with_alpha(
+        tokens.accent,
+        if appearance.opaque_surfaces() {
             opaque_alpha
         } else {
             glass_alpha
         },
-        ..tokens.accent
-    };
+    );
     let border_width = if appearance.preset == ResolvedAppearancePreset::HighContrast {
-        2.5
+        design::BORDER_HIGH_CONTRAST
     } else {
-        1.5
+        design::BORDER_EMPHASIS
     };
     let border = Border::all(tokens.accent, border_width).expect("valid drop overlay border");
     BoxDecoration::new()
         .try_color(fill)
         .expect("valid drop overlay fill")
         .border(border)
-        .border_radius(BorderRadius::all(6.0).unwrap())
+        .border_radius(BorderRadius::all(design::RAIL_ROW_RADIUS).unwrap())
 }
 
 pub(super) struct PaneHoverPill {
@@ -179,9 +180,9 @@ impl Component for PaneHoverPill {
         let maximize_label = shortcut_tooltip("Maximize pane", self.maximize_shortcut.as_deref());
         let mut button_style = popup_icon_button_style(cx, appearance);
         button_style.min_height = 22.0;
-        button_style.icon_size = 12.0;
-        button_style.horizontal_padding = 5.0;
-        button_style.radius = 11.0;
+        button_style.icon_size = design::ICON_XS;
+        button_style.horizontal_padding = design::SPACE_1;
+        button_style.radius = design::full_pill_radius(22.0);
         let close_style = button_style.clone();
 
         let divider_decoration = BoxDecoration::new()
@@ -204,7 +205,7 @@ impl Component for PaneHoverPill {
                                 => IconButton::new(icon, label)
                                     .style(style)
                                     .expect("valid pane layout button style")
-                                    .icon_size(12.0)
+                                    .icon_size(design::ICON_XS)
                                     .expect("valid pane layout icon size")
                                     .focusable(false)
                                     .on_click(move |_| {
@@ -241,7 +242,7 @@ impl Component for PaneHoverPill {
                         if show_layout_buttons {
                             Padding::trbl(0.0, 2.0, 0.0, 2.0)
                                 .expect("valid pane pill divider padding")
-                                => SizedBox::new(Size::new(1.0, 14.0))
+                                => SizedBox::new(Size::new(design::BORDER_HAIRLINE, design::ICON_SM))
                                     .expect("valid pane pill divider size")
                                 => DecoratedBox::new(divider_decoration)
                                     .keyed(format!("pane-pill-divider-{pane_id}"));
@@ -251,7 +252,7 @@ impl Component for PaneHoverPill {
                             => IconButton::new(LucideIcon::Square, &maximize_label)
                                 .style(button_style)
                                 .expect("valid pane maximize button style")
-                                .icon_size(12.0)
+                                .icon_size(design::ICON_XS)
                                 .expect("valid pane maximize icon size")
                                 .focusable(false)
                                 .on_click(move |_| {
@@ -269,7 +270,7 @@ impl Component for PaneHoverPill {
                             => IconButton::new(LucideIcon::X, "Close pane")
                                 .style(close_style)
                                 .expect("valid pane close button style")
-                                .icon_size(12.0)
+                                .icon_size(design::ICON_XS)
                                 .expect("valid pane close icon size")
                                 .focusable(false)
                                 .on_click(move |_| {
@@ -335,7 +336,7 @@ impl Component for PaneHoverPill {
         harbor_widget::view! {
             Align::new(Alignment2D::TOP_CENTER)
                 .loose()
-                .insets(Insets::trbl(4.0, 8.0, 0.0, 8.0))
+                .insets(Insets::trbl(design::SPACE_1, design::SPACE_2, 0.0, design::SPACE_2))
                 .expect("valid pane pill alignment insets")
                 => MouseRegion::new()
                     .cursor(CursorShape::Grab)
@@ -364,7 +365,7 @@ impl Component for PaneFileDropOverlay {
         let decoration = accent_drop_decoration(self.appearance, 0.24, 0.14);
         harbor_widget::view! {
             IgnorePointer::new()
-                => Padding::all(4.0).expect("valid file drop overlay padding")
+                => Padding::all(design::SPACE_1).expect("valid file drop overlay padding")
                 => DecoratedBox::new(decoration)
                     .keyed(format!("pane-file-drop-highlight-{}", self.pane_id.0));
         }
@@ -386,34 +387,18 @@ impl Component for PaneDropPreviewOverlay {
         let tokens = ProductTokens::resolve(self.appearance);
         if visual.source_pane == self.pane_id {
             let dim_fill = if self.appearance.opaque_surfaces() {
-                Color {
-                    a: 0.20,
-                    ..tokens.surface_elevated
-                }
+                design::with_alpha(tokens.surface_elevated, 0.20)
             } else if self.appearance.preset == ResolvedAppearancePreset::Light {
-                Color {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 0.14,
-                }
+                design::with_alpha(Color::BLACK, 0.14)
             } else {
-                Color {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 0.28,
-                }
+                design::with_alpha(Color::BLACK, 0.28)
             };
             let dim_border = Border::all(
-                Color {
-                    a: 0.55,
-                    ..tokens.accent
-                },
+                design::with_alpha(tokens.accent, 0.55),
                 if self.appearance.preset == ResolvedAppearancePreset::HighContrast {
-                    2.0
+                    design::BORDER_HIGH_CONTRAST
                 } else {
-                    1.5
+                    design::BORDER_EMPHASIS
                 },
             )
             .expect("valid source dim border");
@@ -421,7 +406,7 @@ impl Component for PaneDropPreviewOverlay {
                 .try_color(dim_fill)
                 .expect("valid source dim fill")
                 .border(dim_border)
-                .border_radius(BorderRadius::all(6.0).unwrap());
+                .border_radius(BorderRadius::all(design::RAIL_ROW_RADIUS).unwrap());
             return harbor_widget::view! {
                 IgnorePointer::new()
                     => Padding::all(2.0).expect("valid source dim padding")
@@ -438,7 +423,7 @@ impl Component for PaneDropPreviewOverlay {
             PaneDropTarget::SwapWithPane { target } if target == self.pane_id => {
                 harbor_widget::view! {
                     IgnorePointer::new()
-                        => Padding::all(8.0).expect("valid swap preview padding")
+                        => Padding::all(design::SPACE_2).expect("valid swap preview padding")
                         => DecoratedBox::new(decoration)
                             .keyed(format!("pane-drop-swap-{}", self.pane_id.0));
                 }
@@ -537,11 +522,17 @@ impl Component for PaneDragGhostOverlay {
         let appearance =
             terminal_overlay_appearance(self.appearance, self.ui.terminal_palette().background);
         let tokens = ProductTokens::resolve(appearance);
-        let glass = GlassAppearance::for_appearance(appearance, false);
+        let glass = GlassAppearance::for_tier(SurfaceTier::FloatingPanel, appearance);
         let preview_bg = BoxDecoration::new()
             .try_color(glass.input_fill)
             .expect("valid drag preview inset fill")
-            .border_radius(BorderRadius::all(6.0).unwrap());
+            .border_radius(
+                BorderRadius::all(design::concentric_radius(
+                    design::PANEL_RADIUS,
+                    design::SPACE_2,
+                ))
+                .unwrap(),
+            );
 
         harbor_widget::view! {
             Portal::new()
@@ -556,7 +547,7 @@ impl Component for PaneDragGhostOverlay {
                 => SizedBox::new(Size::new(PANE_DRAG_GHOST_WIDTH, PANE_DRAG_GHOST_HEIGHT))
                     .expect("valid drag ghost size")
                 => IgnorePointer::new()
-                => glass.glass_panel().padding_all(8.0).keyed("pane-drag-ghost-card")
+                => glass.glass_panel().padding_all(design::SPACE_2).keyed("pane-drag-ghost-card")
                 => harbor_widget::Column::with_options(FlexOptions {
                     gap: 6.0,
                     cross_axis_alignment: CrossAxisAlignment::Stretch,
@@ -568,14 +559,14 @@ impl Component for PaneDragGhostOverlay {
                         ..Default::default()
                     }) => {
                         Icon::new(LucideIcon::Terminal)
-                            .size(13.0)
+                            .size(design::ICON_SM)
                             .expect("valid drag ghost icon size")
                             .foreground(tokens.accent)
                             .expect("valid drag ghost icon color");
                         Expanded::new()
                             => TextLabel::new(intent_label)
                                 .ellipsis()
-                                .scale(0.85)
+                                .scale(design::TextRole::Caption.scale())
                                 .expect("valid drag ghost intent scale")
                                 .foreground(tokens.foreground)
                                 .expect("valid drag ghost intent color")
@@ -589,12 +580,12 @@ impl Component for PaneDragGhostOverlay {
                         => Padding::all(6.0).expect("valid drag ghost preview padding")
                         => harbor_widget::Column::with_options(FlexOptions {
                             gap: 2.0,
-                            cross_axis_alignment: CrossAxisAlignment::Start,
+                            cross_axis_alignment: CrossAxisAlignment::Stretch,
                             ..Default::default()
                         }) => {
                             if preview_lines.is_empty() {
                                 TextLabel::new("Terminal")
-                                    .scale(0.75)
+                                    .scale(design::TextRole::Micro.scale())
                                     .expect("valid drag ghost placeholder scale")
                                     .foreground(tokens.secondary)
                                     .expect("valid drag ghost placeholder color");
@@ -602,7 +593,7 @@ impl Component for PaneDragGhostOverlay {
                                 for line in preview_lines {
                                     TextLabel::new(line)
                                         .ellipsis()
-                                        .scale(0.75)
+                                        .scale(design::TextRole::Micro.scale())
                                         .expect("valid drag ghost line scale")
                                         .foreground(tokens.secondary)
                                         .expect("valid drag ghost line color");
@@ -647,17 +638,15 @@ impl Component for PaneExitPill {
 
         let mut base_style = cx.theme().icon_button.clone();
         base_style.min_height = 24.0;
-        base_style.icon_size = 13.0;
-        base_style.horizontal_padding = 5.0;
-        base_style.radius = 12.0;
-        base_style.border_width = 0.0;
+        base_style.icon_size = design::ICON_SM;
+        base_style.horizontal_padding = design::SPACE_1;
+        base_style.radius = design::full_pill_radius(24.0);
+        base_style.border_width = design::BORDER_NONE;
         base_style.normal.background = Color::TRANSPARENT;
         base_style.selected.background = Color::TRANSPARENT;
         base_style.disabled.background = Color::TRANSPARENT;
-        base_style.normal.foreground = Color {
-            a: tokens.foreground.a * 0.85,
-            ..tokens.foreground
-        };
+        base_style.normal.foreground =
+            design::with_alpha(tokens.foreground, tokens.foreground.a * 0.85);
         base_style.disabled.foreground = tokens.muted;
         base_style.focus_ring = tokens.focus_ring;
         base_style.normal_backdrop = None;
@@ -668,14 +657,8 @@ impl Component for PaneExitPill {
             base_style.hovered.background = tokens.surface_elevated;
             base_style.pressed.background = tokens.accent;
         } else {
-            base_style.hovered.background = Color {
-                a: 0.10,
-                ..tokens.foreground
-            };
-            base_style.pressed.background = Color {
-                a: 0.16,
-                ..tokens.foreground
-            };
+            base_style.hovered.background = design::with_alpha(tokens.foreground, 0.10);
+            base_style.pressed.background = design::with_alpha(tokens.foreground, 0.16);
         }
 
         let mut restart_style = base_style.clone();
@@ -691,14 +674,8 @@ impl Component for PaneExitPill {
         close_style.hovered.foreground = tokens.status_error;
         close_style.pressed.foreground = tokens.status_error;
         if !is_high_contrast {
-            close_style.hovered.background = Color {
-                a: 0.12,
-                ..tokens.status_error
-            };
-            close_style.pressed.background = Color {
-                a: 0.20,
-                ..tokens.status_error
-            };
+            close_style.hovered.background = design::with_alpha(tokens.status_error, 0.12);
+            close_style.pressed.background = design::with_alpha(tokens.status_error, 0.20);
         }
 
         let divider_deco = BoxDecoration::new()
@@ -716,29 +693,39 @@ impl Component for PaneExitPill {
                 PositionAlignment::End,
             ))
                 .loose()
-                .insets(Insets::trbl(0.0, 12.0, 14.0, 12.0))
+                .insets(Insets {
+                    top: 0.0,
+                    right: design::SPACE_3,
+                    bottom: design::SPACE_3,
+                    left: design::SPACE_3,
+                })
                 .expect("valid exit pill alignment insets")
                 => glass
                     .glass_panel()
-                    .padding(Insets::trbl(4.0, 6.0, 4.0, 12.0))
+                    .padding(Insets::trbl(
+                        design::SPACE_1,
+                        design::SPACE_2,
+                        design::SPACE_1,
+                        design::SPACE_3,
+                    ))
                     .keyed(format!("pane-exit-pill-{pane_id}"))
                     => Row::with_options(FlexOptions {
-                        gap: 6.0,
+                        gap: design::ICON_LABEL_GAP,
                         cross_axis_alignment: CrossAxisAlignment::Center,
                         ..Default::default()
                     }) => {
                         Icon::new(icon)
-                            .size(13.0)
+                            .size(design::ICON_SM)
                             .expect("valid exit pill icon size")
                             .foreground(icon_color)
                             .expect("valid exit pill icon color");
                         TextLabel::new(label)
-                            .scale(0.85)
+                            .scale(design::TextRole::Caption.scale())
                             .expect("valid exit pill label scale")
                             .foreground(tokens.foreground)
                             .expect("valid exit pill label color")
                             .keyed(format!("pane-exit-label-{pane_id}"));
-                        SizedBox::new(Size::new(1.0, 14.0))
+                        SizedBox::new(Size::new(design::BORDER_HAIRLINE, design::ICON_SM))
                             .expect("valid exit pill divider size")
                             => DecoratedBox::new(divider_deco);
                         Tooltip::new("Restart pane (Enter)")
@@ -746,7 +733,7 @@ impl Component for PaneExitPill {
                             => IconButton::new(LucideIcon::RotateCw, "Restart pane")
                                 .style(restart_style)
                                 .expect("valid exit pill restart style")
-                                .icon_size(13.0)
+                                .icon_size(design::ICON_SM)
                                 .expect("valid exit pill restart icon size")
                                 .focusable(false)
                                 .on_click(move |_| {
@@ -764,7 +751,7 @@ impl Component for PaneExitPill {
                             => IconButton::new(LucideIcon::X, "Close pane")
                                 .style(close_style)
                                 .expect("valid exit pill close style")
-                                .icon_size(13.0)
+                                .icon_size(design::ICON_SM)
                                 .expect("valid exit pill close icon size")
                                 .focusable(false)
                                 .on_click(move |_| {

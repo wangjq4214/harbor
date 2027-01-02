@@ -137,7 +137,7 @@ fn search_status_changes_do_not_resize_input_or_shift_result_and_buttons() {
         assert_eq!(initial.1.size().width, 108.0, "compact fixed result slot");
         assert_eq!(
             initial.0.size().width,
-            (search_panel_rect(&runtime).size().width - 329.0).max(0.0),
+            (search_panel_rect(&runtime).size().width - 327.0).max(0.0),
             "space released by the result slot belongs to the input"
         );
         for _ in 0..3 {
