@@ -96,7 +96,7 @@ fn reload_command_is_configurable_and_live_semantics_never_return_fallback() {
 #[test]
 fn registry_ids_and_defaults_are_unique_and_complete() {
     let registry = command_registry();
-    assert_eq!(registry.len(), 89);
+    assert_eq!(registry.len(), 108);
     let copy_mode_entry = registry
         .iter()
         .find(|entry| entry.id == "terminal.vi-copy-mode")
@@ -455,6 +455,9 @@ fn open_output_in_editor_is_palette_visible_unbound_and_alt_screen_enabled() {
             session: SessionId(1),
         },
         title: "pwsh".to_owned(),
+        custom_title: None,
+        color_tag: None,
+        pinned: false,
         working_directory: None,
         shell_integration: None,
         command_status: None,
@@ -504,6 +507,9 @@ fn failed_command_navigation_commands_are_palette_visible_unbound_and_primary_on
             session: SessionId(1),
         },
         title: "pwsh".to_owned(),
+        custom_title: None,
+        color_tag: None,
+        pinned: false,
         working_directory: None,
         shell_integration: None,
         command_status: None,
@@ -874,6 +880,9 @@ fn pane_navigation_resize_and_broadcast_commands_are_registered_and_scoped() {
             session: crate::tab_model::SessionId(1),
         },
         title: "pwsh".to_owned(),
+        custom_title: None,
+        color_tag: None,
+        pinned: false,
         working_directory: None,
         shell_integration: None,
         command_status: None,
@@ -931,6 +940,9 @@ fn quick_layout_preset_commands_are_registered_unbound_and_pane_count_scoped() {
             session: crate::tab_model::SessionId(1),
         },
         title: "pwsh".to_owned(),
+        custom_title: None,
+        color_tag: None,
+        pinned: false,
         working_directory: None,
         shell_integration: None,
         command_status: None,
@@ -1318,6 +1330,9 @@ fn pane_restart_command_is_registered_palette_visible_and_exited_only() {
             session: crate::tab_model::SessionId(1),
         },
         title: "shell".into(),
+        custom_title: None,
+        color_tag: None,
+        pinned: false,
         working_directory: None,
         shell_integration: None,
         command_status: None,
@@ -1349,6 +1364,116 @@ fn pane_restart_command_is_registered_palette_visible_and_exited_only() {
             entry.command,
             std::slice::from_ref(&snap),
             CommandContext::default(),
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn tab_organization_commands_are_registered_unbound_and_gated() {
+    let registry = command_registry();
+    for id in [
+        "tab.rename",
+        "tab.clear-name",
+        "tab.toggle-pin",
+        "tab.clear-color",
+        "tab.set-color.red",
+        "tab.set-color.orange",
+        "tab.set-color.yellow",
+        "tab.set-color.green",
+        "tab.set-color.cyan",
+        "tab.set-color.blue",
+        "tab.set-color.purple",
+    ] {
+        let entry = registry
+            .iter()
+            .find(|e| e.id == id)
+            .unwrap_or_else(|| panic!("missing command {id}"));
+        assert!(entry.palette_visible);
+        assert!(entry.default_chords.is_empty());
+    }
+
+    let make_tab = |custom_title: Option<&str>, color_tag| crate::tab_model::TabSnapshot {
+        id: TabId(1),
+        group_id: None,
+        binding: crate::tab_model::PaneBinding {
+            workspace: TabId(1),
+            pane: crate::tab_model::PaneId(1),
+            session: SessionId(1),
+        },
+        title: "pwsh".to_owned(),
+        custom_title: custom_title.map(str::to_owned),
+        color_tag,
+        pinned: false,
+        working_directory: None,
+        shell_integration: None,
+        command_status: None,
+        command_duration_ms: None,
+        progress: crate::tab_model::ProgressState::Hidden,
+        program_status: None,
+        needs_attention: false,
+        unread: false,
+        draw_id: harbor_widget::ext::ExternalDrawId::new(1),
+        active: true,
+        pane_count: 1,
+        maximized: false,
+        broadcast_input: false,
+        focused_pane_exited: false,
+    };
+    let ctx = CommandContext::default();
+    let clear_name = AppCommand::Tab(TabCommand::ClearName(None));
+    let clear_color = AppCommand::Tab(TabCommand::SetColorTag {
+        tab_id: None,
+        color_tag: None,
+    });
+
+    assert!(command_availability(clear_name, &[make_tab(None, None)], ctx).is_err());
+    assert_eq!(
+        command_availability(clear_name, &[make_tab(Some("API"), None)], ctx),
+        Ok(())
+    );
+    assert!(command_availability(clear_color, &[make_tab(None, None)], ctx).is_err());
+    assert_eq!(
+        command_availability(
+            clear_color,
+            &[make_tab(None, Some(crate::tab_model::TabColorTag::Cyan))],
+            ctx
+        ),
+        Ok(())
+    );
+
+    // Grouped tab disables per-tab color commands; group color commands gate on active group & color.
+    let mut grouped_tab = make_tab(None, Some(crate::tab_model::TabColorTag::Cyan));
+    grouped_tab.group_id = Some(crate::tab_model::TabGroupId(10));
+    let set_tab_red = AppCommand::Tab(TabCommand::SetColorTag {
+        tab_id: None,
+        color_tag: Some(crate::tab_model::TabColorTag::Red),
+    });
+    assert!(command_availability(set_tab_red, &[grouped_tab.clone()], ctx).is_err());
+    assert!(command_availability(clear_color, &[grouped_tab.clone()], ctx).is_err());
+
+    let set_group_green = AppCommand::Group(TabGroupCommand::SetColorTag {
+        group_id: None,
+        color_tag: Some(crate::tab_model::TabColorTag::Green),
+    });
+    let clear_group_color = AppCommand::Group(TabGroupCommand::SetColorTag {
+        group_id: None,
+        color_tag: None,
+    });
+    assert!(command_availability(set_group_green, &[make_tab(None, None)], ctx).is_err());
+    assert_eq!(
+        command_availability(set_group_green, &[grouped_tab.clone()], ctx),
+        Ok(())
+    );
+    assert!(command_availability(clear_group_color, &[grouped_tab.clone()], ctx).is_err());
+    assert_eq!(
+        command_availability(
+            clear_group_color,
+            &[grouped_tab],
+            CommandContext {
+                active_tab_group_has_color_tag: true,
+                ..ctx
+            }
         ),
         Ok(())
     );

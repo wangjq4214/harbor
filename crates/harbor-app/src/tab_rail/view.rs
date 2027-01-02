@@ -113,6 +113,20 @@ pub enum TabCommand {
     Next,
     Previous,
     Numeric(TabIndex),
+    OpenContextMenu {
+        tab_id: TabId,
+        x: i32,
+        y: i32,
+    },
+    OpenRename(Option<TabId>),
+    CommitRename,
+    ClearName(Option<TabId>),
+    SetColorTag {
+        tab_id: Option<TabId>,
+        color_tag: Option<crate::tab_model::TabColorTag>,
+    },
+    TogglePin(Option<TabId>),
+    ClosePopup,
 }
 
 /// Focus disposition attached at the event source.

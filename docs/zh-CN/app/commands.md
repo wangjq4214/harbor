@@ -21,6 +21,8 @@
 | `app.tab-group-edit` | 无 | 编辑当前标签页所属标签组的名称与可选默认目录 |
 | `app.tab-group-toggle-collapse` | 无 | 在垂直标签栏中折叠或展开当前标签页所属标签组 |
 | `app.tab-group-toggle-persistent` | 无 | 切换当前标签页所属标签组是否持久化保存至 `tab-groups.json` |
+| `app.tab-group-clear-color` | 无 | 清除当前标签组的预设颜色标记 |
+| `app.tab-group-set-color.red` / `orange` / `yellow` / `green` / `cyan` / `blue` / `purple` | 无 | 为当前标签组设置预设颜色标记（组内成员标签页继承展示） |
 | `app.tab-group-delete` | 无 | 删除当前标签页所属标签组定义（成员标签页保留并转为未分组） |
 | `app.close-pane` | Ctrl+W | 关闭当前聚焦窗格；最后一个窗格关闭时关闭所属标签页 |
 | `pane.restart` | *（未绑定）* | 原地重启当前聚焦的已退出窗格（聚焦时亦可直接按 `Enter`） |
@@ -44,6 +46,11 @@
 | `app.close-scratchpad` | 无 | 关闭并终止当前浮动临时终端会话 |
 | `app.next-tab` | Ctrl+Tab | 循环切换至下一标签页 |
 | `app.previous-tab` | Ctrl+Shift+Tab | 循环切换至上一标签页 |
+| `tab.rename` | 无 | 打开当前标签页的重命名弹窗（留空提交即恢复动态标题） |
+| `tab.clear-name` | 无 | 清除当前标签页的自定义名称并立即恢复其动态标题 |
+| `tab.toggle-pin` | 无 | 固定或取消固定当前标签页（关闭前二次确认并按容器置顶） |
+| `tab.clear-color` | 无 | 清除当前未分组标签页的预设颜色标记 |
+| `tab.set-color.red` / `orange` / `yellow` / `green` / `cyan` / `blue` / `purple` | 无 | 为当前未分组标签页设置对应预设颜色标记（`Red`、`Orange`、`Yellow`、`Green`、`Cyan`、`Blue` 或 `Purple`） |
 | `app.toggle-tab-rail-compact` | Ctrl+Shift+\ | 在展开（`200dp`）与紧凑（`56dp`）之间切换停靠标签栏 |
 | `app.toggle-tab-rail-hidden` | Ctrl+Shift+B | 将停靠标签栏隐藏为左上角浮动按钮，或恢复上次记住的停靠状态 |
 | `app.next-attention-pane` | Ctrl+Shift+A | 按标签栏与窗格顺序循环跳转待处理注意窗格，自动展开已折叠标签组并清除目标注意标记 |

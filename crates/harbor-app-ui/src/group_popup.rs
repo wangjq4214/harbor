@@ -47,6 +47,7 @@ pub(crate) fn render_context_menu(
     let d_edit = dispatcher.clone();
     let d_persist = dispatcher.clone();
     let d_collapse = dispatcher.clone();
+    let d_color = dispatcher.clone();
     let d_delete = dispatcher;
 
     let menu_widget = Menu::new()
@@ -141,6 +142,22 @@ pub(crate) fn render_context_menu(
                 }),
         );
 
+    let swatch_row = crate::tab_popup::render_color_swatch_row(
+        cx,
+        group.color_tag,
+        move |color_tag| {
+            d_color.dispatch(AppCommandRequest::popup(
+                AppCommand::Group(TabGroupCommand::SetColorTag {
+                    group_id: Some(gid),
+                    color_tag,
+                }),
+                generation,
+            ));
+        },
+        "group-menu-color",
+        &tokens,
+    );
+
     harbor_widget::view! {
         AnchoredOverlay::point(anchor)
             .margin(8.0)
@@ -153,10 +170,16 @@ pub(crate) fn render_context_menu(
                 ));
             })
             .keyed(format!("group-context-menu-{generation}"))
-            => SizedBox::width(236.0)
+            => SizedBox::width(248.0)
             => FocusScope::new().modal(true)
             => glass.glass_panel().padding_all(6.0)
-            => menu_widget;
+            => Column::new()
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .gap(4.0) => {
+                menu_widget;
+                Separator::horizontal().color(tokens.divider).expect("valid divider");
+                Padding::trbl(2.0, 6.0, 4.0, 6.0).expect("valid swatch padding") => swatch_row;
+            }
     }
 }
 

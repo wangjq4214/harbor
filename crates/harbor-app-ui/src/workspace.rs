@@ -636,6 +636,12 @@ fn render_popup_with_appearance(
         ActivePopupRef::GroupEditor(editor) => {
             crate::group_popup::render_group_editor(cx, controller, editor, generation, appearance)
         }
+        ActivePopupRef::TabContextMenu(menu) => {
+            crate::tab_popup::render_context_menu(cx, controller, menu, generation, appearance)
+        }
+        ActivePopupRef::TabRename(editor) => {
+            crate::tab_popup::render_rename_dialog(cx, controller, editor, generation, appearance)
+        }
         ActivePopupRef::Resume(overlay) => crate::resume_overlay::render_with_appearance(
             cx, controller, overlay, generation, appearance,
         ),

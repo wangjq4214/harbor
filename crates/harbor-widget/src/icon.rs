@@ -31,6 +31,7 @@ pub enum LucideIcon {
     LayoutPanelLeft,
     Equal,
     RotateCw,
+    Pin,
 }
 
 impl LucideIcon {
@@ -59,6 +60,7 @@ impl LucideIcon {
             Self::LayoutPanelLeft => include_str!("../assets/lucide/layout-panel-left.svg"),
             Self::Equal => include_str!("../assets/lucide/equal.svg"),
             Self::RotateCw => include_str!("../assets/lucide/rotate-cw.svg"),
+            Self::Pin => include_str!("../assets/lucide/pin.svg"),
         }
     }
 
@@ -87,6 +89,7 @@ impl LucideIcon {
             Self::LayoutPanelLeft => 22,
             Self::Equal => 23,
             Self::RotateCw => 24,
+            Self::Pin => 25,
         }
     }
 }

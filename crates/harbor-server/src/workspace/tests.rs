@@ -1,6 +1,8 @@
 use std::time::Instant;
 
-use harbor_ipc::protocol::{GroupActionDto, PaneResizeDto, RailItemDto, SplitAxisDto};
+use harbor_ipc::protocol::{
+    GroupActionDto, PaneActionDto, PaneResizeDto, RailItemDto, SplitAxisDto, TabActionDto,
+};
 use harbor_terminal::events::TerminalOutputEvent;
 
 use super::pane_tree::PaneTree;
@@ -54,6 +56,9 @@ fn test_workspace_with_headless_session() -> (ServerWorkspace, SessionIdDto) {
     ws.topology.tabs.push(ServerTab {
         id: tab_id,
         group_id: None,
+        custom_title: None,
+        color_tag: None,
+        pinned: false,
         focused_pane: pane_id,
         maximized_pane: None,
         broadcast_input: false,
@@ -902,6 +907,9 @@ fn add_headless_tab(
     ws.topology.tabs.push(ServerTab {
         id: tab_id,
         group_id,
+        custom_title: None,
+        color_tag: None,
+        pinned: false,
         focused_pane: pane_id,
         maximized_pane: None,
         broadcast_input: false,
@@ -1994,6 +2002,9 @@ fn workspace_with_tree(tree: PaneTree, focused: PaneIdDto) -> ServerWorkspace {
     ws.topology.tabs.push(ServerTab {
         id: tab_id,
         group_id: None,
+        custom_title: None,
+        color_tag: None,
+        pinned: false,
         focused_pane: focused,
         maximized_pane: None,
         broadcast_input: false,
@@ -2595,6 +2606,9 @@ fn broadcast_input_routes_keyboard_ime_paste_isolates_other_events_and_auto_shut
     ws.topology.tabs.push(ServerTab {
         id: TabIdDto(1),
         group_id: None,
+        custom_title: None,
+        color_tag: None,
+        pinned: false,
         focused_pane: PaneIdDto(1),
         maximized_pane: None,
         broadcast_input: false,
@@ -2618,6 +2632,9 @@ fn broadcast_input_routes_keyboard_ime_paste_isolates_other_events_and_auto_shut
     ws.topology.tabs.push(ServerTab {
         id: TabIdDto(2),
         group_id: None,
+        custom_title: None,
+        color_tag: None,
+        pinned: false,
         focused_pane: PaneIdDto(3),
         maximized_pane: None,
         broadcast_input: false,
@@ -2840,6 +2857,9 @@ fn explicit_pane_focus_targets_splits_and_closes_and_rejects_invalid_or_hidden()
     ws.topology.tabs.push(ServerTab {
         id: TabIdDto(1),
         group_id: None,
+        custom_title: None,
+        color_tag: None,
+        pinned: false,
         focused_pane: pane_2,
         maximized_pane: None,
         broadcast_input: false,
@@ -3480,6 +3500,7 @@ fn multi_pane_severity_rollup_and_next_attention_pane_expands_collapsed_groups()
         id: gid,
         name: "Agents".to_owned(),
         default_directory: None,
+        color_tag: None,
         collapsed: true,
         persistent: false,
     });
@@ -3632,6 +3653,7 @@ fn cooperative_multi_pane_search_orders_wraps_scrolls_and_expands_collapsed_grou
         id: gid,
         name: "Collapsed".to_owned(),
         default_directory: None,
+        color_tag: None,
         collapsed: true,
         persistent: false,
     });
@@ -4244,6 +4266,9 @@ fn workspace_restore_opt_out_and_malformed_state_leave_workspace_empty() {
         tabs: vec![crate::workspace_state::PersistedTab {
             id: TabIdDto(3),
             group_id: None,
+            custom_title: None,
+            color_tag: None,
+            pinned: false,
             focused_pane: PaneIdDto(7),
             maximized_pane: None,
             tree: crate::workspace_state::PersistedPaneNode::Leaf {
@@ -4288,6 +4313,7 @@ fn workspace_restore_reconciles_groups_resets_broadcast_advances_ids_and_ignores
             id: GroupIdDto(5),
             name: "Authoritative".to_owned(),
             default_directory: None,
+            color_tag: Some(harbor_ipc::protocol::TabColorTagDto::Cyan),
             collapsed: true,
         }],
     )
@@ -4302,6 +4328,7 @@ fn workspace_restore_reconciles_groups_resets_broadcast_advances_ids_and_ignores
                 id: GroupIdDto(5),
                 name: "StaleCopy".to_owned(),
                 default_directory: None,
+                color_tag: None,
                 collapsed: false,
                 persistent: true,
             },
@@ -4309,6 +4336,7 @@ fn workspace_restore_reconciles_groups_resets_broadcast_advances_ids_and_ignores
                 id: GroupIdDto(8),
                 name: "TempWithTab".to_owned(),
                 default_directory: None,
+                color_tag: Some(harbor_ipc::protocol::TabColorTagDto::Purple),
                 collapsed: false,
                 persistent: false,
             },
@@ -4322,6 +4350,9 @@ fn workspace_restore_reconciles_groups_resets_broadcast_advances_ids_and_ignores
             PersistedTab {
                 id: TabIdDto(9),
                 group_id: None,
+                custom_title: Some("Restored Tab".to_owned()),
+                color_tag: Some(harbor_ipc::protocol::TabColorTagDto::Orange),
+                pinned: true,
                 focused_pane: PaneIdDto(22),
                 maximized_pane: Some(PaneIdDto(21)),
                 tree: PersistedPaneNode::Split {
@@ -4355,6 +4386,9 @@ fn workspace_restore_reconciles_groups_resets_broadcast_advances_ids_and_ignores
             PersistedTab {
                 id: TabIdDto(12),
                 group_id: Some(GroupIdDto(8)),
+                custom_title: None,
+                color_tag: None,
+                pinned: false,
                 focused_pane: PaneIdDto(30),
                 maximized_pane: None,
                 tree: PersistedPaneNode::Leaf {
@@ -4511,6 +4545,7 @@ args = []
         id: GroupIdDto(1),
         name: "Work".to_owned(),
         default_directory: Some(group_dir.to_string_lossy().into_owned()),
+        color_tag: None,
         collapsed: false,
         persistent: false,
     });
@@ -5130,6 +5165,9 @@ fn drop_paths_focuses_target_and_isolates_broadcast_while_paste_image_broadcasts
     ws.topology.tabs.push(ServerTab {
         id: TabIdDto(1),
         group_id: None,
+        custom_title: None,
+        color_tag: None,
+        pinned: false,
         focused_pane: PaneIdDto(1),
         maximized_pane: None,
         broadcast_input: true,
@@ -5250,6 +5288,7 @@ fn control_ls_excludes_scratchpad_and_reports_preorder_panes_and_focus_expands_g
         id: gid,
         name: "Collapsed".to_owned(),
         default_directory: None,
+        color_tag: None,
         collapsed: true,
         persistent: false,
     });
@@ -6463,6 +6502,9 @@ fn broadcast_input_isolates_backpressured_pane_and_keeps_session_alive() {
     ws.topology.tabs.push(ServerTab {
         id: TabIdDto(1),
         group_id: None,
+        custom_title: None,
+        color_tag: None,
+        pinned: false,
         focused_pane: PaneIdDto(1),
         maximized_pane: None,
         broadcast_input: false,
@@ -7068,4 +7110,541 @@ fn held_exited_pane_restart_cwd_precedence_failure_preservation_and_isolation() 
 
     let _ = std::fs::remove_dir_all(&dir_a);
     let _ = std::fs::remove_dir_all(&dir_b);
+}
+
+#[test]
+fn tab_rename_normalization_and_dynamic_title_restoration() {
+    assert_eq!(normalize_tab_title("  \t\r\n  "), None);
+    assert_eq!(
+        normalize_tab_title("  API\x07 Server\n  "),
+        Some("API Server".to_owned())
+    );
+    let long = "x".repeat(140);
+    assert_eq!(normalize_tab_title(&long).unwrap().chars().count(), 120);
+
+    let (_dir, mut ws, _state) = test_workspace_for_persistence(false);
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let s1 = SessionIdDto(1);
+    let t1 = TabIdDto(1);
+    let p1 = PaneIdDto(1);
+    insert_host_driven_headless_session(&mut ws, s1, 12, 40);
+    ws.sessions.get_mut(&s1).unwrap().title = "build-1".to_owned();
+    ws.topology.tabs.push(ServerTab::single(t1, None, p1, s1));
+    ws.topology.rail_order.push(RailItemDto::Tab(t1));
+    ws.topology.active_tab = Some(t1);
+
+    let (changed, _) = ws
+        .execute_tab_action(
+            TabActionDto::SetTitle {
+                tab_id: t1,
+                title: Some("  API\x1b Server  ".to_owned()),
+            },
+            &tx,
+        )
+        .unwrap();
+    assert!(changed);
+    ws.sessions.get_mut(&s1).unwrap().title = "build-2".to_owned();
+    let tab = ws.topology().tabs.into_iter().next().unwrap();
+    assert_eq!(tab.title, "API Server");
+    assert_eq!(tab.custom_title.as_deref(), Some("API Server"));
+
+    // Clearing via whitespace-only restores live dynamic title immediately.
+    let (changed, _) = ws
+        .execute_tab_action(
+            TabActionDto::SetTitle {
+                tab_id: t1,
+                title: Some("   ".to_owned()),
+            },
+            &tx,
+        )
+        .unwrap();
+    assert!(changed);
+    let tab = ws.topology().tabs.into_iter().next().unwrap();
+    assert_eq!(tab.title, "build-2");
+    assert_eq!(tab.custom_title, None);
+}
+
+#[test]
+fn tab_pin_ordering_is_container_scoped_and_guards_closes() {
+    let (_dir, mut ws, _state) = test_workspace_for_persistence(false);
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let gid = GroupIdDto(10);
+    ws.topology.groups.push(ServerTabGroup {
+        id: gid,
+        name: "Repo".to_owned(),
+        default_directory: None,
+        color_tag: None,
+        collapsed: false,
+        persistent: false,
+    });
+    for (tid, sid, group) in [
+        (1u64, 101u64, None),
+        (2, 102, None),
+        (3, 103, None),
+        (4, 104, Some(gid)),
+        (5, 105, Some(gid)),
+        (6, 106, Some(gid)),
+    ] {
+        let s = SessionIdDto(sid);
+        insert_host_driven_headless_session(&mut ws, s, 12, 40);
+        ws.topology
+            .tabs
+            .push(ServerTab::single(TabIdDto(tid), group, PaneIdDto(tid), s));
+    }
+    ws.topology.rail_order = vec![
+        RailItemDto::Tab(TabIdDto(1)),
+        RailItemDto::Tab(TabIdDto(2)),
+        RailItemDto::Group(gid),
+        RailItemDto::Tab(TabIdDto(3)),
+    ];
+    ws.topology.active_tab = Some(TabIdDto(3));
+    ws.topology.normalize_tab_order();
+
+    // Pin ungrouped tab 3 -> floats to top of ungrouped rail without entering group.
+    assert!(
+        ws.execute_tab_action(
+            TabActionDto::SetPinned {
+                tab_id: TabIdDto(3),
+                pinned: true,
+            },
+            &tx,
+        )
+        .unwrap()
+        .0
+    );
+    assert_eq!(
+        ws.topology.rail_order,
+        vec![
+            RailItemDto::Tab(TabIdDto(3)),
+            RailItemDto::Tab(TabIdDto(1)),
+            RailItemDto::Tab(TabIdDto(2)),
+            RailItemDto::Group(gid),
+        ]
+    );
+    assert_eq!(
+        ws.topology
+            .tabs
+            .iter()
+            .find(|t| t.id == TabIdDto(3))
+            .unwrap()
+            .group_id,
+        None
+    );
+
+    // Pin grouped tab 6 -> floats to top of group's pinned zone.
+    assert!(
+        ws.execute_tab_action(
+            TabActionDto::SetPinned {
+                tab_id: TabIdDto(6),
+                pinned: true,
+            },
+            &tx,
+        )
+        .unwrap()
+        .0
+    );
+    let group_tabs: Vec<u64> = ws
+        .topology
+        .tabs
+        .iter()
+        .filter(|t| t.group_id == Some(gid))
+        .map(|t| t.id.0)
+        .collect();
+    assert_eq!(group_tabs, vec![6, 4, 5]);
+
+    // Move pinned ungrouped tab 3 into group -> stays in pinned zone of target group.
+    ws.execute_group_action(harbor_ipc::protocol::GroupActionDto::MoveTab {
+        tab_id: TabIdDto(3),
+        group_id: Some(gid),
+        index: Some(2),
+    })
+    .unwrap();
+    let group_tabs: Vec<u64> = ws
+        .topology
+        .tabs
+        .iter()
+        .filter(|t| t.group_id == Some(gid))
+        .map(|t| t.id.0)
+        .collect();
+    assert_eq!(group_tabs, vec![6, 3, 4, 5]);
+
+    // Unpin tab 6 -> moves to start of group's unpinned zone (after pinned tab 3).
+    ws.execute_tab_action(
+        TabActionDto::SetPinned {
+            tab_id: TabIdDto(6),
+            pinned: false,
+        },
+        &tx,
+    )
+    .unwrap();
+    let group_tabs: Vec<u64> = ws
+        .topology
+        .tabs
+        .iter()
+        .filter(|t| t.group_id == Some(gid))
+        .map(|t| t.id.0)
+        .collect();
+    assert_eq!(group_tabs, vec![3, 6, 4, 5]);
+
+    // Unconfirmed Close / CloseActive / last-pane Close are refused on pinned tab 3.
+    ws.topology.active_tab = Some(TabIdDto(3));
+    assert_eq!(
+        ws.execute_tab_action(TabActionDto::Close(TabIdDto(3)), &tx)
+            .unwrap(),
+        (false, false)
+    );
+    assert_eq!(
+        ws.execute_tab_action(TabActionDto::CloseActive, &tx)
+            .unwrap(),
+        (false, false)
+    );
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::Close, &tx).unwrap(),
+        (false, false)
+    );
+    assert!(ws.topology.tabs.iter().any(|t| t.id == TabIdDto(3)));
+
+    // Adding a second pane lets non-last PaneActionDto::Close proceed immediately.
+    let extra_sid = SessionIdDto(203);
+    insert_host_driven_headless_session(&mut ws, extra_sid, 12, 40);
+    ws.topology
+        .tabs
+        .iter_mut()
+        .find(|t| t.id == TabIdDto(3))
+        .unwrap()
+        .split_pane(
+            PaneIdDto(3),
+            PaneIdDto(203),
+            extra_sid,
+            SplitAxisDto::Horizontal,
+        );
+    assert_eq!(
+        ws.execute_pane_action(PaneActionDto::Close, &tx).unwrap(),
+        (true, false)
+    );
+    assert_eq!(
+        ws.topology
+            .tabs
+            .iter()
+            .find(|t| t.id == TabIdDto(3))
+            .unwrap()
+            .panes
+            .len(),
+        1
+    );
+
+    // ForceClose succeeds on pinned tab 3.
+    assert_eq!(
+        ws.execute_tab_action(TabActionDto::ForceClose(TabIdDto(3)), &tx)
+            .unwrap(),
+        (true, false)
+    );
+    assert!(!ws.topology.tabs.iter().any(|t| t.id == TabIdDto(3)));
+
+    // Natural session exit (remove_session_pane) closes a pinned tab without guard.
+    ws.execute_tab_action(
+        TabActionDto::SetPinned {
+            tab_id: TabIdDto(1),
+            pinned: true,
+        },
+        &tx,
+    )
+    .unwrap();
+    assert_eq!(ws.remove_session_pane(SessionIdDto(101)), (true, false));
+    assert!(!ws.topology.tabs.iter().any(|t| t.id == TabIdDto(1)));
+}
+
+#[test]
+fn group_color_tag_is_single_source_and_clears_tab_color_on_group_entry() {
+    use harbor_ipc::protocol::TabColorTagDto;
+    let (_dir, mut ws, _state) = test_workspace_for_persistence(false);
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let gid = GroupIdDto(10);
+    ws.topology.groups.push(ServerTabGroup {
+        id: gid,
+        name: "Repo".to_owned(),
+        default_directory: None,
+        color_tag: None,
+        collapsed: false,
+        persistent: false,
+    });
+    for (tid, sid, group) in [(1u64, 101u64, None), (2, 102, None), (3, 103, Some(gid))] {
+        let s = SessionIdDto(sid);
+        insert_host_driven_headless_session(&mut ws, s, 12, 40);
+        ws.topology
+            .tabs
+            .push(ServerTab::single(TabIdDto(tid), group, PaneIdDto(tid), s));
+    }
+    ws.topology.rail_order = vec![
+        RailItemDto::Tab(TabIdDto(1)),
+        RailItemDto::Tab(TabIdDto(2)),
+        RailItemDto::Group(gid),
+    ];
+    ws.topology.normalize_tab_order();
+
+    // Ungrouped tab accepts color_tag.
+    assert!(
+        ws.execute_tab_action(
+            TabActionDto::SetColorTag {
+                tab_id: TabIdDto(1),
+                color_tag: Some(TabColorTagDto::Blue),
+            },
+            &tx,
+        )
+        .unwrap()
+        .0
+    );
+    assert!(
+        ws.execute_tab_action(
+            TabActionDto::SetColorTag {
+                tab_id: TabIdDto(2),
+                color_tag: Some(TabColorTagDto::Red),
+            },
+            &tx,
+        )
+        .unwrap()
+        .0
+    );
+
+    // Grouped tab rejects/ignores direct SetColorTag.
+    assert!(
+        !ws.execute_tab_action(
+            TabActionDto::SetColorTag {
+                tab_id: TabIdDto(3),
+                color_tag: Some(TabColorTagDto::Yellow),
+            },
+            &tx,
+        )
+        .unwrap()
+        .0
+    );
+    assert_eq!(
+        ws.topology
+            .tabs
+            .iter()
+            .find(|t| t.id == TabIdDto(3))
+            .unwrap()
+            .color_tag,
+        None
+    );
+
+    // Group SetColorTag updates group color.
+    assert!(
+        ws.execute_group_action(GroupActionDto::SetColorTag {
+            group_id: gid,
+            color_tag: Some(TabColorTagDto::Green),
+        })
+        .unwrap()
+    );
+    assert_eq!(
+        ws.topology().groups.into_iter().next().unwrap().color_tag,
+        Some(TabColorTagDto::Green)
+    );
+
+    // MoveTab into group clears independent tab color_tag.
+    ws.execute_group_action(GroupActionDto::MoveTab {
+        tab_id: TabIdDto(1),
+        group_id: Some(gid),
+        index: None,
+    })
+    .unwrap();
+    assert_eq!(
+        ws.topology
+            .tabs
+            .iter()
+            .find(|t| t.id == TabIdDto(1))
+            .unwrap()
+            .color_tag,
+        None
+    );
+
+    // CreateFromTabs clears both tabs' independent color_tag.
+    let s4 = SessionIdDto(104);
+    insert_host_driven_headless_session(&mut ws, s4, 12, 40);
+    ws.topology
+        .tabs
+        .push(ServerTab::single(TabIdDto(4), None, PaneIdDto(4), s4));
+    ws.topology.rail_order.push(RailItemDto::Tab(TabIdDto(4)));
+    ws.execute_tab_action(
+        TabActionDto::SetColorTag {
+            tab_id: TabIdDto(4),
+            color_tag: Some(TabColorTagDto::Purple),
+        },
+        &tx,
+    )
+    .unwrap();
+    ws.execute_group_action(GroupActionDto::CreateFromTabs {
+        dragged_tab: TabIdDto(2),
+        target_tab: TabIdDto(4),
+    })
+    .unwrap();
+    for tid in [TabIdDto(2), TabIdDto(4)] {
+        assert_eq!(
+            ws.topology
+                .tabs
+                .iter()
+                .find(|t| t.id == tid)
+                .unwrap()
+                .color_tag,
+            None
+        );
+    }
+}
+
+#[test]
+fn control_ls_and_control_tab_metadata_targeting_normalization_and_group_guard() {
+    use harbor_ipc::protocol::{
+        ControlFocusTarget, ControlTabColorUpdate, ControlTabTitleUpdate, TabColorTagDto,
+    };
+
+    let (_dir, mut ws, _state) = test_workspace_for_persistence(true);
+    let gid = GroupIdDto(20);
+    ws.topology.groups.push(ServerTabGroup {
+        id: gid,
+        name: "Grouped".to_owned(),
+        default_directory: None,
+        color_tag: Some(TabColorTagDto::Blue),
+        collapsed: false,
+        persistent: false,
+    });
+    for (tid, sid, group, dyn_title) in [
+        (1u64, 201u64, None, "shell-1"),
+        (2, 202, None, "shell-2"),
+        (3, 203, Some(gid), "shell-3"),
+    ] {
+        let s = SessionIdDto(sid);
+        insert_host_driven_headless_session(&mut ws, s, 12, 40);
+        ws.sessions.get_mut(&s).unwrap().title = dyn_title.to_owned();
+        ws.topology
+            .tabs
+            .push(ServerTab::single(TabIdDto(tid), group, PaneIdDto(tid), s));
+    }
+    ws.topology.rail_order = vec![
+        RailItemDto::Tab(TabIdDto(1)),
+        RailItemDto::Tab(TabIdDto(2)),
+        RailItemDto::Group(gid),
+    ];
+    ws.topology.active_tab = Some(TabIdDto(1));
+    ws.topology.normalize_tab_order();
+    ws.flush_workspace_state_if_enabled();
+
+    // Missing mutation flags and unknown targets fail.
+    assert!(ws.control_tab(None, None, None, None).is_err());
+    assert!(
+        ws.control_tab(
+            Some(ControlFocusTarget::Tab(TabIdDto(99))),
+            None,
+            None,
+            Some(true),
+        )
+        .is_err()
+    );
+    assert!(
+        ws.control_tab(
+            Some(ControlFocusTarget::Pane(PaneIdDto(99))),
+            None,
+            None,
+            Some(true),
+        )
+        .is_err()
+    );
+
+    // Active-tab fallback (target = None) sets normalized custom title, color tag, and pins.
+    let (res, changed) = ws
+        .control_tab(
+            None,
+            Some(ControlTabTitleUpdate::Set("  API\x07 Server  ".to_owned())),
+            Some(ControlTabColorUpdate::Set(TabColorTagDto::Green)),
+            Some(true),
+        )
+        .unwrap();
+    assert!(changed);
+    assert_eq!(res.tab_id, TabIdDto(1));
+    assert_eq!(res.title, "API Server");
+    assert_eq!(res.custom_title.as_deref(), Some("API Server"));
+    assert_eq!(res.color_tag, Some(TabColorTagDto::Green));
+    assert!(res.pinned);
+    assert!(ws.persistence.deadline().is_some());
+
+    // Pinning tab 2 floats it into ungrouped pinned zone; pane target addresses tab 2.
+    ws.flush_workspace_state_if_enabled();
+    let (res2, changed2) = ws
+        .control_tab(
+            Some(ControlFocusTarget::Pane(PaneIdDto(2))),
+            Some(ControlTabTitleUpdate::Set("Build".to_owned())),
+            None,
+            Some(true),
+        )
+        .unwrap();
+    assert!(changed2);
+    assert_eq!(res2.tab_id, TabIdDto(2));
+    assert!(res2.pinned);
+    assert!(ws.persistence.deadline().is_some());
+
+    // Clearing title after dynamic title change restores live dynamic title.
+    ws.sessions.get_mut(&SessionIdDto(201)).unwrap().title = "shell-1-live".to_owned();
+    let (cleared, changed3) = ws
+        .control_tab(
+            Some(ControlFocusTarget::Tab(TabIdDto(1))),
+            Some(ControlTabTitleUpdate::Clear),
+            Some(ControlTabColorUpdate::Clear),
+            Some(false),
+        )
+        .unwrap();
+    assert!(changed3);
+    assert_eq!(cleared.title, "shell-1-live");
+    assert_eq!(cleared.custom_title, None);
+    assert_eq!(cleared.color_tag, None);
+    assert!(!cleared.pinned);
+
+    // Unpinning tab 1 keeps pinned tab 2 ahead of tab 1 in the ungrouped rail.
+    let ls = ws.control_ls();
+    let ungrouped_order: Vec<u64> = ls
+        .tabs
+        .iter()
+        .filter(|t| t.group_id.is_none())
+        .map(|t| t.id.0)
+        .collect();
+    assert_eq!(ungrouped_order, vec![2, 1]);
+    let tab2 = ls.tabs.iter().find(|t| t.id == TabIdDto(2)).unwrap();
+    assert_eq!(tab2.custom_title.as_deref(), Some("Build"));
+    assert_eq!(tab2.color_tag, None);
+    assert!(tab2.pinned);
+    let tab1 = ls.tabs.iter().find(|t| t.id == TabIdDto(1)).unwrap();
+    assert_eq!(tab1.custom_title, None);
+    assert_eq!(tab1.title, "shell-1-live");
+    assert!(!tab1.pinned);
+
+    // Repeating an identical mutation reports changed = false.
+    ws.flush_workspace_state_if_enabled();
+    let (_, changed_noop) = ws
+        .control_tab(
+            Some(ControlFocusTarget::Tab(TabIdDto(2))),
+            Some(ControlTabTitleUpdate::Set("Build".to_owned())),
+            None,
+            Some(true),
+        )
+        .unwrap();
+    assert!(!changed_noop);
+    assert!(ws.persistence.deadline().is_none());
+
+    // Grouped tab rejects color_tag updates without mutating title or pin state.
+    assert!(
+        ws.control_tab(
+            Some(ControlFocusTarget::Tab(TabIdDto(3))),
+            Some(ControlTabTitleUpdate::Set("ShouldNotApply".to_owned())),
+            Some(ControlTabColorUpdate::Set(TabColorTagDto::Red)),
+            Some(true),
+        )
+        .is_err()
+    );
+    let tab3 = ws
+        .topology
+        .tabs
+        .iter()
+        .find(|t| t.id == TabIdDto(3))
+        .unwrap();
+    assert_eq!(tab3.custom_title, None);
+    assert_eq!(tab3.color_tag, None);
+    assert!(!tab3.pinned);
 }

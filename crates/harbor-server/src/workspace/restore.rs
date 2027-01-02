@@ -63,6 +63,7 @@ impl ServerWorkspace {
                     id: group.id,
                     name: group.name.clone(),
                     default_directory: group.default_directory.clone(),
+                    color_tag: group.color_tag,
                     collapsed: group.collapsed,
                     // Do not silently resurrect a deleted persistent group definition in
                     // tab-groups.json; keep it alive only for its restored open tabs.
@@ -168,13 +169,16 @@ impl ServerWorkspace {
                 .filter(|pid| restored_panes.len() > 1 && pane_sessions.contains_key(pid));
 
             restored_tab_ids.insert(ptab.id);
-            restored_tabs.push(ServerTab::from_tree(
-                ptab.id,
-                group_id,
-                focused_pane,
-                maximized_pane,
-                tree,
-            ));
+            let mut restored_tab =
+                ServerTab::from_tree(ptab.id, group_id, focused_pane, maximized_pane, tree);
+            restored_tab.custom_title = ptab.custom_title;
+            restored_tab.color_tag = if group_id.is_some() {
+                None
+            } else {
+                ptab.color_tag
+            };
+            restored_tab.pinned = ptab.pinned;
+            restored_tabs.push(restored_tab);
         }
 
         if restored_tabs.is_empty() {

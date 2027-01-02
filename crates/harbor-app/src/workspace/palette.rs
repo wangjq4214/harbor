@@ -236,12 +236,14 @@ fn command_context(
     active_bridge: Option<&TerminalWidgetBridge>,
     search_open: bool,
     has_scratchpad: bool,
+    active_tab_group_has_color_tag: bool,
 ) -> CommandContext {
     CommandContext {
         alternate_screen: active_bridge.is_some_and(TerminalWidgetBridge::is_alt_screen),
         search_open,
         has_scratchpad,
         update_available: state.update_available,
+        active_tab_group_has_color_tag,
     }
 }
 
@@ -258,11 +260,23 @@ impl WorkspaceUiController {
             .is_some_and(|search| Some(search.source) == target);
         let (effective_bridge, search_open) =
             self.active_command_target(active_bridge, main_search_open);
+        let tabs = self.tabs.state.read();
+        let active_tab_group_has_color_tag = tabs
+            .snapshots
+            .iter()
+            .find(|tab| tab.active)
+            .and_then(|tab| tab.group_id)
+            .is_some_and(|gid| {
+                tabs.groups
+                    .iter()
+                    .any(|group| group.id == gid && group.color_tag.is_some())
+            });
         command_context(
             state,
             effective_bridge.as_ref(),
             search_open,
             self.scratchpad.has_live_session(),
+            active_tab_group_has_color_tag,
         )
     }
 

@@ -12,7 +12,7 @@ use harbor_terminal::TerminalSize;
 use super::pane_tree::{
     apply_layout_preset, dock_pane, preset_supports_pane_count, select_directional_pane,
 };
-use super::{DEFAULT_COLS, DEFAULT_ROWS, ServerTab, ServerWorkspace};
+use super::{DEFAULT_COLS, DEFAULT_ROWS, ServerWorkspace};
 use crate::runtime::ServerControl;
 
 pub(super) struct SplitSpec<'a> {
@@ -138,25 +138,29 @@ impl ServerWorkspace {
                 )
             }
             PaneActionDto::Close => {
-                let Some(session_id) = self
-                    .topology
-                    .tabs
-                    .iter()
-                    .find(|t| t.id == active_id)
-                    .and_then(ServerTab::focused_session_id)
-                else {
+                let Some(tab) = self.topology.tabs.iter().find(|t| t.id == active_id) else {
+                    return Ok((false, false));
+                };
+                if tab.pinned && tab.panes.len() <= 1 {
+                    return Ok((false, false));
+                }
+                let Some(session_id) = tab.focused_session_id() else {
                     return Ok((false, false));
                 };
                 let (removed, last_closed) = self.remove_session_pane(session_id);
                 return Ok((removed, last_closed));
             }
             PaneActionDto::ClosePane(pane_id) => {
-                let Some(session_id) = self
-                    .topology
-                    .tabs
+                let Some(tab) = self.topology.tabs.iter().find(|t| t.id == active_id) else {
+                    return Ok((false, false));
+                };
+                if tab.pinned && tab.panes.len() <= 1 {
+                    return Ok((false, false));
+                }
+                let Some(session_id) = tab
+                    .panes
                     .iter()
-                    .find(|t| t.id == active_id)
-                    .and_then(|t| t.panes.iter().find(|p| p.id == pane_id))
+                    .find(|p| p.id == pane_id)
                     .map(|p| p.session_id)
                 else {
                     return Ok((false, false));

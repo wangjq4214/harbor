@@ -56,6 +56,7 @@ impl PersistenceCoordinator {
                 id: group.id,
                 name: group.name.clone(),
                 default_directory: group.default_directory.clone(),
+                color_tag: group.color_tag,
                 collapsed: group.collapsed,
             })
             .collect();

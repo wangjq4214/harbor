@@ -35,12 +35,13 @@ Release 构建下的 `harbor.exe` 保持单一 GUI 子系统可执行文件（`w
 
 - `split`、`send`、`capture` 按以下优先级解析目标窗格：`--pane <id>` → `$HARBOR_PANE_ID` → 服务端当前活动/聚焦窗格。
 - `focus` 接受互斥的 `--pane <id>` 或 `--tab <id>`；均未指定时回退至 `$HARBOR_PANE_ID`，否则以退出码 `2` 报错。
+- `tab` 接受互斥的 `--tab <id>` 或 `--pane <id>`；均未指定时先回退至 `$HARBOR_PANE_ID`，再回退至服务端当前活动标签页。
 
 ## 子命令
 
 ### `ls`
 
-列出常规标签组、侧栏顺序（`rail_order`）、`active_tab`、标签页及前序排列的窗格（含尺寸、CWD、配置 ID、备用屏状态、未读/提醒标志及 `OSC 133` / `OSC 9;4` / `OSC 7501` 状态）。v1 不包含悬浮临时终端（Floating Scratchpad Terminal）。
+列出常规标签组、侧栏顺序（`rail_order`）、`active_tab`、标签页（含 `custom_title`、`color_tag` 与 `pinned`）及前序排列的窗格（含尺寸、CWD、配置 ID、备用屏状态、未读/提醒标志及 `OSC 133` / `OSC 9;4` / `OSC 7501` 状态）。v1 不包含悬浮临时终端（Floating Scratchpad Terminal）。
 
 ```powershell
 harbor.exe ctl ls --json
@@ -111,6 +112,21 @@ harbor.exe ctl capture --pane 2 --last-command --json
 harbor.exe ctl focus --pane 2 --json
 harbor.exe ctl focus --tab 1 --json
 ```
+
+### `tab`
+
+更新单个常规标签页的手动标题、预设颜色标签与/或关闭保护固定状态。合法变更会应用服务端标题规范化与容器内固定置顶排序，在启用持久化时标记 `workspace-state.json` 为脏，并向已附着的 GUI 客户端推送更新后的拓扑。
+
+```powershell
+harbor.exe ctl tab --tab 1 --title "API Server" --color green --pin --json
+harbor.exe ctl tab --pane 2 --clear-title --clear-color --unpin
+```
+
+- `--tab <id>` / `--pane <id>`：目标选择器（互斥；默认回退至 `$HARBOR_PANE_ID`，再回退至当前活动标签页）。
+- `--title <text>` / `--clear-title`：设置或清除自定义标题（互斥；空或仅含空白的 `--title` 以退出码 `2` 报错；服务端会剥离控制字符、裁剪首尾空白并限制最长 120 个字符）。
+- `--color <red|orange|yellow|green|cyan|blue|purple>` / `--clear-color`：为**未分组**标签页设置或清除预设颜色标签（互斥；未知颜色以退出码 `2` 报错；分组内标签页继承所属标签组颜色，因此对分组标签页修改颜色返回退出码 `1`）。
+- `--pin` / `--unpin`：固定或取消固定标签页（互斥）。
+- 至少需要提供一个修改选项；缺少修改选项或出现冲突参数对时以退出码 `2` 报错。
 
 ## 退出码
 

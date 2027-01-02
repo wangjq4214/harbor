@@ -12,7 +12,8 @@ use harbor_app::tab_model::SessionId;
 use harbor_app::tab_rail::view::TabCommand;
 use harbor_ipc::protocol::{
     ClientMessage, GroupActionDto, GroupIdDto, LogicalSizeDto, ScratchpadActionDto,
-    ScrollActionDto, SearchStepDto, SessionActionDto, SessionIdDto, UpdateChannelDto,
+    ScrollActionDto, SearchStepDto, SessionActionDto, SessionIdDto, TabActionDto, TabIdDto,
+    UpdateChannelDto,
 };
 use harbor_terminal::input::{
     TerminalEvent, TerminalKey, TerminalKeyboardEvent, TerminalModifiers,
@@ -585,20 +586,178 @@ impl RemoteSessionCoordinator {
         }
     }
 
+    fn open_close_pinned_confirmation(
+        &mut self,
+        tab: &harbor_app::tab_model::TabSnapshot,
+        from_palette: bool,
+        command: AppCommand,
+    ) -> CommandEffect {
+        let req = harbor_app::overlay::confirmation::ConfirmationRequest::close_pinned_tab(
+            &tab.title,
+            tab.pane_count,
+        );
+        let (generation, focus) = self.workspace_ui.open_confirmation(req);
+        self.confirmation.open_close_pinned_tab(
+            generation,
+            TabIdDto(tab.id.0),
+            from_palette,
+            command,
+        );
+        CommandEffect::focus_and_frame(focus)
+    }
+
     fn dispatch_tab_command(
         &mut self,
         cmd: TabCommand,
         request: AppCommandRequest,
         from_palette: bool,
     ) -> CommandEffect {
-        if matches!(cmd, TabCommand::NewInGroup(_))
-            && let CommandSource::Popup { generation } = request.source
+        if let CommandSource::Popup { generation } = request.source
+            && !matches!(cmd, TabCommand::CommitRename)
         {
             self.workspace_ui.close_group_popup(generation);
+            self.workspace_ui.close_tab_popup(generation);
         }
-        self.ipc
-            .send(&ClientMessage::TabAction(convert::tab_command_to_dto(cmd)));
-        self.complete_palette(request.command, from_palette, CommandCompletion::Applied);
+        match cmd {
+            TabCommand::OpenContextMenu { tab_id, x, y } => {
+                let focus = self
+                    .workspace_ui
+                    .open_tab_context_menu(tab_id, (x as f32, y as f32));
+                return CommandEffect::focus_and_frame(focus);
+            }
+            TabCommand::OpenRename(tab_id) => {
+                let target = tab_id.or_else(|| {
+                    self.workspace_ui
+                        .active_tab_snapshot()
+                        .map(|snapshot| snapshot.id)
+                });
+                if let Some(focus) = target.and_then(|id| self.workspace_ui.open_tab_rename(id)) {
+                    self.complete_palette(
+                        request.command,
+                        from_palette,
+                        CommandCompletion::Applied,
+                    );
+                    return CommandEffect::focus_and_frame(focus);
+                }
+                if from_palette {
+                    self.workspace_ui
+                        .report_palette_result(request.command, Err("No active tab"));
+                }
+                return CommandEffect::default();
+            }
+            TabCommand::CommitRename => {
+                let CommandSource::Popup { generation } = request.source else {
+                    return CommandEffect::default();
+                };
+                if let Some((tab_id, title)) =
+                    self.workspace_ui.take_tab_rename_submission(generation)
+                {
+                    self.ipc
+                        .send(&ClientMessage::TabAction(TabActionDto::SetTitle {
+                            tab_id: TabIdDto(tab_id.0),
+                            title,
+                        }));
+                    return CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus());
+                }
+                return CommandEffect::default();
+            }
+            TabCommand::ClearName(tab_id) => {
+                let target = tab_id.or_else(|| {
+                    self.workspace_ui
+                        .active_tab_snapshot()
+                        .map(|snapshot| snapshot.id)
+                });
+                if let Some(id) = target {
+                    self.ipc
+                        .send(&ClientMessage::TabAction(TabActionDto::SetTitle {
+                            tab_id: TabIdDto(id.0),
+                            title: None,
+                        }));
+                    self.complete_palette(
+                        request.command,
+                        from_palette,
+                        CommandCompletion::Applied,
+                    );
+                    return CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus());
+                }
+                return CommandEffect::default();
+            }
+            TabCommand::SetColorTag { tab_id, color_tag } => {
+                let target = tab_id.or_else(|| {
+                    self.workspace_ui
+                        .active_tab_snapshot()
+                        .map(|snapshot| snapshot.id)
+                });
+                if let Some(id) = target {
+                    self.ipc
+                        .send(&ClientMessage::TabAction(TabActionDto::SetColorTag {
+                            tab_id: TabIdDto(id.0),
+                            color_tag: color_tag.map(convert::tab_color_tag_to_dto),
+                        }));
+                    self.complete_palette(
+                        request.command,
+                        from_palette,
+                        CommandCompletion::Applied,
+                    );
+                    return CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus());
+                }
+                return CommandEffect::default();
+            }
+            TabCommand::TogglePin(tab_id) => {
+                let target = tab_id
+                    .and_then(|id| self.workspace_ui.tab_snapshot(id))
+                    .or_else(|| self.workspace_ui.active_tab_snapshot());
+                if let Some(tab) = target {
+                    self.ipc
+                        .send(&ClientMessage::TabAction(TabActionDto::SetPinned {
+                            tab_id: TabIdDto(tab.id.0),
+                            pinned: !tab.pinned,
+                        }));
+                    self.complete_palette(
+                        request.command,
+                        from_palette,
+                        CommandCompletion::Applied,
+                    );
+                    return CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus());
+                }
+                return CommandEffect::default();
+            }
+            TabCommand::ClosePopup => {
+                return CommandEffect::focus_and_frame(self.workspace_ui.terminal_focus());
+            }
+            TabCommand::Close(id) => {
+                if let Some(tab) = self.workspace_ui.tab_snapshot(id)
+                    && tab.pinned
+                {
+                    return self.open_close_pinned_confirmation(
+                        &tab,
+                        from_palette,
+                        request.command,
+                    );
+                }
+            }
+            TabCommand::CloseActive => {
+                if let Some(tab) = self.workspace_ui.active_tab_snapshot()
+                    && tab.pinned
+                {
+                    return self.open_close_pinned_confirmation(
+                        &tab,
+                        from_palette,
+                        request.command,
+                    );
+                }
+            }
+            TabCommand::New
+            | TabCommand::NewInGroup(_)
+            | TabCommand::Activate(_)
+            | TabCommand::Next
+            | TabCommand::Previous
+            | TabCommand::Numeric(_) => {}
+        }
+        if let Some(dto) = convert::tab_command_to_dto(cmd) {
+            self.ipc.send(&ClientMessage::TabAction(dto));
+            self.complete_palette(request.command, from_palette, CommandCompletion::Applied);
+        }
         CommandEffect::default()
     }
 
@@ -608,6 +767,13 @@ impl RemoteSessionCoordinator {
         command: AppCommand,
         from_palette: bool,
     ) -> CommandEffect {
+        if matches!(cmd, PaneCommand::Close | PaneCommand::ClosePane(_))
+            && let Some(tab) = self.workspace_ui.active_tab_snapshot()
+            && tab.pinned
+            && tab.pane_count <= 1
+        {
+            return self.open_close_pinned_confirmation(&tab, from_palette, command);
+        }
         let always_focus_and_frame = matches!(
             cmd,
             PaneCommand::ToggleBroadcastInput | PaneCommand::Restart | PaneCommand::RestartPane(_)
@@ -697,6 +863,15 @@ impl RemoteSessionCoordinator {
                     })
                 })
             }
+            TabGroupCommand::SetColorTag {
+                group_id,
+                color_tag,
+            } => self.dispatch_target_group_action(group_id, request, from_palette, |_, id| {
+                Some(GroupActionDto::SetColorTag {
+                    group_id: GroupIdDto(id.0),
+                    color_tag: color_tag.map(convert::tab_color_tag_to_dto),
+                })
+            }),
             TabGroupCommand::Delete(gid) => {
                 self.dispatch_target_group_action(gid, request, from_palette, |_, id| {
                     Some(GroupActionDto::Delete {
@@ -839,6 +1014,26 @@ impl RemoteSessionCoordinator {
                 }
                 self.complete_palette(
                     AppCommand::Paste,
+                    from_palette,
+                    if confirmed {
+                        CommandCompletion::Applied
+                    } else {
+                        CommandCompletion::Unchanged
+                    },
+                );
+            }
+            super::PendingConfirmation::ClosePinnedTab {
+                tab_id,
+                from_palette,
+                command,
+                ..
+            } => {
+                if confirmed {
+                    self.ipc
+                        .send(&ClientMessage::TabAction(TabActionDto::ForceClose(tab_id)));
+                }
+                self.complete_palette(
+                    command,
                     from_palette,
                     if confirmed {
                         CommandCompletion::Applied

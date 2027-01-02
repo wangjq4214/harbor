@@ -26,6 +26,8 @@ other layouts.
 | `app.tab-group-edit` | None | Edit the active tab group's name and optional default directory |
 | `app.tab-group-toggle-collapse` | None | Collapse or expand the active tab group in the vertical rail |
 | `app.tab-group-toggle-persistent` | None | Toggle whether the active tab group definition persists to `tab-groups.json` |
+| `app.tab-group-clear-color` | None | Clear the active tab group's preset color tag |
+| `app.tab-group-set-color.red` / `orange` / `yellow` / `green` / `cyan` / `blue` / `purple` | None | Set the active tab group's preset color tag (inherited by member tabs) |
 | `app.tab-group-delete` | None | Delete the active tab group definition without closing its member tabs (ungroups them) |
 | `app.close-pane` | Ctrl+W | Close focused pane; last pane closes its tab |
 | `pane.restart` | *(unbound)* | Restart focused held-exited pane in place (also triggered by `Enter` when focused) |
@@ -49,6 +51,11 @@ other layouts.
 | `app.close-scratchpad` | None | Close and terminate the live floating scratchpad session |
 | `app.next-tab` | Ctrl+Tab | Next tab, wrapping |
 | `app.previous-tab` | Ctrl+Shift+Tab | Previous tab, wrapping |
+| `tab.rename` | None | Open the rename modal for the active tab (empty input restores the dynamic title) |
+| `tab.clear-name` | None | Clear the active tab's custom name and immediately restore its dynamic title |
+| `tab.toggle-pin` | None | Pin or unpin the active tab (confirm-before-close plus container-scoped pin-to-top) |
+| `tab.clear-color` | None | Clear the active ungrouped tab's preset color tag |
+| `tab.set-color.red` / `orange` / `yellow` / `green` / `cyan` / `blue` / `purple` | None | Set the active ungrouped tab's preset color tag (`Red`, `Orange`, `Yellow`, `Green`, `Cyan`, `Blue`, or `Purple`) |
 | `app.toggle-tab-rail-compact` | Ctrl+Shift+\ | Toggle the docked tab rail between Expanded (`200dp`) and Compact (`56dp`) |
 | `app.toggle-tab-rail-hidden` | Ctrl+Shift+B | Hide the docked tab rail to a top-left floating button or restore the remembered docked state |
 | `app.next-attention-pane` | Ctrl+Shift+A | Cycle pending-attention panes in tab-rail + pane order, auto-expanding collapsed tab groups and clearing the target pane's attention mark |

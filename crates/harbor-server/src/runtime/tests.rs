@@ -96,10 +96,17 @@ fn control_channel_serves_requests_without_displacing_attached_client() {
     assert!(matches!(initial, ServerMessage::WorkspaceSnapshot { .. }));
     // Drain GUI pipe continuously so PTY output never backpressures the server event loop.
     let (focus_tx, focus_rx) = mpsc::channel();
+    let (topo_tx, topo_rx) = mpsc::channel();
     let gui_drain = thread::spawn(move || {
         while let Ok(msg) = read_message::<_, ServerMessage>(&mut gui_reader) {
-            if matches!(msg, ServerMessage::FocusWindow) {
-                let _ = focus_tx.send(());
+            match msg {
+                ServerMessage::FocusWindow => {
+                    let _ = focus_tx.send(());
+                }
+                ServerMessage::WorkspaceTopologyChanged(topo) => {
+                    let _ = topo_tx.send(topo);
+                }
+                _ => {}
             }
         }
     });
@@ -117,6 +124,50 @@ fn control_channel_serves_requests_without_displacing_attached_client() {
     let target_pane = payload.tabs[0].focused_pane;
     let target_tab = payload.tabs[0].id;
     drop(ctl);
+
+    // Run ctl tab while GUI remains attached and verify topology broadcast arrives.
+    let mut ctl = PipeStream::connect(&pipe, Duration::from_secs(2)).expect("ctl connect tab");
+    let ctl_hello = client_handshake(&mut ctl, ConnectMode::Control).expect("ctl hello tab");
+    assert_eq!(ctl_hello.outcome, HandshakeOutcome::Accepted);
+    write_message(
+        &mut ctl,
+        &ControlRequest::Tab {
+            target: Some(harbor_ipc::protocol::ControlFocusTarget::Tab(target_tab)),
+            title: Some(harbor_ipc::protocol::ControlTabTitleUpdate::Set(
+                "Deploy".to_owned(),
+            )),
+            color_tag: Some(harbor_ipc::protocol::ControlTabColorUpdate::Set(
+                harbor_ipc::protocol::TabColorTagDto::Green,
+            )),
+            pinned: Some(true),
+        },
+    )
+    .expect("write ctl tab");
+    let tab_resp: ControlResponse = read_message(&mut ctl).expect("read ctl tab");
+    assert!(matches!(
+        tab_resp,
+        ControlResponse::Tab(ref r)
+            if r.tab_id == target_tab
+                && r.custom_title.as_deref() == Some("Deploy")
+                && r.color_tag == Some(harbor_ipc::protocol::TabColorTagDto::Green)
+                && r.pinned
+    ));
+    drop(ctl);
+
+    let updated_topo = topo_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("attached GUI should receive WorkspaceTopologyChanged after ctl tab");
+    let updated_tab = updated_topo
+        .tabs
+        .iter()
+        .find(|t| t.id == target_tab)
+        .expect("target tab in topology");
+    assert_eq!(updated_tab.custom_title.as_deref(), Some("Deploy"));
+    assert_eq!(
+        updated_tab.color_tag,
+        Some(harbor_ipc::protocol::TabColorTagDto::Green)
+    );
+    assert!(updated_tab.pinned);
 
     // Run ctl focus while GUI remains attached and verify FocusWindow arrives.
     let mut ctl = PipeStream::connect(&pipe, Duration::from_secs(2)).expect("ctl connect 2");

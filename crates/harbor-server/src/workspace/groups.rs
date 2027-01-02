@@ -31,6 +31,7 @@ impl ServerWorkspace {
                     id,
                     name: normalized_name,
                     default_directory: normalized_dir,
+                    color_tag: None,
                     collapsed: false,
                     persistent,
                 });
@@ -60,6 +61,22 @@ impl ServerWorkspace {
                     self.sync_persisted_groups();
                 }
                 Ok(changed)
+            }
+            GroupActionDto::SetColorTag {
+                group_id,
+                color_tag,
+            } => {
+                let Some(group) = self.topology.groups.iter_mut().find(|g| g.id == group_id) else {
+                    return Err(anyhow!("tab group {} does not exist", group_id.0));
+                };
+                if group.color_tag == color_tag {
+                    return Ok(false);
+                }
+                group.color_tag = color_tag;
+                if group.persistent {
+                    self.sync_persisted_groups();
+                }
+                Ok(true)
             }
             GroupActionDto::SetCollapsed {
                 group_id,
@@ -110,6 +127,10 @@ impl ServerWorkspace {
                     return Err(anyhow!("tab {} does not exist", tab_id.0));
                 };
                 tab.group_id = group_id;
+                if group_id.is_some() {
+                    // Grouped tabs inherit their group's color and drop independent tab color.
+                    tab.color_tag = None;
+                }
                 self.topology.insert_tab_at(tab, group_id, index);
                 Ok(true)
             }

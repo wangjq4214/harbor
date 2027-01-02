@@ -9,7 +9,7 @@ use harbor_config::state_json::{
     JsonValue, find_field, optional_string_field, parse_json, push_json_string,
     push_optional_json_string, read_optional_state_file, write_atomic_state_file,
 };
-use harbor_ipc::protocol::GroupIdDto;
+use harbor_ipc::protocol::{GroupIdDto, TabColorTagDto};
 
 const STATE_SCHEMA_VERSION: u64 = 1;
 const MAX_JSON_DEPTH: usize = 32;
@@ -20,6 +20,7 @@ pub(crate) struct PersistedTabGroup {
     pub id: GroupIdDto,
     pub name: String,
     pub default_directory: Option<String>,
+    pub color_tag: Option<TabColorTagDto>,
     pub collapsed: bool,
 }
 
@@ -78,6 +79,9 @@ fn serialize_persisted_groups(groups: &[PersistedTabGroup]) -> String {
             let _ = write!(out, "      \"default_directory\": ");
             push_optional_json_string(&mut out, group.default_directory.as_deref());
             let _ = writeln!(out, ",");
+            let _ = write!(out, "      \"color_tag\": ");
+            push_optional_json_string(&mut out, group.color_tag.map(TabColorTagDto::as_str));
+            let _ = writeln!(out, ",");
             let _ = writeln!(out, "      \"collapsed\": {}", group.collapsed);
             let comma = if idx + 1 < groups.len() { "," } else { "" };
             let _ = writeln!(out, "    }}{comma}");
@@ -127,6 +131,10 @@ fn parse_persisted_groups(source: &str) -> Result<Vec<PersistedTabGroup>> {
         let raw_dir =
             optional_string_field(entry, "default_directory", "group").map_err(|e| anyhow!(e))?;
         let default_directory = normalize_group_directory(raw_dir);
+        let color_tag = optional_string_field(entry, "color_tag", "group")
+            .map_err(|e| anyhow!(e))?
+            .as_deref()
+            .and_then(TabColorTagDto::from_str_name);
         let collapsed = find_field(entry, "collapsed")
             .and_then(JsonValue::as_bool)
             .ok_or_else(|| anyhow!("group entry missing boolean 'collapsed'"))?;
@@ -135,6 +143,7 @@ fn parse_persisted_groups(source: &str) -> Result<Vec<PersistedTabGroup>> {
             id,
             name,
             default_directory,
+            color_tag,
             collapsed,
         });
     }
@@ -177,12 +186,14 @@ mod tests {
                 id: GroupIdDto(2),
                 name: "Work \"Main\" — 港口".to_owned(),
                 default_directory: Some(r"D:\Code\harbor\sub\dir".to_owned()),
+                color_tag: Some(TabColorTagDto::Blue),
                 collapsed: false,
             },
             PersistedTabGroup {
                 id: GroupIdDto(5),
                 name: "Scratch\tLine".to_owned(),
                 default_directory: None,
+                color_tag: None,
                 collapsed: true,
             },
         ];
@@ -248,12 +259,14 @@ mod tests {
                     id: GroupIdDto(3),
                     name: "Group 3".to_owned(),
                     default_directory: None,
+                    color_tag: None,
                     collapsed: true,
                 },
                 PersistedTabGroup {
                     id: GroupIdDto(7),
                     name: "Alpha 🚀".to_owned(),
                     default_directory: Some("~/alpha".to_owned()),
+                    color_tag: None,
                     collapsed: false,
                 },
             ]

@@ -25,6 +25,7 @@ pub struct TabGroupDto {
     pub id: GroupIdDto,
     pub name: String,
     pub default_directory: Option<String>,
+    pub color_tag: Option<TabColorTagDto>,
     pub collapsed: bool,
     pub persistent: bool,
 }
@@ -128,12 +129,56 @@ impl PaneNodeDto {
     }
 }
 
+/// Curated preset color tag assigned to a regular tab.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Encode, Decode)]
+pub enum TabColorTagDto {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Cyan,
+    Blue,
+    Purple,
+}
+
+impl TabColorTagDto {
+    /// Returns the canonical lowercase string representation used in JSON and CLI.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Red => "red",
+            Self::Orange => "orange",
+            Self::Yellow => "yellow",
+            Self::Green => "green",
+            Self::Cyan => "cyan",
+            Self::Blue => "blue",
+            Self::Purple => "purple",
+        }
+    }
+
+    /// Parses a canonical lowercase color tag name.
+    pub fn from_str_name(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "red" => Some(Self::Red),
+            "orange" => Some(Self::Orange),
+            "yellow" => Some(Self::Yellow),
+            "green" => Some(Self::Green),
+            "cyan" => Some(Self::Cyan),
+            "blue" => Some(Self::Blue),
+            "purple" => Some(Self::Purple),
+            _ => None,
+        }
+    }
+}
+
 /// Wire summary of a single workspace tab.
 #[derive(Clone, Debug, PartialEq, Encode, Decode)]
 pub struct TabSummaryDto {
     pub id: TabIdDto,
     pub group_id: Option<GroupIdDto>,
     pub title: String,
+    pub custom_title: Option<String>,
+    pub color_tag: Option<TabColorTagDto>,
+    pub pinned: bool,
     pub focused_pane: PaneIdDto,
     pub maximized_pane: Option<PaneIdDto>,
     pub unread: bool,

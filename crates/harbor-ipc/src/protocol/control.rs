@@ -4,7 +4,8 @@ use harbor_ipc_macros::{Decode, Encode};
 use harbor_terminal::events::{CommandStatus, ProgramStatusKind, ProgressState};
 
 use super::topology::{
-    GroupIdDto, PaneIdDto, RailItemDto, SessionIdDto, SplitAxisDto, TabGroupDto, TabIdDto,
+    GroupIdDto, PaneIdDto, RailItemDto, SessionIdDto, SplitAxisDto, TabColorTagDto, TabGroupDto,
+    TabIdDto,
 };
 
 /// Named key accepted by `harbor ctl send --key <name>`.
@@ -51,6 +52,20 @@ pub enum ControlFocusTarget {
     Tab(TabIdDto),
 }
 
+/// Custom-title mutation accepted by `harbor ctl tab`.
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum ControlTabTitleUpdate {
+    Set(String),
+    Clear,
+}
+
+/// Preset color-tag mutation accepted by `harbor ctl tab`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum ControlTabColorUpdate {
+    Set(TabColorTagDto),
+    Clear,
+}
+
 /// One-shot control-plane request sent over `ConnectMode::Control`.
 #[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
 pub enum ControlRequest {
@@ -76,6 +91,12 @@ pub enum ControlRequest {
     },
     Focus {
         target: ControlFocusTarget,
+    },
+    Tab {
+        target: Option<ControlFocusTarget>,
+        title: Option<ControlTabTitleUpdate>,
+        color_tag: Option<ControlTabColorUpdate>,
+        pinned: Option<bool>,
     },
 }
 
@@ -106,6 +127,9 @@ pub struct ControlTabDto {
     pub id: TabIdDto,
     pub group_id: Option<GroupIdDto>,
     pub title: String,
+    pub custom_title: Option<String>,
+    pub color_tag: Option<TabColorTagDto>,
+    pub pinned: bool,
     pub active: bool,
     pub focused_pane: PaneIdDto,
     pub maximized_pane: Option<PaneIdDto>,
@@ -147,6 +171,16 @@ pub struct ControlCapturePayload {
 /// Resulting active tab/pane identifiers returned by `ctl focus`.
 pub type ControlFocusResult = ControlPaneLocation;
 
+/// Resulting tab metadata returned by `ctl tab`.
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
+pub struct ControlTabResult {
+    pub tab_id: TabIdDto,
+    pub title: String,
+    pub custom_title: Option<String>,
+    pub color_tag: Option<TabColorTagDto>,
+    pub pinned: bool,
+}
+
 /// One-shot control-plane response returned over `ConnectMode::Control`.
 #[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
 pub enum ControlResponse {
@@ -159,6 +193,7 @@ pub enum ControlResponse {
     },
     Capture(ControlCapturePayload),
     Focused(ControlPaneLocation),
+    Tab(ControlTabResult),
     Error {
         message: String,
     },

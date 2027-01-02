@@ -6,19 +6,45 @@ use harbor_app::overlay::confirmation::{
 };
 use harbor_app::overlay::resume::ResumeRecordView;
 use harbor_app::pane::drag::PaneDockSide;
-use harbor_app::tab_model::{PaneExitState, RailItem, TabGroupId, TabGroupSnapshot, TabId};
+use harbor_app::tab_model::{
+    PaneExitState, RailItem, TabColorTag, TabGroupId, TabGroupSnapshot, TabId,
+};
 use harbor_app::tab_rail::view::TabCommand;
 use harbor_app::workspace::{GroupEditorSubmission, SearchScope};
 use harbor_ipc::protocol::{
     GroupActionDto, GroupIdDto, LogicalSizeDto, PaneActionDto, PaneDirectionDto, PaneExitStateDto,
     PaneIdDto, PaneLayoutPresetDto, PendingResumeRecordDto, RailItemDto, SearchScopeDto,
-    SplitAxisDto, SplitBranchDto, TabActionDto, TabGroupDto, TabIdDto, UpdateChannelDto,
-    UpdateConfirmationDto, UpdatePackageKindDto,
+    SplitAxisDto, SplitBranchDto, TabActionDto, TabColorTagDto, TabGroupDto, TabIdDto,
+    UpdateChannelDto, UpdateConfirmationDto, UpdatePackageKindDto,
 };
 use harbor_widget::prelude::SplitAxis;
 
-pub(super) fn tab_command_to_dto(cmd: TabCommand) -> TabActionDto {
-    match cmd {
+pub(super) fn tab_color_tag_to_dto(tag: TabColorTag) -> TabColorTagDto {
+    match tag {
+        TabColorTag::Red => TabColorTagDto::Red,
+        TabColorTag::Orange => TabColorTagDto::Orange,
+        TabColorTag::Yellow => TabColorTagDto::Yellow,
+        TabColorTag::Green => TabColorTagDto::Green,
+        TabColorTag::Cyan => TabColorTagDto::Cyan,
+        TabColorTag::Blue => TabColorTagDto::Blue,
+        TabColorTag::Purple => TabColorTagDto::Purple,
+    }
+}
+
+pub(super) fn tab_color_tag_from_dto(tag: TabColorTagDto) -> TabColorTag {
+    match tag {
+        TabColorTagDto::Red => TabColorTag::Red,
+        TabColorTagDto::Orange => TabColorTag::Orange,
+        TabColorTagDto::Yellow => TabColorTag::Yellow,
+        TabColorTagDto::Green => TabColorTag::Green,
+        TabColorTagDto::Cyan => TabColorTag::Cyan,
+        TabColorTagDto::Blue => TabColorTag::Blue,
+        TabColorTagDto::Purple => TabColorTag::Purple,
+    }
+}
+
+pub(super) fn tab_command_to_dto(cmd: TabCommand) -> Option<TabActionDto> {
+    Some(match cmd {
         TabCommand::New => TabActionDto::New,
         TabCommand::NewInGroup(gid) => TabActionDto::NewInGroup(GroupIdDto(gid.0)),
         TabCommand::Close(id) => TabActionDto::Close(TabIdDto(id.0)),
@@ -27,7 +53,14 @@ pub(super) fn tab_command_to_dto(cmd: TabCommand) -> TabActionDto {
         TabCommand::Next => TabActionDto::Next,
         TabCommand::Previous => TabActionDto::Previous,
         TabCommand::Numeric(idx) => TabActionDto::Numeric(idx.get()),
-    }
+        TabCommand::OpenContextMenu { .. }
+        | TabCommand::OpenRename(_)
+        | TabCommand::CommitRename
+        | TabCommand::ClearName(_)
+        | TabCommand::SetColorTag { .. }
+        | TabCommand::TogglePin(_)
+        | TabCommand::ClosePopup => return None,
+    })
 }
 
 pub(super) fn pane_command_to_dto(
@@ -178,6 +211,7 @@ pub(super) fn group_snapshot_from_dto(group: &TabGroupDto) -> TabGroupSnapshot {
         id: TabGroupId(group.id.0),
         name: group.name.clone(),
         default_directory: group.default_directory.clone(),
+        color_tag: group.color_tag.map(tab_color_tag_from_dto),
         collapsed: group.collapsed,
         persistent: group.persistent,
     }

@@ -66,6 +66,7 @@ fn expanded_and_collapsed_groups_render_alongside_ungrouped_tabs_and_plus_launch
             id: g1,
             name: "Repo".to_owned(),
             default_directory: Some("~/repo".to_owned()),
+            color_tag: None,
             collapsed: false,
             persistent: true,
         },
@@ -73,6 +74,7 @@ fn expanded_and_collapsed_groups_render_alongside_ungrouped_tabs_and_plus_launch
             id: g2,
             name: "Collapsed".to_owned(),
             default_directory: None,
+            color_tag: None,
             collapsed: true,
             persistent: false,
         },
@@ -130,6 +132,7 @@ fn compact_rail_mode_keeps_group_headers_and_grouped_tabs_within_compact_width()
             id: g1,
             name: "VeryLongRepositoryGroupName".to_owned(),
             default_directory: Some("D:\\Code\\harbor".to_owned()),
+            color_tag: None,
             collapsed: false,
             persistent: true,
         }],
@@ -163,6 +166,7 @@ fn right_clicking_group_header_opens_context_menu_dismissing_palette_and_dispatc
             id: g1,
             name: "Repo".to_owned(),
             default_directory: Some("~/repo".to_owned()),
+            color_tag: None,
             collapsed: false,
             persistent: true,
         }],
@@ -258,6 +262,7 @@ fn escape_and_outside_click_dismiss_context_menu_and_editor_without_leaking_to_t
             id: g1,
             name: "Repo".to_owned(),
             default_directory: None,
+            color_tag: None,
             collapsed: false,
             persistent: false,
         }],
@@ -433,6 +438,7 @@ fn tab_drag_distinguishes_normal_click_from_reorder_and_in_group_reorder() {
         collapsed: false,
         persistent: false,
         default_directory: None,
+        color_tag: None,
     }];
     let rail_order = vec![
         RailItem::Tab(TabId(1)),
@@ -527,6 +533,7 @@ fn tab_drag_moves_into_group_header_and_out_to_ungrouped() {
         collapsed: false,
         persistent: false,
         default_directory: None,
+        color_tag: None,
     }];
     let rail_order = vec![RailItem::Tab(TabId(1)), RailItem::Group(g1)];
     ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
@@ -717,6 +724,7 @@ fn context_menu_clamps_near_bottom_right_edge_and_supports_keyboard_navigation()
             id: g1,
             name: "Repo".to_owned(),
             default_directory: None,
+            color_tag: None,
             collapsed: false,
             persistent: false,
         }],
@@ -884,6 +892,7 @@ mod gpu {
                     id: g1,
                     name: "Repo".to_owned(),
                     default_directory: None,
+                    color_tag: None,
                     collapsed: false,
                     persistent: true,
                 },
@@ -891,6 +900,7 @@ mod gpu {
                     id: g2,
                     name: "Logs".to_owned(),
                     default_directory: None,
+                    color_tag: None,
                     collapsed: true,
                     persistent: false,
                 },
@@ -1013,6 +1023,7 @@ fn tab_rail_osc7501_precedence_osc133_fallback_progress_and_non_focus_stealing_n
         id: TabGroupId(1),
         name: "Agents".to_owned(),
         default_directory: None,
+        color_tag: None,
         collapsed: false,
         persistent: false,
     }];
@@ -1066,6 +1077,7 @@ fn tab_rail_osc7501_precedence_osc133_fallback_progress_and_non_focus_stealing_n
         id: TabGroupId(1),
         name: "Agents".to_owned(),
         default_directory: None,
+        color_tag: None,
         collapsed: true,
         persistent: false,
     }];
@@ -1107,4 +1119,76 @@ fn tab_rail_osc7501_precedence_osc133_fallback_progress_and_non_focus_stealing_n
     ui.publish_terminal_notification(Some("Agent".to_owned()), "Build succeeded".to_owned());
     rt.update(Instant::now());
     assert_eq!(rt.input().focused(), focus_before);
+}
+
+#[test]
+fn color_tagged_group_header_and_member_tab_accept_clicks() {
+    use harbor_app::tab_model::TabColorTag;
+
+    let gid = TabGroupId(1);
+    let t1 = grouped_snapshot(1, Some(1), true, false);
+    let t2 = grouped_snapshot(2, Some(1), false, false);
+    let groups = vec![TabGroupSnapshot {
+        id: gid,
+        name: "Agents".to_owned(),
+        default_directory: None,
+        color_tag: Some(TabColorTag::Blue),
+        collapsed: false,
+        persistent: false,
+    }];
+    let rail_order = vec![RailItem::Group(gid)];
+    let ui = WorkspaceUiController::new(Vec::new(), Some(bridge(1)), 1200.0);
+    ui.sync_remote_panes(harbor_app::workspace::RemotePanesSync {
+        snapshots: vec![t1, t2],
+        groups,
+        rail_order,
+        active_bridge: Some(bridge(1)),
+        layout: None,
+        live_sessions: &[SessionId(1), SessionId(2)],
+        logical_width: 1200.0,
+    });
+    let mut rt = mount(ui.clone(), 1200, 720);
+    rt.update(Instant::now());
+
+    let header = find_keyed_rect(&rt, "tab-group-header-1");
+    let header_center = Point::new(
+        header.min.x + header.size().width / 2.0,
+        header.min.y + header.size().height / 2.0,
+    );
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            header_center,
+            phase,
+            PointerButton::Left,
+            1,
+        )));
+    }
+    assert_eq!(
+        ui.drain_actions(),
+        [AppCommandRequest {
+            command: AppCommand::Group(TabGroupCommand::ToggleCollapse(Some(gid))),
+            focus: TabFocusPolicy::PreserveRail,
+            source: CommandSource::Direct,
+        }],
+        "clicking color-tagged group header must toggle collapse"
+    );
+
+    let member = find_keyed_rect(&rt, "terminal-tab-2");
+    let member_center = Point::new(
+        member.min.x + member.size().width / 2.0,
+        member.min.y + member.size().height / 2.0,
+    );
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        rt.dispatch(UiEvent::Pointer(PointerEvent::new(
+            member_center,
+            phase,
+            PointerButton::Left,
+            2,
+        )));
+    }
+    assert_eq!(
+        ui.drain_actions(),
+        [AppCommandRequest::rail(TabCommand::Activate(TabId(2)))],
+        "clicking group member tab inheriting group color tag must activate it"
+    );
 }

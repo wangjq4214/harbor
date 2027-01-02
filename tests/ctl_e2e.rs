@@ -237,6 +237,12 @@ fn ctl_usage_errors_and_fail_fast_when_server_absent() {
         &["ctl", "capture", "--lines", "10", "--last-command"][..],
         &["ctl", "focus", "--pane", "1", "--tab", "2"][..],
         &["ctl", "focus"][..],
+        &["ctl", "tab"][..],
+        &["ctl", "tab", "--tab", "1", "--pane", "2", "--pin"][..],
+        &["ctl", "tab", "--title", "a", "--clear-title"][..],
+        &["ctl", "tab", "--color", "red", "--clear-color"][..],
+        &["ctl", "tab", "--pin", "--unpin"][..],
+        &["ctl", "tab", "--color", "pink"][..],
     ] {
         let out = run_harbor(harbor_exe, bad, &[("HARBOR_IPC_PIPE", &absent_pipe)]);
         assert_eq!(out.status.code(), Some(2), "args={bad:?}");
@@ -697,5 +703,158 @@ fn ctl_respects_named_instance_and_portable_mode_isolation() {
     assert!(
         ok,
         "portable harbor.exe ctl ls should reach portable server"
+    );
+}
+
+#[test]
+fn ctl_tab_updates_metadata_and_ls_exposes_human_and_json_fields() {
+    let server_exe = ensure_server_binary();
+    let harbor_exe = Path::new(env!("CARGO_BIN_EXE_harbor"));
+    let temp = tempfile::tempdir().unwrap();
+    let work_dir = temp.path();
+
+    let pipe_name = format!(r"\\.\pipe\{}", next_unique_name("tab-meta"));
+    let _srv = RunningServer::spawn(
+        server_exe,
+        &["--pipe", &pipe_name],
+        pipe_name.clone(),
+        work_dir,
+    );
+
+    let dir_str = work_dir.to_str().unwrap();
+    let tab1 = parse_json_obj(&run_harbor(
+        harbor_exe,
+        &[
+            "ctl", "new", "--dir", dir_str, "--json", "--pipe", &pipe_name,
+        ],
+        &[],
+    ));
+    let tab1_id = field_u64(&tab1, "tab_id");
+    let tab2 = parse_json_obj(&run_harbor(
+        harbor_exe,
+        &[
+            "ctl", "new", "--dir", dir_str, "--json", "--pipe", &pipe_name,
+        ],
+        &[],
+    ));
+    let tab2_id = field_u64(&tab2, "tab_id");
+    let pane2_id = field_u64(&tab2, "pane_id");
+
+    // Mutate tab1 via explicit --tab.
+    let tab1_id_str = tab1_id.to_string();
+    let tab1_update = parse_json_obj(&run_harbor(
+        harbor_exe,
+        &[
+            "ctl",
+            "tab",
+            "--tab",
+            &tab1_id_str,
+            "--title",
+            "Docs",
+            "--color",
+            "blue",
+            "--pin",
+            "--json",
+            "--pipe",
+            &pipe_name,
+        ],
+        &[],
+    ));
+    assert_eq!(field_u64(&tab1_update, "tab_id"), tab1_id);
+    assert_eq!(
+        find_field(&tab1_update, "custom_title").and_then(JsonValue::as_str),
+        Some("Docs")
+    );
+    assert_eq!(
+        find_field(&tab1_update, "color_tag").and_then(JsonValue::as_str),
+        Some("blue")
+    );
+    assert_eq!(
+        find_field(&tab1_update, "pinned").and_then(JsonValue::as_bool),
+        Some(true)
+    );
+
+    // Mutate tab2 via HARBOR_PANE_ID fallback.
+    let pane2_str = pane2_id.to_string();
+    let tab2_update = parse_json_obj(&run_harbor(
+        harbor_exe,
+        &[
+            "ctl", "tab", "--title", "Deploy", "--color", "green", "--json", "--pipe", &pipe_name,
+        ],
+        &[("HARBOR_PANE_ID", &pane2_str)],
+    ));
+    assert_eq!(field_u64(&tab2_update, "tab_id"), tab2_id);
+    assert_eq!(
+        find_field(&tab2_update, "custom_title").and_then(JsonValue::as_str),
+        Some("Deploy")
+    );
+    assert_eq!(
+        find_field(&tab2_update, "color_tag").and_then(JsonValue::as_str),
+        Some("green")
+    );
+    assert_eq!(
+        find_field(&tab2_update, "pinned").and_then(JsonValue::as_bool),
+        Some(false)
+    );
+
+    // Verify `ctl ls --json` and human output expose metadata.
+    let ls_json = parse_json_obj(&run_harbor(
+        harbor_exe,
+        &["ctl", "ls", "--json", "--pipe", &pipe_name],
+        &[],
+    ));
+    let tabs = find_field(&ls_json, "tabs").unwrap().as_array().unwrap();
+    assert_eq!(tabs.len(), 2);
+    let JsonValue::Object(t1) = &tabs[0] else {
+        panic!("expected tab1 object");
+    };
+    assert_eq!(field_u64(t1, "id"), tab1_id);
+    assert_eq!(
+        find_field(t1, "custom_title").and_then(JsonValue::as_str),
+        Some("Docs")
+    );
+    assert_eq!(
+        find_field(t1, "color_tag").and_then(JsonValue::as_str),
+        Some("blue")
+    );
+    assert_eq!(
+        find_field(t1, "pinned").and_then(JsonValue::as_bool),
+        Some(true)
+    );
+
+    let ls_human_out = run_harbor(harbor_exe, &["ctl", "ls", "--pipe", &pipe_name], &[]);
+    assert!(ls_human_out.status.success());
+    let ls_human = String::from_utf8_lossy(&ls_human_out.stdout);
+    assert!(ls_human.contains("custom_title=\"Docs\" color_tag=blue pinned=true"));
+    assert!(ls_human.contains("custom_title=\"Deploy\" color_tag=green pinned=false"));
+
+    // Clear tab1 metadata and unpin.
+    let cleared = parse_json_obj(&run_harbor(
+        harbor_exe,
+        &[
+            "ctl",
+            "tab",
+            "--tab",
+            &tab1_id_str,
+            "--clear-title",
+            "--clear-color",
+            "--unpin",
+            "--json",
+            "--pipe",
+            &pipe_name,
+        ],
+        &[],
+    ));
+    assert!(matches!(
+        find_field(&cleared, "custom_title"),
+        Some(JsonValue::Null)
+    ));
+    assert!(matches!(
+        find_field(&cleared, "color_tag"),
+        Some(JsonValue::Null)
+    ));
+    assert_eq!(
+        find_field(&cleared, "pinned").and_then(JsonValue::as_bool),
+        Some(false)
     );
 }

@@ -356,7 +356,7 @@ pub(super) fn rail_contents(
                 match *item {
                     RailItem::Tab(tab_id) => {
                         if let Some(snapshot) = state.snapshots.iter().find(|s| s.id == tab_id) {
-                            items::tab_row(cx, snapshot, &rail_ctx);
+                            items::tab_row(cx, snapshot, None, &rail_ctx);
                         }
                     }
                     RailItem::Group(group_id) => {
@@ -503,13 +503,20 @@ fn build_rail_glass_highlight(
             ..foreground
         }
     };
+    // Native Liquid Glass (`GlassStyle::clear()`) uses a Squircle (n = 4.4), so r = 12.0
+    // matches the corner curvature/inset of a circular (n = 2.0) r = 6.0 hover quad.
+    // Opaque fallbacks and floating overlays draw a circular DecoratedBox, so use RAIL_ROW_RADIUS.
+    let glass_enabled = use_native_glass && !suppressed;
+    let capsule_radius = if glass_enabled {
+        EXPANDED_RAIL_SELECTION_RADIUS
+    } else {
+        app_design::RAIL_ROW_RADIUS
+    };
     let mut glass_highlight = GlassHighlight::new()
         .controller(hl.controller())
-        .border_radius(
-            BorderRadius::all(EXPANDED_RAIL_SELECTION_RADIUS).expect("valid highlight radius"),
-        )
+        .border_radius(BorderRadius::all(capsule_radius).expect("valid highlight radius"))
         .glass_style(GlassStyle::clear().dark(is_dark))
-        .glass_enabled(use_native_glass && !suppressed)
+        .glass_enabled(glass_enabled)
         .opaque_fill(fill)
         .expect("valid highlight fill");
     if !suppressed && appearance.preset == ResolvedAppearancePreset::HighContrast {

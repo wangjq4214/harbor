@@ -5,7 +5,9 @@ use std::path::PathBuf;
 
 use harbor_config::state_json::push_json_string;
 use harbor_ipc::endpoint::{PipeEndpoint, resolve_pipe_name_with_overrides};
-use harbor_ipc::protocol::{ControlKey, SplitAxisDto};
+use harbor_ipc::protocol::{
+    ControlKey, ControlTabColorUpdate, ControlTabTitleUpdate, SplitAxisDto, TabColorTagDto,
+};
 
 /// Top-level CLI help text printed for `harbor -h` / `harbor --help`.
 pub(crate) const TOP_HELP_TEXT: &str = "\
@@ -32,6 +34,7 @@ Control subcommands:
   send                 Send text or a named key to a single pane
   capture              Read plain text or latest OSC 133 command output
   focus                Focus a regular pane or tab
+  tab                  Update a regular tab title, color tag, or pin state
 
 Run 'harbor.exe ctl --help' for control-plane flags and exit codes.
 ";
@@ -70,6 +73,12 @@ Subcommands:
   focus (--pane <id> | --tab <id>)
       Update server focus (falls back to $HARBOR_PANE_ID if neither flag is given).
       Never auto-spawns harbor.exe when headless.
+
+  tab [--tab <id> | --pane <id>] [--title <text> | --clear-title]
+      [--color <red|orange|yellow|green|cyan|blue|purple> | --clear-color]
+      [--pin | --unpin]
+      Update custom title, preset color tag (ungrouped tabs only), or pin state.
+      Default target: --tab/--pane -> $HARBOR_PANE_ID -> active tab.
 
 Exit codes:
   0  Success
@@ -122,6 +131,13 @@ pub(crate) enum CtlCommand {
     Focus {
         pane_id: Option<u64>,
         tab_id: Option<u64>,
+    },
+    Tab {
+        pane_id: Option<u64>,
+        tab_id: Option<u64>,
+        title: Option<ControlTabTitleUpdate>,
+        color_tag: Option<ControlTabColorUpdate>,
+        pinned: Option<bool>,
     },
 }
 
@@ -371,7 +387,8 @@ fn parse_ctl_args(
     }
     let Some(sub) = subcommand else {
         return Err(
-            "missing ctl subcommand (expected ls, new, split, send, capture, or focus)".to_owned(),
+            "missing ctl subcommand (expected ls, new, split, send, capture, focus, or tab)"
+                .to_owned(),
         );
     };
 
@@ -601,9 +618,106 @@ fn parse_ctl_args(
             }
             CtlCommand::Focus { pane_id, tab_id }
         }
+        "tab" => {
+            let mut pane_id = None;
+            let mut tab_id = None;
+            let mut title_set = None;
+            let mut clear_title = false;
+            let mut color_set = None;
+            let mut clear_color = false;
+            let mut pin = false;
+            let mut unpin = false;
+            while let Some(arg) = iter.next() {
+                let text = arg.to_string_lossy();
+                if try_consume_global_flag(
+                    &text,
+                    &mut iter,
+                    &mut endpoint,
+                    Some(&mut json),
+                    &mut help,
+                )? {
+                    continue;
+                }
+                if let Some(value) = take_inline_or_next(&text, "--pane", &mut iter) {
+                    pane_id = Some(parse_u64_cli_value("--pane", Some(value?))?);
+                } else if let Some(value) = take_inline_or_next(&text, "--tab", &mut iter) {
+                    tab_id = Some(parse_u64_cli_value("--tab", Some(value?))?);
+                } else if let Some(value) = take_inline_or_next(&text, "--title", &mut iter) {
+                    title_set = Some(parse_non_empty_cli_value("--title", Some(value?))?);
+                } else if text == "--clear-title" {
+                    clear_title = true;
+                } else if let Some(value) = take_inline_or_next(&text, "--color", &mut iter) {
+                    let raw = parse_non_empty_cli_value("--color", Some(value?))?;
+                    let parsed = TabColorTagDto::from_str_name(&raw).ok_or_else(|| {
+                        format!(
+                            "--color must be one of red, orange, yellow, green, cyan, blue, purple; got '{raw}'"
+                        )
+                    })?;
+                    color_set = Some(parsed);
+                } else if text == "--clear-color" {
+                    clear_color = true;
+                } else if text == "--pin" {
+                    pin = true;
+                } else if text == "--unpin" {
+                    unpin = true;
+                } else {
+                    return Err(format!("unknown argument for 'ctl tab': {text}"));
+                }
+            }
+            if !help {
+                if pane_id.is_some() && tab_id.is_some() {
+                    return Err("--pane cannot be combined with --tab".to_owned());
+                }
+                if title_set.is_some() && clear_title {
+                    return Err("--title cannot be combined with --clear-title".to_owned());
+                }
+                if color_set.is_some() && clear_color {
+                    return Err("--color cannot be combined with --clear-color".to_owned());
+                }
+                if pin && unpin {
+                    return Err("--pin cannot be combined with --unpin".to_owned());
+                }
+                if title_set.is_none()
+                    && !clear_title
+                    && color_set.is_none()
+                    && !clear_color
+                    && !pin
+                    && !unpin
+                {
+                    return Err(
+                        "'ctl tab' requires at least one of --title, --clear-title, --color, --clear-color, --pin, or --unpin"
+                            .to_owned(),
+                    );
+                }
+            }
+            let title = if clear_title {
+                Some(ControlTabTitleUpdate::Clear)
+            } else {
+                title_set.map(ControlTabTitleUpdate::Set)
+            };
+            let color_tag = if clear_color {
+                Some(ControlTabColorUpdate::Clear)
+            } else {
+                color_set.map(ControlTabColorUpdate::Set)
+            };
+            let pinned = if pin {
+                Some(true)
+            } else if unpin {
+                Some(false)
+            } else {
+                None
+            };
+            CtlCommand::Tab {
+                pane_id,
+                tab_id,
+                title,
+                color_tag,
+                pinned,
+            }
+        }
         other => {
             return Err(format!(
-                "unknown ctl subcommand: '{other}' (expected ls, new, split, send, capture, or focus)"
+                "unknown ctl subcommand: '{other}' (expected ls, new, split, send, capture, focus, or tab)"
             ));
         }
     };
@@ -934,6 +1048,75 @@ mod tests {
         assert!(parse_cli_args(args(&["ctl", "send", "--key", "enter", "hi"])).is_err());
         assert!(parse_cli_args(args(&["ctl", "send", "--key", "ctrl+1"])).is_err());
         assert!(parse_cli_args(args(&["ctl", "split", "--direction", "diag"])).is_err());
+
+        // `ctl tab` parsing and validation.
+        assert_eq!(
+            parse_cli_args(args(&["ctl", "tab", "-h"])),
+            Ok(CliAction::PrintHelp {
+                text: CTL_HELP_TEXT
+            })
+        );
+        assert_eq!(
+            parse_cli_args(args(&[
+                "ctl", "tab", "--tab", "3", "--title", "API", "--color", "Green", "--pin", "--json"
+            ])),
+            Ok(CliAction::Ctl {
+                endpoint: CliEndpointArgs::default(),
+                json: true,
+                command: CtlCommand::Tab {
+                    pane_id: None,
+                    tab_id: Some(3),
+                    title: Some(ControlTabTitleUpdate::Set("API".to_owned())),
+                    color_tag: Some(ControlTabColorUpdate::Set(TabColorTagDto::Green)),
+                    pinned: Some(true),
+                },
+            })
+        );
+        assert_eq!(
+            parse_cli_args(args(&[
+                "ctl",
+                "tab",
+                "--pane=5",
+                "--clear-title",
+                "--clear-color",
+                "--unpin"
+            ])),
+            Ok(CliAction::Ctl {
+                endpoint: CliEndpointArgs::default(),
+                json: false,
+                command: CtlCommand::Tab {
+                    pane_id: Some(5),
+                    tab_id: None,
+                    title: Some(ControlTabTitleUpdate::Clear),
+                    color_tag: Some(ControlTabColorUpdate::Clear),
+                    pinned: Some(false),
+                },
+            })
+        );
+        assert_eq!(
+            parse_cli_args(args(&["ctl", "tab", "--pin"])),
+            Ok(CliAction::Ctl {
+                endpoint: CliEndpointArgs::default(),
+                json: false,
+                command: CtlCommand::Tab {
+                    pane_id: None,
+                    tab_id: None,
+                    title: None,
+                    color_tag: None,
+                    pinned: Some(true),
+                },
+            })
+        );
+        assert!(parse_cli_args(args(&["ctl", "tab"])).is_err());
+        assert!(parse_cli_args(args(&["ctl", "tab", "--tab", "1"])).is_err());
+        assert!(parse_cli_args(args(&["ctl", "tab", "--color", "magenta"])).is_err());
+        assert!(parse_cli_args(args(&["ctl", "tab", "--title", "   "])).is_err());
+        assert!(
+            parse_cli_args(args(&["ctl", "tab", "--tab", "1", "--pane", "2", "--pin"])).is_err()
+        );
+        assert!(parse_cli_args(args(&["ctl", "tab", "--title", "a", "--clear-title"])).is_err());
+        assert!(parse_cli_args(args(&["ctl", "tab", "--color", "red", "--clear-color"])).is_err());
+        assert!(parse_cli_args(args(&["ctl", "tab", "--pin", "--unpin"])).is_err());
     }
 
     #[test]

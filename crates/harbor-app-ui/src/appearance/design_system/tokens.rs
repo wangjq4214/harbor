@@ -296,4 +296,31 @@ impl ProductTokens {
             }
         }
     }
+
+    pub fn tab_color_tag(&self, tag: harbor_app::tab_model::TabColorTag) -> Color {
+        use harbor_app::tab_model::TabColorTag;
+        match (self.appearance.preset, tag) {
+            (ResolvedAppearancePreset::Dark, TabColorTag::Red) => rgb(0.95, 0.36, 0.38),
+            (ResolvedAppearancePreset::Dark, TabColorTag::Orange) => rgb(0.96, 0.58, 0.25),
+            (ResolvedAppearancePreset::Dark, TabColorTag::Yellow) => rgb(0.95, 0.80, 0.26),
+            (ResolvedAppearancePreset::Dark, TabColorTag::Green) => rgb(0.32, 0.82, 0.50),
+            (ResolvedAppearancePreset::Dark, TabColorTag::Cyan) => rgb(0.24, 0.78, 0.88),
+            (ResolvedAppearancePreset::Dark, TabColorTag::Blue) => rgb(0.34, 0.60, 0.98),
+            (ResolvedAppearancePreset::Dark, TabColorTag::Purple) => rgb(0.72, 0.50, 0.98),
+            (ResolvedAppearancePreset::Light, TabColorTag::Red) => rgb(0.78, 0.14, 0.18),
+            (ResolvedAppearancePreset::Light, TabColorTag::Orange) => rgb(0.80, 0.36, 0.04),
+            (ResolvedAppearancePreset::Light, TabColorTag::Yellow) => rgb(0.68, 0.50, 0.02),
+            (ResolvedAppearancePreset::Light, TabColorTag::Green) => rgb(0.10, 0.52, 0.24),
+            (ResolvedAppearancePreset::Light, TabColorTag::Cyan) => rgb(0.04, 0.48, 0.58),
+            (ResolvedAppearancePreset::Light, TabColorTag::Blue) => rgb(0.10, 0.36, 0.82),
+            (ResolvedAppearancePreset::Light, TabColorTag::Purple) => rgb(0.46, 0.22, 0.76),
+            (ResolvedAppearancePreset::HighContrast, TabColorTag::Red) => rgb(1.0, 0.34, 0.34),
+            (ResolvedAppearancePreset::HighContrast, TabColorTag::Orange) => rgb(1.0, 0.66, 0.16),
+            (ResolvedAppearancePreset::HighContrast, TabColorTag::Yellow) => rgb(1.0, 0.90, 0.18),
+            (ResolvedAppearancePreset::HighContrast, TabColorTag::Green) => rgb(0.26, 0.96, 0.42),
+            (ResolvedAppearancePreset::HighContrast, TabColorTag::Cyan) => rgb(0.20, 0.92, 1.0),
+            (ResolvedAppearancePreset::HighContrast, TabColorTag::Blue) => rgb(0.38, 0.68, 1.0),
+            (ResolvedAppearancePreset::HighContrast, TabColorTag::Purple) => rgb(0.82, 0.56, 1.0),
+        }
+    }
 }

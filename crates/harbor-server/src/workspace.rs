@@ -10,7 +10,7 @@ use crate::runtime::ServerControl;
 use harbor_config::{Diagnostic, Osc52WritePolicy, ProfileId, Settings, SettingsLoad};
 use harbor_ipc::protocol::{
     ConfigUpdateDto, GroupIdDto, HostEffectDto, PaneExitStateDto, PaneIdDto, ServerMessage,
-    SessionIdDto, TabGroupDto, TabIdDto,
+    SessionIdDto, TabColorTagDto, TabGroupDto, TabIdDto,
 };
 use harbor_terminal::events::{
     ClipboardDelivery, CommandStatus, ProgramStatusKind, ProgressState, WorkingDirectoryMetadata,
@@ -38,6 +38,7 @@ pub(crate) use search::empty_search_matches;
 mod session;
 mod shell_inherit;
 mod tabs;
+pub(crate) use tabs::normalize_tab_title;
 mod topology_state;
 
 const DEFAULT_ROWS: usize = 24;
@@ -64,6 +65,7 @@ struct ServerTabGroup {
     id: GroupIdDto,
     name: String,
     default_directory: Option<String>,
+    color_tag: Option<TabColorTagDto>,
     collapsed: bool,
     persistent: bool,
 }
@@ -74,6 +76,7 @@ impl ServerTabGroup {
             id: self.id,
             name: self.name.clone(),
             default_directory: self.default_directory.clone(),
+            color_tag: self.color_tag,
             collapsed: self.collapsed,
             persistent: self.persistent,
         }
@@ -83,6 +86,9 @@ impl ServerTabGroup {
 struct ServerTab {
     id: TabIdDto,
     group_id: Option<GroupIdDto>,
+    custom_title: Option<String>,
+    color_tag: Option<TabColorTagDto>,
+    pinned: bool,
     focused_pane: PaneIdDto,
     maximized_pane: Option<PaneIdDto>,
     broadcast_input: bool,
@@ -119,6 +125,9 @@ impl ServerTab {
         let mut tab = Self {
             id,
             group_id,
+            custom_title: None,
+            color_tag: None,
+            pinned: false,
             focused_pane,
             maximized_pane,
             broadcast_input: false,
@@ -550,6 +559,7 @@ impl ServerWorkspace {
                 id: group.id,
                 name: group.name.clone(),
                 default_directory: group.default_directory.clone(),
+                color_tag: group.color_tag,
                 collapsed: group.collapsed,
                 persistent: group.persistent,
             })
@@ -582,6 +592,9 @@ impl ServerWorkspace {
                 PersistedTab {
                     id: tab.id,
                     group_id: tab.group_id,
+                    custom_title: tab.custom_title.clone(),
+                    color_tag: tab.color_tag,
+                    pinned: tab.pinned,
                     focused_pane: tab.focused_pane,
                     maximized_pane: tab.maximized_pane,
                     tree: map_tree(&tab.tree),

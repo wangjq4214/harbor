@@ -62,6 +62,7 @@ pub enum ConfirmationKind {
     Paste,
     ClipboardWrite,
     Update,
+    ClosePinnedTab,
 }
 
 /// Application-owned presentation data for an in-window confirmation overlay.
@@ -102,6 +103,23 @@ impl ConfirmationRequest {
             preview_text,
             cancel_label: "Cancel",
             confirm_label,
+        }
+    }
+
+    pub fn close_pinned_tab(title: &str, pane_count: usize) -> Self {
+        let pane_detail = if pane_count <= 1 {
+            "1 pane".to_owned()
+        } else {
+            format!("{pane_count} panes")
+        };
+        Self {
+            kind: ConfirmationKind::ClosePinnedTab,
+            title: "Close pinned tab?".to_owned(),
+            preview_text: format!(
+                "Tab \"{title}\" ({pane_detail}) is pinned to prevent accidental closure.\nClose this tab anyway?"
+            ),
+            cancel_label: "Cancel",
+            confirm_label: "Close Tab",
         }
     }
 
@@ -387,5 +405,19 @@ mod tests {
                 .preview_text
                 .contains("Warning: Target stable version")
         );
+    }
+
+    #[test]
+    fn close_pinned_tab_request_describes_title_and_pane_count() {
+        let single = ConfirmationRequest::close_pinned_tab("API Server", 1);
+        assert_eq!(single.kind, ConfirmationKind::ClosePinnedTab);
+        assert_eq!(single.title, "Close pinned tab?");
+        assert_eq!(single.cancel_label, "Cancel");
+        assert_eq!(single.confirm_label, "Close Tab");
+        assert!(single.preview_text.contains("API Server"));
+        assert!(single.preview_text.contains("1 pane"));
+
+        let multi = ConfirmationRequest::close_pinned_tab("Logs", 3);
+        assert!(multi.preview_text.contains("3 panes"));
     }
 }

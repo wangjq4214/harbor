@@ -401,6 +401,21 @@ fn lucide_distance(p: vec2<f32>, mode: u32) -> f32 {
         let d_h = segment_distance(p, vec2<f32>(21.0, 8.0), vec2<f32>(16.0, 8.0));
         return min(d_arc, min(d_tip, min(d_v, d_h)));
     }
+    if mode == 25u {
+        // Pin: pushpin outline
+        let d_top = segment_distance(p, vec2<f32>(8.0, 4.0), vec2<f32>(16.0, 4.0));
+        let d_stems = min(
+            segment_distance(p, vec2<f32>(9.0, 4.0), vec2<f32>(9.0, 11.0)),
+            segment_distance(p, vec2<f32>(15.0, 4.0), vec2<f32>(15.0, 11.0)),
+        );
+        let d_flares = min(
+            segment_distance(p, vec2<f32>(9.0, 11.0), vec2<f32>(6.0, 16.0)),
+            segment_distance(p, vec2<f32>(15.0, 11.0), vec2<f32>(18.0, 16.0)),
+        );
+        let d_base = segment_distance(p, vec2<f32>(6.0, 16.0), vec2<f32>(18.0, 16.0));
+        let d_needle = segment_distance(p, vec2<f32>(12.0, 16.0), vec2<f32>(12.0, 21.0));
+        return min(min(d_top, d_stems), min(min(d_flares, d_base), d_needle));
+    }
     // Lucide dot's r=1, stroke-width=2 circle, filled at its zero-radius center.
     return length(p - vec2<f32>(12.0)) - 2.0;
 }

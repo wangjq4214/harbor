@@ -27,6 +27,10 @@ pub(super) enum AvailabilityPolicy {
     TabNumeric(TabIndex),
     TabMultiple,
     ActiveTabGroup,
+    ActiveTabGroupHasColorTag,
+    ActiveUngroupedTab,
+    ActiveTabHasCustomTitle,
+    ActiveTabHasColorTag,
     ScratchpadAlive,
     UpdateAvailable,
     Internal,
@@ -87,7 +91,18 @@ pub(super) fn availability_policy(command: AppCommand) -> AvailabilityPolicy {
     // Fallback for parameterized non-registry commands and internal intents.
     // Non-parameterized variants live in `build_registry_entries()`.
     match command {
-        AppCommand::Tab(TabCommand::NewInGroup(_)) => AvailabilityPolicy::Always,
+        AppCommand::Tab(
+            TabCommand::NewInGroup(_)
+            | TabCommand::OpenContextMenu { .. }
+            | TabCommand::OpenRename(Some(_))
+            | TabCommand::CommitRename
+            | TabCommand::ClearName(Some(_))
+            | TabCommand::SetColorTag {
+                tab_id: Some(_), ..
+            }
+            | TabCommand::TogglePin(Some(_))
+            | TabCommand::ClosePopup,
+        ) => AvailabilityPolicy::Always,
         AppCommand::Tab(TabCommand::Activate(id) | TabCommand::Close(id)) => {
             AvailabilityPolicy::TabExists(id)
         }
@@ -117,6 +132,9 @@ pub(super) fn availability_policy(command: AppCommand) -> AvailabilityPolicy {
             | TabGroupCommand::OpenEditEditor(Some(_))
             | TabGroupCommand::ToggleCollapse(Some(_))
             | TabGroupCommand::TogglePersistent(Some(_))
+            | TabGroupCommand::SetColorTag {
+                group_id: Some(_), ..
+            }
             | TabGroupCommand::Delete(Some(_)),
         ) => AvailabilityPolicy::Always,
         _ => AvailabilityPolicy::Internal,
@@ -225,6 +243,118 @@ fn build_registry_entries() -> Vec<RegistryEntry> {
             Some(chord(Key::Tab, true, true)),
             true,
             AvailabilityPolicy::TabMultiple,
+        ),
+        spec(
+            "tab.rename",
+            "Rename tab",
+            AppCommand::Tab(TabCommand::OpenRename(None)),
+            None,
+            true,
+            AvailabilityPolicy::ActiveTerminal,
+        ),
+        spec(
+            "tab.clear-name",
+            "Clear tab custom name",
+            AppCommand::Tab(TabCommand::ClearName(None)),
+            None,
+            true,
+            AvailabilityPolicy::ActiveTabHasCustomTitle,
+        ),
+        spec(
+            "tab.toggle-pin",
+            "Toggle pin tab",
+            AppCommand::Tab(TabCommand::TogglePin(None)),
+            None,
+            true,
+            AvailabilityPolicy::ActiveTerminal,
+        ),
+        spec(
+            "tab.clear-color",
+            "Clear tab color tag",
+            AppCommand::Tab(TabCommand::SetColorTag {
+                tab_id: None,
+                color_tag: None,
+            }),
+            None,
+            true,
+            AvailabilityPolicy::ActiveTabHasColorTag,
+        ),
+        spec(
+            "tab.set-color.red",
+            "Set tab color: Red",
+            AppCommand::Tab(TabCommand::SetColorTag {
+                tab_id: None,
+                color_tag: Some(crate::tab_model::TabColorTag::Red),
+            }),
+            None,
+            true,
+            AvailabilityPolicy::ActiveUngroupedTab,
+        ),
+        spec(
+            "tab.set-color.orange",
+            "Set tab color: Orange",
+            AppCommand::Tab(TabCommand::SetColorTag {
+                tab_id: None,
+                color_tag: Some(crate::tab_model::TabColorTag::Orange),
+            }),
+            None,
+            true,
+            AvailabilityPolicy::ActiveUngroupedTab,
+        ),
+        spec(
+            "tab.set-color.yellow",
+            "Set tab color: Yellow",
+            AppCommand::Tab(TabCommand::SetColorTag {
+                tab_id: None,
+                color_tag: Some(crate::tab_model::TabColorTag::Yellow),
+            }),
+            None,
+            true,
+            AvailabilityPolicy::ActiveUngroupedTab,
+        ),
+        spec(
+            "tab.set-color.green",
+            "Set tab color: Green",
+            AppCommand::Tab(TabCommand::SetColorTag {
+                tab_id: None,
+                color_tag: Some(crate::tab_model::TabColorTag::Green),
+            }),
+            None,
+            true,
+            AvailabilityPolicy::ActiveUngroupedTab,
+        ),
+        spec(
+            "tab.set-color.cyan",
+            "Set tab color: Cyan",
+            AppCommand::Tab(TabCommand::SetColorTag {
+                tab_id: None,
+                color_tag: Some(crate::tab_model::TabColorTag::Cyan),
+            }),
+            None,
+            true,
+            AvailabilityPolicy::ActiveUngroupedTab,
+        ),
+        spec(
+            "tab.set-color.blue",
+            "Set tab color: Blue",
+            AppCommand::Tab(TabCommand::SetColorTag {
+                tab_id: None,
+                color_tag: Some(crate::tab_model::TabColorTag::Blue),
+            }),
+            None,
+            true,
+            AvailabilityPolicy::ActiveUngroupedTab,
+        ),
+        spec(
+            "tab.set-color.purple",
+            "Set tab color: Purple",
+            AppCommand::Tab(TabCommand::SetColorTag {
+                tab_id: None,
+                color_tag: Some(crate::tab_model::TabColorTag::Purple),
+            }),
+            None,
+            true,
+            AvailabilityPolicy::ActiveUngroupedTab,
         ),
         spec(
             "app.toggle-tab-rail-compact",
@@ -527,6 +657,94 @@ fn build_registry_entries() -> Vec<RegistryEntry> {
             "app.tab-group-toggle-persistence",
             "Toggle active tab group persistence",
             AppCommand::Group(TabGroupCommand::TogglePersistent(None)),
+            None,
+            true,
+            AvailabilityPolicy::ActiveTabGroup,
+        ),
+        spec(
+            "app.tab-group-clear-color",
+            "Clear active tab group color",
+            AppCommand::Group(TabGroupCommand::SetColorTag {
+                group_id: None,
+                color_tag: None,
+            }),
+            None,
+            true,
+            AvailabilityPolicy::ActiveTabGroupHasColorTag,
+        ),
+        spec(
+            "app.tab-group-set-color.red",
+            "Set active tab group color: Red",
+            AppCommand::Group(TabGroupCommand::SetColorTag {
+                group_id: None,
+                color_tag: Some(crate::tab_model::TabColorTag::Red),
+            }),
+            None,
+            true,
+            AvailabilityPolicy::ActiveTabGroup,
+        ),
+        spec(
+            "app.tab-group-set-color.orange",
+            "Set active tab group color: Orange",
+            AppCommand::Group(TabGroupCommand::SetColorTag {
+                group_id: None,
+                color_tag: Some(crate::tab_model::TabColorTag::Orange),
+            }),
+            None,
+            true,
+            AvailabilityPolicy::ActiveTabGroup,
+        ),
+        spec(
+            "app.tab-group-set-color.yellow",
+            "Set active tab group color: Yellow",
+            AppCommand::Group(TabGroupCommand::SetColorTag {
+                group_id: None,
+                color_tag: Some(crate::tab_model::TabColorTag::Yellow),
+            }),
+            None,
+            true,
+            AvailabilityPolicy::ActiveTabGroup,
+        ),
+        spec(
+            "app.tab-group-set-color.green",
+            "Set active tab group color: Green",
+            AppCommand::Group(TabGroupCommand::SetColorTag {
+                group_id: None,
+                color_tag: Some(crate::tab_model::TabColorTag::Green),
+            }),
+            None,
+            true,
+            AvailabilityPolicy::ActiveTabGroup,
+        ),
+        spec(
+            "app.tab-group-set-color.cyan",
+            "Set active tab group color: Cyan",
+            AppCommand::Group(TabGroupCommand::SetColorTag {
+                group_id: None,
+                color_tag: Some(crate::tab_model::TabColorTag::Cyan),
+            }),
+            None,
+            true,
+            AvailabilityPolicy::ActiveTabGroup,
+        ),
+        spec(
+            "app.tab-group-set-color.blue",
+            "Set active tab group color: Blue",
+            AppCommand::Group(TabGroupCommand::SetColorTag {
+                group_id: None,
+                color_tag: Some(crate::tab_model::TabColorTag::Blue),
+            }),
+            None,
+            true,
+            AvailabilityPolicy::ActiveTabGroup,
+        ),
+        spec(
+            "app.tab-group-set-color.purple",
+            "Set active tab group color: Purple",
+            AppCommand::Group(TabGroupCommand::SetColorTag {
+                group_id: None,
+                color_tag: Some(crate::tab_model::TabColorTag::Purple),
+            }),
             None,
             true,
             AvailabilityPolicy::ActiveTabGroup,

@@ -68,7 +68,7 @@ Project-specific domain concepts, domain boundaries, and terminology. Code-deriv
 - **Constraints:** Ordinary buttons, tabs, and menu items keep the default arrow; hyperlinks use the hand pointer; text editors use I-beam; dividers use resize cursors.
 
 ### In-Window Confirmation Overlay
-- **Definition:** Main-window native liquid-glass overlay participating in `PopupSlot` single-slot exclusivity for multiline paste, OSC 52 clipboard-write, and OSC 7577 resume confirmation without spawning a secondary OS window ([ADR 0077](./adr/0077-extensible-exclusive-application-popups.md), [ADR 0111](./adr/0111-in-window-liquid-glass-confirmation-overlay.md)).
+- **Definition:** Main-window native liquid-glass overlay participating in `PopupSlot` single-slot exclusivity for multiline paste, OSC 52 clipboard-write, OSC 7577 resume, update, and pinned-tab close (`ClosePinnedTab`) confirmation without spawning a secondary OS window ([ADR 0077](./adr/0077-extensible-exclusive-application-popups.md), [ADR 0111](./adr/0111-in-window-liquid-glass-confirmation-overlay.md), [ADR 0155](./adr/0155-tab-manual-rename-preset-color-tags-and-pinned-close-protection.md)).
 - **Synonyms:** Confirmation Overlay
 
 ### Confirmation Input Gate
@@ -182,6 +182,11 @@ Project-specific domain concepts, domain boundaries, and terminology. Code-deriv
 - **Definition:** Server-owned collapsible container organizing tabs in the vertical `tab_rail` alongside top-level ungrouped tabs, with optional tilde-expanded `default_directory` and an independent per-group `persistent` toggle ([ADR 0123](./adr/0123-vertical-tab-groups-directory-inheritance-and-persistence.md), [ADR 0128](./adr/0128-osc99-working-directory-and-active-pane-inheritance.md), [ADR 0131](./adr/0131-dev-and-named-instance-server-isolation.md)).
 - **Constraints:** Persistent definitions write to an isolated local `tab-groups.json` (never `config.toml` or auto-relaunched shells). Ordinary new-tab directory precedence inside the active pane's own group is validated local active-pane `OSC 9;9`/`OSC 7` CWD -> `default_directory` -> `[shell].directory` -> `~` (empty or non-active groups skip active-pane CWD).
 
+### Tab Organization & Pinning
+- **Definition:** Server-authoritative per-tab metadata on `ServerTab` covering normalized manual `custom_title` (overriding dynamic `OSC 0`/`OSC 2` titles while tracking underlying `session.title`), fixed curated preset `color_tag` (`Red`, `Orange`, `Yellow`, `Green`, `Cyan`, `Blue`, `Purple` via `ProductTokens`), and `pinned` close protection with container-scoped pin-to-top ordering ([ADR 0058](./adr/0058-terminal-themes-separate-from-application-appearance.md), [ADR 0111](./adr/0111-in-window-liquid-glass-confirmation-overlay.md), [ADR 0155](./adr/0155-tab-manual-rename-preset-color-tags-and-pinned-close-protection.md)).
+- **Synonyms:** Tab Color Tag, Pinned Tab
+- **Constraints:** Unconfirmed user closes of a pinned tab (or its last pane) are refused by `harbor-server` and routed through `ConfirmationKind::ClosePinnedTab` (`ForceClose` bypasses on confirmation); non-last-pane closes and natural process exits bypass confirmation. Pinned tabs occupy a contiguous top zone within their owning container (ungrouped top-level rail or `TabGroup`) without leaving their group. Excludes `Floating Scratchpad Terminal`.
+
 ### Broadcast Input
 - **Definition:** Opt-in per-tab mode (`ServerTab.broadcast_input`, default `false`) in `harbor-server` mirroring keyboard input, committed IME text, and confirmed paste across all panes of the active multi-pane tab ([ADR 0124](./adr/0124-server-authoritative-pane-ratios-and-broadcast-input-safety.md), [ADR 0149](./adr/0149-async-bounded-pty-writer-and-conpty-pipe-buffers.md)).
 - **Synonyms:** Pane Sync
@@ -192,7 +197,7 @@ Project-specific domain concepts, domain boundaries, and terminology. Code-deriv
 - **Constraints:** Hides preset buttons and divider on narrow panes so Maximize/Close stay unclipped; `Main + Stack` promotes the clicked pill's pane (or `focused_pane` from palette/keybinding) to the left slot, `Columns`/`Rows`/`Grid` preserve `collect_preorder`, and `Equalize` rebalances same-axis split chains without changing tree structure; preserves live sessions, `focused_pane`, and `Broadcast Input`, auto-restores maximized tabs, and marks `Workspace Session Persistence` dirty.
 
 ### Workspace Session Persistence
-- **Definition:** Opt-in (`[workspace].restore_session`, default `false`) cold-start restoration of single-window server-owned layout topology, per-pane `profile_id`, and validated local `OSC 9;9`/`OSC 7` CWD via an isolated atomic `workspace-state.json` file ([ADR 0132](./adr/0132-opt-in-workspace-layout-and-session-restoration.md)).
+- **Definition:** Opt-in (`[workspace].restore_session`, default `false`) cold-start restoration of single-window server-owned layout topology, per-pane `profile_id`, validated local `OSC 9;9`/`OSC 7` CWD, and backward-compatible optional per-tab `custom_title`, `color_tag`, and `pinned` metadata via an isolated atomic `workspace-state.json` file ([ADR 0132](./adr/0132-opt-in-workspace-layout-and-session-restoration.md), [ADR 0155](./adr/0155-tab-manual-rename-preset-color-tags-and-pinned-close-protection.md)).
 - **Constraints:** Separate from hot reattach and client-owned `window-state.json`; never stores env vars, secrets, or command history; resets `Broadcast Input` to `false`; degrades missing CWD (`group.default_directory` -> `[shell].working_directory` -> `~`) or missing profile (default `[shell]` with non-blocking notice).
 
 ### Session Profile Save
